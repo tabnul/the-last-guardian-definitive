@@ -42,6 +42,8 @@ void Unregister(const std::string& path);
 
 /// Stores the latest value of a named group of figures; /stats returns all groups. Any thread.
 void Publish(const std::string& group, nlohmann::json value);
+/// As Publish, but made only when /stats is asked for (by the thread that answers).
+void Provide(const std::string& group, std::function<nlohmann::json()> make);
 
 /// The report the 20 s snapshot file holds (rare events, /status, /zpassgen, /native, /registry, /stats, /resources), built now. Any thread.
 nlohmann::json CountersSnapshot();

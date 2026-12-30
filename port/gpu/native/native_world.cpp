@@ -30,6 +30,8 @@
 #include "native/native_systems.h"
 #include "native/native_spatial.h"
 #include "native/native_world.h"
+#include "native/new_engine/engine.h"
+#include "native/new_engine/positions.h"
 
 namespace Core::NativeWorld {
 using namespace Core::NativeGuest;
@@ -293,6 +295,12 @@ u64 PS4_SYSV_ABI WorldTransform(u64, u64, u64, u64, u64, u64, u64, u64) {
     }
     WorldReadLock(world);
     W<u32>(world + 0x320, static_cast<u32>(CallA(0x01d1a360, world)));
+    if (NewEngine::Has(NewEngine::Part::Places)) { // new engine: the flat list, only what changed
+        const s32 changed = static_cast<s32>(NewEngine::Positions::Places(world));
+        std::atomic_ref<s32>(*reinterpret_cast<s32*>(world + 0x320)).fetch_add(changed);
+        WorldReadUnlock(world);
+        return 1ull << 63;
+    }
     // the transform roots (+ 0x40): small trees whole; a big root (+ 0x28 above 1000 nodes) split into its children, its own node done here
     std::vector<u64> nodes;
     nodes.reserve(0x200);
@@ -366,10 +374,15 @@ u64 PS4_SYSV_ABI WorldVolumes(u64, u64, u64, u64, u64, u64, u64, u64) {
     const u64 world = R<u64>(R<u64>(Global(App)) + 0x108);
     WorldReadLock(world);
     W<u32>(world + 0x21c, ~(R<u32>(world + 0x24) >> 9) & 1);
+    const bool listed = NewEngine::Has(NewEngine::Part::Places); // new engine: the flat list, only what changed
+    if (listed) {
+        W<u32>(world + 0x28, NewEngine::Positions::Boxes(world));
+        WorldReadUnlock(world);
+    }
     // the trees to update: small roots whole, big roots (over 1000 nodes) by their children; each held while listed
     std::vector<u64> nodes, big;
     nodes.reserve(0x200);
-    {
+    if (!listed) {
         const u32 n = R<u32>(world + 0x48);
         const u64 roots = R<u64>(world + 0x40);
         for (u32 i = 0; i < n; ++i) {
@@ -400,44 +413,46 @@ u64 PS4_SYSV_ABI WorldVolumes(u64, u64, u64, u64, u64, u64, u64, u64) {
     }
     volume_nodes.fetch_add(nodes.size(), std::memory_order_relaxed);
     volume_big.fetch_add(big.size(), std::memory_order_relaxed);
-    // three helper jobs (0x01e6f280) and this thread take trees from the back of the list (0x01d1c410(node, 0)), counts summed
-    struct alignas(8) Shared {
-        u64 data;
-    } shared{reinterpret_cast<u64>(nodes.data())};
-    alignas(4) s32 remaining = static_cast<s32>(nodes.size()), done = -1, started = -1, sum = 0;
     struct alignas(8) Description {
         u64 function, zero0, group, zero2;
     } description{Global(0x01e6f280), 0, 0, 0};
-    for (int j = 0; j < 3; ++j) {
-        const u64 job = CallA(JobCreate, reinterpret_cast<u64>(&description));
-        W<u64>(job + 0x38, 0);
-        W<u64>(job + 0x30, Global(0x026ed6c8));
-        W<u64>(job + 0x40, reinterpret_cast<u64>(&shared));
-        W<u64>(job + 0x48, reinterpret_cast<u64>(&remaining));
-        W<u64>(job + 0x50, reinterpret_cast<u64>(&done));
-        W<u64>(job + 0x58, reinterpret_cast<u64>(&started));
-        W<u64>(job + 0x60, reinterpret_cast<u64>(&sum));
-        const u64 owner = R<u64>(job + 0x10);
-        W<u64>(job + 0x38, owner != 0 ? (u64{R<u32>(owner + 0x1c)} << 32) | R<u32>(owner + 0x20) : 0);
-        SubmitJob(job);
-    }
-    std::atomic_ref<s32> remaining_ref(remaining), done_ref(done), started_ref(started), sum_ref(sum);
-    started_ref.fetch_add(1);
-    for (s32 i; (i = remaining_ref.fetch_sub(1)) > 0;) {
-        sum_ref.fetch_add(static_cast<s32>(CallA(0x01d1c410, nodes[static_cast<u32>(i) - 1], u64{0})));
-    }
-    done_ref.fetch_add(1);
-    if (started_ref.load() != 0) {
-        WaitUntil([&] { return done_ref.load() == started_ref.load(); });
-    }
-    WorldReadUnlock(world);
-    WaitUntil([&] { return done_ref.load() == 3; });
-    W<u32>(world + 0x28, static_cast<u32>(sum_ref.load()) + static_cast<u32>(big.size()));
-    // the big roots' own nodes (0x01d1c410(root, 1))
-    for (const u64 root : big) {
-        AddRef(root);
-        CallA(0x01d1c410, root, u64{1});
-        Release(root);
+    if (!listed) {
+        // three helper jobs (0x01e6f280) and this thread take trees from the back of the list (0x01d1c410(node, 0)), counts summed
+        struct alignas(8) Shared {
+            u64 data;
+        } shared{reinterpret_cast<u64>(nodes.data())};
+        alignas(4) s32 remaining = static_cast<s32>(nodes.size()), done = -1, started = -1, sum = 0;
+        for (int j = 0; j < 3; ++j) {
+            const u64 job = CallA(JobCreate, reinterpret_cast<u64>(&description));
+            W<u64>(job + 0x38, 0);
+            W<u64>(job + 0x30, Global(0x026ed6c8));
+            W<u64>(job + 0x40, reinterpret_cast<u64>(&shared));
+            W<u64>(job + 0x48, reinterpret_cast<u64>(&remaining));
+            W<u64>(job + 0x50, reinterpret_cast<u64>(&done));
+            W<u64>(job + 0x58, reinterpret_cast<u64>(&started));
+            W<u64>(job + 0x60, reinterpret_cast<u64>(&sum));
+            const u64 owner = R<u64>(job + 0x10);
+            W<u64>(job + 0x38, owner != 0 ? (u64{R<u32>(owner + 0x1c)} << 32) | R<u32>(owner + 0x20) : 0);
+            SubmitJob(job);
+        }
+        std::atomic_ref<s32> remaining_ref(remaining), done_ref(done), started_ref(started), sum_ref(sum);
+        started_ref.fetch_add(1);
+        for (s32 i; (i = remaining_ref.fetch_sub(1)) > 0;) {
+            sum_ref.fetch_add(static_cast<s32>(CallA(0x01d1c410, nodes[static_cast<u32>(i) - 1], u64{0})));
+        }
+        done_ref.fetch_add(1);
+        if (started_ref.load() != 0) {
+            WaitUntil([&] { return done_ref.load() == started_ref.load(); });
+        }
+        WorldReadUnlock(world);
+        WaitUntil([&] { return done_ref.load() == 3; });
+        W<u32>(world + 0x28, static_cast<u32>(sum_ref.load()) + static_cast<u32>(big.size()));
+        // the big roots' own nodes (0x01d1c410(root, 1))
+        for (const u64 root : big) {
+            AddRef(root);
+            CallA(0x01d1c410, root, u64{1});
+            Release(root);
+        }
     }
     // the pending ring (+ 0x328, 4096 counted entries; read + 0x8328, write + 0x832c, lock + 0x8330): under the world write lock each taken
     // and finished by class (0x069a1f80: 0x01d1d0b0; 0x069a20e0: the end of life 0x01d1f3c0)

@@ -24,6 +24,8 @@ u64 PS4_SYSV_ABI TaskGraphRun(u64 manager, u64 flag_a, u64 flag_b, u64, u64, u64
 /// stops (+ 0x118): kind 7 syncs with the app lock, kind 1 polls app + 0x48; a job from the main ring (kinds 0-5 first), the blocked ring, the second,
 /// third and main rings; a job whose sync word still masks is parked on the blocked ring, else run (0x01e4baf0); with nothing, asleep on the system's
 /// semaphore. Call hook "frame_worker_main".
+/// The game posts a job (0x01e4ac30: job system, job). True: the new engine's scheduler has it (TLG_NEW_ENGINE=1), false: the game goes on
+bool PostJob(u64 system, u64 job);
 u64 PS4_SYSV_ABI WorkerMain(u64 start, u64, u64, u64, u64, u64, u64, u64);
 
 /// A16c, the game's main loop (the loop at the end of the app's run 0x01d169b0, mid hook at its top 0x01d1828c, r12 = the app, r13 = the TCB): while not

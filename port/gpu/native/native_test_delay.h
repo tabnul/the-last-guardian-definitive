@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
+#include <atomic>
 #include <string>
+
+#include <nlohmann/json_fwd.hpp>
 
 #include "common/types.h"
 
@@ -38,6 +41,11 @@ void AtTaskEnd(u32 id);
 /// step runs (Task:PhysicsUpdatePhase0 entered, Task:PhysicsEndPhase0 not yet ended), at most k7_cap_us (default 3000). Test only.
 void AtTaskStart(u32 id);
 
+/// /task_profile: a job of the game's scheduler runs on this thread (`function`: its callback, Ghidra address), shown as "job <address>". Only while a profile runs
+[[nodiscard]] bool TaskProfiling();
+void ProfileJob(u32 function);
+void ProfileJobEnd();
+
 /// K2 (design review 2026-12-01): /test_delay?no_capture=1 makes every engine draw return before our capture, live (TLG_VKB_TEST_NO_CAPTURE=1 does it from
 /// the start); ?off=1 clears it. Kill experiment only: nothing is drawn.
 [[nodiscard]] bool NoCapture();
@@ -49,6 +57,8 @@ void AtTaskStart(u32 id);
 /// Never skipped: the physics query pass the game's CPU reads back (rays e15f3156, boxes 9369a7f3, items 950403da / b664417a, their skinning b5a91460 /
 /// bdcd8c92; skipping them leaves null objects in game code), plus ?skip_keep=hex+hex.
 [[nodiscard]] bool SkipDispatch(u64 groups, bool indirect, u64 hash);
+/// /test_delay?skip_list=0|1: TLG_VKB_TEST_SKIP_HASHES live (on when that is set)
+[[nodiscard]] bool SkipList();
 
 /// K3b: /test_delay?no_cs_waw=1 drops the barriers whose only hazard is compute buffer write-after-write (live form of TLG_VKB_TEST_SKIP_CS_WAW, note 32):
 /// the GPU does the same work with more overlap; results in that window may be wrong. Kill experiment only.
@@ -115,8 +125,67 @@ void XtickTag(u64 tag);
 /// Issue 74 / 85 (TLG_VKB_RELEASE_AT_SUBMIT, live /test_delay?release=): 0 work goes at every cut; 1 held until the game's submit of its queue; 2 (default) in call order,
 /// only what the game still fills is held (Stream::Hold)
 [[nodiscard]] u32 ReleaseMode();
+/// The physics question goes to the card in front of the unsent picture work (on with the new engine; TLG_VKB_QUESTION_FIRST=0|1, ?question_first=0|1)
+[[nodiscard]] bool QuestionFirst();
+/// How the question goes first (TLG_VKB_QUESTION_WAYS, /test_delay?question_ways=bits): 1 its jobs are recorded while the game still asks, 2 it waits only for work it needs, not for the
+/// picture on the card, 4 its thread watches for the end instead of sleeping, 8 the jobs of one group run together on the card, as on the console, 16 the call that shows a picture gives way,
+/// 32 only the filled part of the result lists is copied back, 64 it goes over a compute queue of its own, beside the picture (Instance::HasQuestionQueue), 128 our reader takes a group's
+/// three locks once for a run of box hits of that group instead of once a hit (NativeReadbacks), 256 the question's thread is woken when the game's task begins to ask, not by its first job,
+/// 512 the go does not wait until our helper threads have prepared the drawing passes in front of it (0.6 ms in spears at full speed), 1024 our reader takes every box group's locks once for the whole list, grows each group's list
+/// once and writes the hits straight into it, 2048 the question's thread frees its finished command buffers after the parcel is sent, not in front of the send
+/// 4096 the question's thread opens its next command buffer when a question is over, not when the first job of the next one comes.
+/// 8192 the lists of hits are copied back beside the next group's dispatches, not in front of them: a list's copy is recorded just behind the next barrier a dispatch of the
+/// question records (or in front of the parcel's end), so that the dispatches do not wait for it.
+/// 16384 while the resolver waits for an open run of the compute thread, the question's jobs and (with 512) its go behind it go past (Stream::PassRun; needs 1).
+enum QuestionWay : u32 { QuestionEarly = 1, QuestionNoWait = 2, QuestionWatch = 4, QuestionTogether = 8, PresentGivesWay = 16, QuestionShort = 32, QuestionLane = 64, QuestionRuns = 128, QuestionWake = 256, QuestionPastRunners = 512, QuestionBulk = 1024, QuestionFreeLate = 2048, QuestionReady = 4096, QuestionLateCopies = 8192, QuestionPastRuns = 16384 };
+/// Test only (/test_delay?doorbell_us=N, ?doorbell_old_lock=1): the game's physics question waits N us before it is sent; with the lock it took until 29 December 2026
+inline std::atomic<u32> doorbell_us{0};
+inline std::atomic<bool> doorbell_old_lock{false};
+[[nodiscard]] u32 QuestionWays();
+/// (check) every question that goes first is worked out twice in its parcel, the second time one job after another with whole copies, and the hits are compared (/test_delay?question_check=1)
+[[nodiscard]] bool QuestionCheck();
 /// Bound test (/test_delay?gskip=1): the G-buffer worker passes make no jobs (the walk skipped; placeholders still opened and closed; wrong picture)
 [[nodiscard]] bool GSkip();
+/// The decal pass on a pass worker, live (/test_delay?par_decal=0|1|2 and ?par_decal_min=N; -1: not set, the environment variable counts)
+[[nodiscard]] int ParDecal();
+[[nodiscard]] int ParDecalMin();
+/// The other live generated passes' draws on a pass worker (/test_delay?par_replay=0|1|2, ?par_replay_passes=bits 1 transparent 2 depth 4 G-buffer, ?par_replay_min=N)
+[[nodiscard]] int ParReplay();
+[[nodiscard]] int ParReplayPasses();
+[[nodiscard]] int ParReplayMin();
+/// /test_delay?par_sun=0|1: the sun's two near shadow maps on a pass worker (native_zpass_gen.cpp ParSunOn); -1 = TLG_VKB_PAR_SUN decides
+[[nodiscard]] int ParSun();
+/// /test_delay?post_queue=0|1: the picture effects on a compute queue of their own (native_vkb_stream.cpp Aside); without it TLG_VKB_POST_QUEUE decides, which also has to be 1 at the start
+[[nodiscard]] bool PostQueue();
+/// /test_delay?card_lanes=0|1: the light tasks on a lane of their own beside the drawing (issue 91); without it TLG_CARD_LANES decides, which also has to be 1 at the start
+[[nodiscard]] bool CardLanes();
+/// TLG_CARD_LANES=1, /test_delay?card_lanes=auto: the lanes are on while the card is the limit. A graphics submit of the game (made at `made_ns`) is finished on the card: when that takes about
+/// as long as a picture, the card is behind all the time (measured: 99 % at 4K with and without the lanes, 54 and 28 % at 1080p where the processor is the limit and the lanes only cost)
+void CardFinished(u64 made_ns, u64 done_ns);
+[[nodiscard]] nlohmann::json CardAutoJson();
+/// /test_delay?card_waves=0|1 (default 1): a side lane's jobs in waves instead of in the order of the calls, and a scratch of its own for each body's normals
+[[nodiscard]] bool CardWaves();
+/// /test_delay?card_parts=N (default 31), to see what each part costs: 1 the picture effects in front of the shadows, 2 side lane 1, 4 side lane 2, 8 a pass waits only for the parcels it shares memory with,
+/// 16 submissions that are ready behind each other go to the card as one, 32 (off: no gain measured) a pass still being recorded counts only for memory its kind of pass has used before; without its bit a part's jobs stay in the drawing lane
+[[nodiscard]] int CardParts();
+/// /test_delay?present_mode=N: how pictures go to the screen: 0 as the settings say (default), 1 at once (immediate), 2 the newest at each refresh (mailbox), 3 each one, at the refresh (fifo)
+[[nodiscard]] int PresentMode();
+/// /test_delay?post_queue_check=1: what runs beside them must not touch what they use (counted: /stats effects_queue.check)
+[[nodiscard]] bool PostQueueCheck();
+/// /test_delay?post_queue_no_labels=1: a bound: the drawing does not wait for them at the game's labels, only before the next picture's (the picture may be wrong)
+[[nodiscard]] bool PostQueueNoLabels();
+/// Runs of compute jobs made on a thread of their own (/test_delay?compute_thread=0|1|2; -1: not set, TLG_VKB_COMPUTE_THREAD counts)
+[[nodiscard]] int ComputeThread();
+/// Pause instructions looked for work before sleeping: the resolver (?resolver_spin=, start TLG_VKB_RESOLVER_SPIN, 500), vkb:Compute (?compute_spin=, 2000),
+/// vkb:Question while a parcel is open (?question_spin=, 20000)
+[[nodiscard]] u32 ResolverSpin();
+/// The graphics card is chosen: one inside the processor answers the physics question on the picture's queue, unless TLG_VKB_QUESTION_WAYS says otherwise
+void QuestionCardKnown(bool inside_the_processor);
+/// The game's two waits for the frame data's state word (?wait_nap=, start TLG_WAIT_NAP): 0 the game's loop, 1 (default) naps
+/// until 2 ms before the expected end, N > 1 awake for N us, then naps (tests)
+[[nodiscard]] u32 WaitNap();
+[[nodiscard]] u32 ComputeSpin();
+[[nodiscard]] u32 QuestionSpin();
 /// Run-ahead placeholders (TLG_VKB_SPLICE_AHEAD, default 1 since 2026-12-02, =0 the resolver waits at each placeholder as before; /test_delay?ahead=0|1): the resolver does not wait at a worker pass still being made
 [[nodiscard]] bool SpliceAhead();
 /// Frozen-input equivalence test (/test_delay?extra_frames=1&freeze_sim=1, test only): the extra-frame loop renders the last tick again and again, its camera

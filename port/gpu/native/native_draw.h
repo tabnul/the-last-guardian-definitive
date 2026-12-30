@@ -153,6 +153,11 @@ void IssueIndexedDraw(u64 ctx, u64 count, u64 first, u64 site_ghidra, u64 a4, u6
 bool IssueWorkerDraw(u64 ctx, u32 kind, u64 a1, u64 a2, u64 a3); ///< kind 0 indexed (count, first, a3), 2 indirect (argument buffer, offset)
 /// P1: the engine-visible side effects of the bound targets and the thread's pending in-place Map, made on the engine's thread when a pass is handed to another thread
 void HandOverTargets(u64 ctx);
+/// The decal pass handed to a worker: the worker's inlined auto draw, and what that draw leaves in the engine's objects, made on the engine's thread in its place
+bool IssueWorkerInlineDraw(u64 ctx, u32 count);
+void NoteInlineDrawHandedOver(u64 ctx, u32 count, u32 instances);
+/// A pass's draw recorded for a worker (kind 0 indexed, 2 indirect): what the draw would have left in the engine's objects and the context
+void NoteDrawHandedOver(u64 ctx, u32 kind, u64 a1, u64 a2, u64 a3);
 nlohmann::json WorkerDrawStats();
 
 /// Native at the source S2b (`TLG_NDD=1`, shadow): what the native draw description of a generator's draw holds for the raster thread, by the record number of the draw.
@@ -226,6 +231,10 @@ void BuildUserLayout(u64 ctx, u32 stage, u64 shader, u32 inputs_offset, bool tag
 /// staging table (`jcc + 0x138`), as MakeAscRecord does; the table pointers, the global table, the counter range and the immediate go into their registers.
 /// `unsupported_types` bit 31: a layout the builder does not know.
 void BuildAsyncLayout(u64 jcc, bool tags, UserLayout& out);
+/// Word `word` of the descriptor in a compute slot (kind as in UserLayout's tags; async context also 6 the counter range, 7 the immediate), as BuildAsyncLayout / BuildUserLayout (stage 5) place it. False: no usable object there.
+bool ComputeDescriptorWord(u64 ctx, bool async, u32 kind, u32 slot, u32 word, u32& out);
+/// While true on this thread, a tag's low byte is the number of its word in the descriptor (TagOf does not know those tags).
+inline thread_local bool t_number_the_tags = false;
 /// V4: the fixed-function state of the draw the device context `ctx` is about to make, from its blend, rasterizer and depth-stencil objects, topology and viewport (cached per state;
 /// null when one is missing or holds a value Vulkan has no equivalent for)
 [[nodiscard]] const VkbVulkan::FixedState* FixedStateOf(u64 ctx);

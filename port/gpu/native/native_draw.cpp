@@ -77,6 +77,8 @@
 #include "native/native_ai.h"
 #include "native/native_frame.h"
 #include "native/native_scene_prep.h"
+#include "native/new_engine/engine.h"
+#include "native/new_engine/workers.h"
 #include "native/native_memory.h"
 #include "native/native_loading.h"
 #include "native/native_sound.h"
@@ -2305,7 +2307,7 @@ void BuildUserLayoutImpl(u64 ctx, u32 stage, u64 shader, u32 inputs_offset, bool
     s32 eud_ptr = -1;
     const auto tag = [](u32 kind, u32 slot, u32* words, u32 size) {
         for (u32 i = 0; i < size; ++i) {
-            words[i] = 0x5a000000u | kind << 20 | slot << 8;
+            words[i] = 0x5a000000u | kind << 20 | slot << 8 | (t_number_the_tags ? i : 0u);
         }
     };
     const auto put = [&](u32 start, const u32* words, u32 size) {
@@ -2465,6 +2467,55 @@ void BuildUserLayoutImpl(u64 ctx, u32 stage, u64 shader, u32 inputs_offset, bool
     }
 }
 
+bool ComputeDescriptorWordImpl(u64 ctx, bool async, u32 kind, u32 slot, u32 word, u32& out) {
+    if (async && kind == 7) { // the immediate
+        out = Rd<u32>(ctx, 0x1944);
+        return true;
+    }
+    if (async && kind == 6) { // the counter range: the context's own, or the counters' place when a view with a counter is bound
+        const u64 shader = Rd<u64>(ctx, 0x1d10);
+        out = Rd<u32>(ctx, 0x1940);
+        for (u32 mask = Rd<u32>(shader, 0x100), index = 0; mask != 0 && index < 8; mask >>= 1, ++index) {
+            const u64 view = (mask & 1) != 0 ? Obj(Rd<u64>(ctx, 0x2118 + index * 8)) : 0;
+            if (view != 0 && Rd<u32>(view, 0x44) == 1 && (Rd<u8>(view, 0x50) & 2) != 0) {
+                out = Rd<u32>(ctx, 0x22f8) << 16 | 0x10;
+            }
+        }
+        return true;
+    }
+    u64 table = 0;
+    u32 limit = 16;
+    switch (kind) {
+    case 1: table = async ? 0x1d18 : Ctx::ShaderResourceTable(5), limit = async ? 32 : 128; break;
+    case 2: table = async ? 0x2178 : Ctx::SamplerTable(5); break;
+    case 3: table = async ? 0x21f8 : Ctx::ConstantBufferTable(5); break;
+    case 4: table = async ? 0x2118 : 0x2098, limit = 8; break;
+    default: return false;
+    }
+    if (slot >= limit || word >= 8) {
+        return false;
+    }
+    const u64 object = Obj(Rd<u64>(ctx, table + slot * 8));
+    if (object == 0) {
+        return false;
+    }
+    if (kind == 2 || kind == 3) {
+        out = word < 4 ? Rd<u32>(object, (kind == 2 ? 0x64 : 0x60) + word * 4) : 0;
+        return true;
+    }
+    const u32 type = Rd<u32>(object, 0x44);
+    const bool buffer = type == 1 || (kind == 1 && type == 0xb);
+    if (buffer && word >= 4) {
+        out = 0;
+        return true;
+    }
+    out = Rd<u32>(object, (kind == 1 ? (buffer ? 0x78 : 0x58) : (buffer ? 0x74 : 0x54)) + word * 4);
+    if (async && kind == 1 && buffer) { // the engine rewrites two fields of the V# first (BuildAsyncLayoutImpl)
+        out = word == 1 ? (out & 0xffff0fffu) | 0xb000u : word == 3 ? (out & 0xc7ffffffu) | 0x18000000u : out;
+    }
+    return true;
+}
+
 /// V3a part 2 (see BuildAsyncLayout in native_draw.h): the async context's user data, placed as MakeAscRecord places it, with the engine objects' descriptors or a tag per slot.
 void BuildAsyncLayoutImpl(u64 jcc, bool tags, UserLayout& out) {
     out = {};
@@ -2503,7 +2554,7 @@ void BuildAsyncLayoutImpl(u64 jcc, bool tags, UserLayout& out) {
     std::array<u32, 8> words{};
     const auto tag = [&](u32 kind, u32 slot, u32 dwords) {
         for (u32 k = 0; k < dwords; ++k) {
-            words[k] = 0x5a000000u | kind << 20 | slot << 8;
+            words[k] = 0x5a000000u | kind << 20 | slot << 8 | (t_number_the_tags ? k : 0u);
         }
     };
     const auto read = [&](u64 address, u32 dwords) {
@@ -2589,11 +2640,12 @@ void BuildAsyncLayoutImpl(u64 jcc, bool tags, UserLayout& out) {
         pointer(Rd<u8>(offs, 8 + k), table_address + Rd<u16>(offs, table_offsets[k]) * 4ull);
     }
     pointer(Rd<u8>(offs, 0xc), Rd<u64>(jcc, 0x118)); // the global table
+    const bool numbered = tags && t_number_the_tags; // kinds 6 and 7 of the numbered tags (ComputeDescriptorWord)
     if (const u32 start = Rd<u8>(offs, 0xd); start != 0xff) {
-        start < 16 ? (void)(out.sgpr[start] = counter_range) : (void)(ok = false);
+        start < 16 ? (void)(out.sgpr[start] = numbered ? 0x5a600000u : counter_range) : (void)(ok = false);
     }
     if (const u32 start = Rd<u8>(offs, 0xe); start != 0xff) {
-        start < 16 ? (void)(out.sgpr[start] = Rd<u32>(jcc, 0x1944)) : (void)(ok = false);
+        start < 16 ? (void)(out.sgpr[start] = numbered ? 0x5a700000u : Rd<u32>(jcc, 0x1944)) : (void)(ok = false);
     }
     if (!ok) {
         out.unsupported_types |= 1u << 31;
@@ -7117,6 +7169,34 @@ bool TakeDrawWorker(u64 ctx, u32 kind, u64 a1, u64 a2, u64 a3) {
     ExecSideEffects(ctx, kind, a1, a2, a3);
     return true;
 }
+/// The decal pass on a pass worker: its inlined auto draw from the worker's context copy (the instance count is the one in ctx + 0x4724, unlike a draw function's reset to 1)
+void TakeInlineDrawWorker(u64 ctx, u32 count) {
+    draws.fetch_add(1, std::memory_order_relaxed);
+    worker_draws.fetch_add(1, std::memory_order_relaxed);
+    const Core::Vkb::QueueScope queue_scope{Core::Vkb::GraphicsQueue}; // issue 74: a pass of the device context, made on another thread
+    Core::Vkb::Graphics::Draw(ctx, 1, count, 0, 0);
+}
+/// ... and on the engine's thread, where that draw would have been: what PrepareDraw and the inlined draw leave in the engine's objects and counters
+void NoteInlineDrawNotMade(u64 ctx, u32 count, u32 instances) {
+    inline_draws.fetch_add(1, std::memory_order_relaxed);
+    PrepareDrawSideEffects(ctx);
+    Wr<u32>(ctx, 0x30, Rd<u32>(ctx, 0x30) + 1);
+    Wr<u32>(ctx, 0x38, Rd<u32>(ctx, 0x38) + instances * count);
+}
+/// A pass's draw recorded for a pass worker, on the engine's thread where the draw would have been: what TakeDrawImpl does around our draw
+void NoteDrawNotMade(u64 ctx, u32 kind, u64 a1, u64 a2, u64 a3) {
+    if (auto& state = ContextStateOf(ctx); state.target_pointers != TargetPointers(ctx)) {
+        state.target_pointers = TargetPointers(ctx);
+        ApplyTargetSideEffects(ctx);
+    }
+    NoteShader(0, Rd<u64>(ctx, Ctx::VertexShader), 0x28);
+    NoteShader(1, Rd<u64>(ctx, Ctx::PixelShader), 0x3c);
+    if (kind != 2 && Rd<u32>(ctx, 0x4724) != 1) {
+        Wr<u32>(ctx, 0x4724, 1);
+    }
+    TakePendingDynamicMap();
+    ExecSideEffects(ctx, kind, a1, a2, a3);
+}
 void NoteTargetsHandedOver(u64 ctx) {
     ApplyTargetSideEffects(ctx);
     TakePendingDynamicMap(); // P2: this thread's in-place Map is taken before the pass it may feed (as its first draw here would take it)
@@ -9736,6 +9816,11 @@ bool On() {
     return on;
 }
 void Post() {
+    if (NewEngine::On()) { // (our scheduler: its threads do not sleep on that semaphore)
+        NewEngine::Workers::Told();
+        c_posts.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
     const u64 s = scheduler.load(std::memory_order_relaxed);
     const auto signal = TlgGameSema::signal.load(std::memory_order_relaxed);
     if (s == 0) {
@@ -12760,6 +12845,20 @@ void SlotRingAround(u64 frame, void (*body)(void*), void* ctx) {
     SlotRingCopy(group, before, after);
 }
 
+/// The ring copy of slots `first` to `upto` - 1, on any thread (the new engine's portions; the slots are given out already)
+void SlotRingRange(u64 frame, u32 first, u32 upto) {
+    const VAddr base = image_base.load(std::memory_order_relaxed);
+    if (upto <= first || !SlotRingOn() || !IsHeapPointer(frame) || base == 0) {
+        return;
+    }
+    SlotRingCopy(Rd<u32>(base + SceneSlotGroupGhidra - 0x1000000, 0), first, upto);
+}
+void SlotRingNextCall() {
+    if (SlotRingOn()) {
+        SlotRingCheck("next call");
+    }
+}
+
 u64 PS4_SYSV_ABI SceneSlotWrites(u64 frame, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 ret, u64 caller_rsp) {
     (void)ret;
     if (SlotRingRun("SceneSlotWrites", frame, [&](u64 original) {
@@ -13157,6 +13256,10 @@ u64 PS4_SYSV_ABI ComputeUpdateSubresource(u64 context, u64 resource, u64 subreso
         }
         return 0;
     }
+    // (TLG_TRIMS 4096) a plain constant buffer is written by our code, in an order that waits for nothing (native_render_scene.cpp). Every caller of the engine's function comes here.
+    if (Core::Trims::On(Core::Trims::Copies) && subresource == 0 && NativeRenderScene::PlainConstantsWrite(context, resource, data)) {
+        return 1ull << 63;
+    }
     return 0; // a constant buffer: the engine's function runs
 }
 
@@ -13526,6 +13629,9 @@ u64 PS4_SYSV_ABI SchedulerEnqueue(Core::GuestHooks::MidContext* c) {
     if (SchedulerWake::scheduler.load(std::memory_order_relaxed) != c->rdi && IsHeapPointer(c->rdi)) {
         SchedulerWake::scheduler.store(c->rdi, std::memory_order_relaxed);
     }
+    if (NativeFrame::PostJob(c->rdi, c->rsi)) {
+        return ImageBase() + (0x01e4a891 - 0x1000000); // (a lone `ret`: the job is not posted on the game's rings)
+    }
     return K2Enqueue(c);
 }
 
@@ -13736,6 +13842,9 @@ u64 FindHandler(const std::string& name) {
     }
     if (const u64 frame_handler = NativeFrame::FindHandler(std::string(name).c_str()); frame_handler != 0) { // A16 (engine ownership plan)
         return frame_handler;
+    }
+    if (const u64 new_engine_handler = NewEngine::FindHandler(std::string(name).c_str()); new_engine_handler != 0) { // the new engine for the game step
+        return new_engine_handler;
     }
     if (const u64 scene_prep_handler = NativeScenePrep::FindHandler(std::string(name).c_str()); scene_prep_handler != 0) { // A9 / A2 / A3 (engine ownership plan)
         return scene_prep_handler;
@@ -15270,6 +15379,16 @@ bool IssueWorkerDraw(u64 ctx, u32 kind, u64 a1, u64 a2, u64 a3) {
 void HandOverTargets(u64 ctx) {
     Vkb::NoteTargetsHandedOver(ctx);
 }
+bool IssueWorkerInlineDraw(u64 ctx, u32 count) {
+    Vkb::TakeInlineDrawWorker(ctx, count);
+    return true;
+}
+void NoteDrawHandedOver(u64 ctx, u32 kind, u64 a1, u64 a2, u64 a3) {
+    Vkb::NoteDrawNotMade(ctx, kind, a1, a2, a3);
+}
+void NoteInlineDrawHandedOver(u64 ctx, u32 count, u32 instances) {
+    Vkb::NoteInlineDrawNotMade(ctx, count, instances);
+}
 nlohmann::json WorkerDrawStats() {
     return {{"worker_draws", Vkb::worker_draws.load()}, {"worker_refused", Vkb::worker_refused.load()}};
 }
@@ -15422,6 +15541,9 @@ void IssueInlineAutoDraw(u64 ctx, u32 count, u64 site_ghidra) {
 
 void BuildUserLayout(u64 ctx, u32 stage, u64 shader, u32 inputs_offset, bool tags, UserLayout& out) {
     BuildUserLayoutImpl(ctx, stage, shader, inputs_offset, tags, out);
+}
+bool ComputeDescriptorWord(u64 ctx, bool async, u32 kind, u32 slot, u32 word, u32& out) {
+    return ComputeDescriptorWordImpl(ctx, async, kind, slot, word, out);
 }
 void BuildAsyncLayout(u64 jcc, bool tags, UserLayout& out) {
     BuildAsyncLayoutImpl(jcc, tags, out);

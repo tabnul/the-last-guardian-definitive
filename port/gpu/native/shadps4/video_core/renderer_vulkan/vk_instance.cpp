@@ -16,6 +16,7 @@
 #include "native/vkb_core/vkb_reflex.h"
 #include "native/shadps4/video_core/renderer_vulkan/vk_instance.h"
 #include "native/shadps4/video_core/renderer_vulkan/vk_platform.h"
+#include "native/native_test_delay.h"
 #include "native/trims.h"
 
 #include <vk_mem_alloc.h>
@@ -169,6 +170,7 @@ Instance::Instance(Frontend::WindowSDL& window, s32 physical_device_index,
     format_properties = GetFormatProperties(physical_device);
     properties = physical_device.getProperties();
     Core::Trims::CardKnown(IsIntegrated());
+    Core::TestDelay::QuestionCardKnown(IsIntegrated());
     memory_properties = physical_device.getMemoryProperties();
     CollectDeviceParameters();
     ASSERT_MSG(properties.apiVersion >= TargetVulkanApiVersion,
@@ -418,12 +420,33 @@ bool Instance::CreateDevice() {
     LOG_INFO(Render_Vulkan, "Graphics queue family {} exposes {} queues (TLG_ASC_QUEUE {})", queue_family_index,
              family_properties[queue_family_index].queueCount, want_async_queue ? "on" : "off");
     has_async_queue = want_async_queue && family_properties[queue_family_index].queueCount >= 2;
-    static constexpr std::array queue_priorities = {1.0f, 1.0f};
-    const vk::DeviceQueueCreateInfo queue_info = {
-        .queueFamilyIndex = queue_family_index,
-        .queueCount = has_async_queue ? 2u : 1u,
-        .pQueuePriorities = queue_priorities.data(),
-    };
+    static constexpr std::array queue_priorities = {1.0f, 1.0f, 1.0f};
+    {
+        const char *lane = std::getenv("TLG_VKB_QUESTION_LANE"), *engine = std::getenv("TLG_NEW_ENGINE");
+        if (lane != nullptr && lane[0] != 0 ? lane[0] == '1' : engine != nullptr && engine[0] == '1') {
+            for (u32 i = 0; i < family_properties.size() && !has_question_queue; ++i) {
+                const vk::QueueFlags flags = family_properties[i].queueFlags;
+                has_question_queue = (flags & vk::QueueFlagBits::eCompute) && !(flags & vk::QueueFlagBits::eGraphics) && family_properties[i].queueCount != 0;
+                question_family = has_question_queue ? i : 0;
+            }
+            buffer_families = {queue_family_index, question_family};
+            const char* effects = std::getenv("TLG_VKB_POST_QUEUE");
+            const char* lanes = std::getenv("TLG_CARD_LANES"); // (issue 91: the side lane runs on it)
+            has_effects_queue = has_question_queue && ((effects != nullptr && effects[0] == '1') || (lanes != nullptr && (lanes[0] >= '1' && lanes[0] <= '3'))) && family_properties[question_family].queueCount >= 3;
+            LOG_INFO(Render_Vulkan, "Lane for the physics question: {}", has_question_queue ? fmt::format("queue family {}", question_family) : std::string("none on this card"));
+            // The question is about 0.1 ms of work, but it stands behind the picture on the card for much longer. A lane before the others: the card's scheduler takes it first
+            const char* before = std::getenv("TLG_VKB_QUESTION_PRIORITY");
+            question_priority = before != nullptr && before[0] >= '0' && before[0] <= '2' ? static_cast<u32>(before[0] - '0') : 0u;
+            if (!has_question_queue || question_priority == 0 || !add_extension(VK_KHR_GLOBAL_PRIORITY_EXTENSION_NAME)) {
+                question_priority = 0;
+            }
+        }
+    }
+    const vk::DeviceQueueGlobalPriorityCreateInfoKHR question_first{.globalPriority = question_priority == 2 ? vk::QueueGlobalPriorityKHR::eRealtime : vk::QueueGlobalPriorityKHR::eHigh};
+    std::array<vk::DeviceQueueCreateInfo, 2> queue_infos = {{
+        {.queueFamilyIndex = queue_family_index, .queueCount = has_async_queue ? 2u : 1u, .pQueuePriorities = queue_priorities.data()},
+        {.pNext = question_priority != 0 ? &question_first : nullptr, .queueFamilyIndex = question_family, .queueCount = has_effects_queue ? 3u : 1u, .pQueuePriorities = queue_priorities.data()},
+    }};
 
     const auto vk11_features = feature_chain.get<vk::PhysicalDeviceVulkan11Features>();
     vk12_features = feature_chain.get<vk::PhysicalDeviceVulkan12Features>();
@@ -458,8 +481,8 @@ bool Instance::CreateDevice() {
     }
     vk::StructureChain device_chain = {
         vk::DeviceCreateInfo{
-            .queueCreateInfoCount = 1u,
-            .pQueueCreateInfos = &queue_info,
+            .queueCreateInfoCount = has_question_queue ? 2u : 1u,
+            .pQueueCreateInfos = queue_infos.data(),
             .enabledExtensionCount = static_cast<u32>(enabled_extensions.size()),
             .ppEnabledExtensionNames = enabled_extensions.data(),
         },
@@ -695,12 +718,21 @@ bool Instance::CreateDevice() {
         auto& device_info = device_chain.get<vk::DeviceCreateInfo>();
         device_info.pNext = Core::Vkb::XessGlue::AppendDeviceFeatures(*instance, physical_device, &device_chain.get<vk::PhysicalDeviceFeatures2>());
     }
-    auto [device_result, dev] = physical_device.createDeviceUnique(device_chain.get());
-    if (device_result != vk::Result::eSuccess) {
-        LOG_CRITICAL(Render_Vulkan, "Failed to create device: {}", vk::to_string(device_result));
+    auto created = physical_device.createDeviceUnique(device_chain.get());
+    if (created.result != vk::Result::eSuccess && question_priority != 0) { // (a system may refuse a lane before the others: Linux without the right for it)
+        LOG_WARNING(Render_Vulkan, "Lane for the physics question: not allowed to go first ({}), an ordinary one", vk::to_string(created.result));
+        question_priority = 0;
+        queue_infos[1].pNext = nullptr;
+        created = physical_device.createDeviceUnique(device_chain.get());
+    }
+    if (created.result != vk::Result::eSuccess) {
+        LOG_CRITICAL(Render_Vulkan, "Failed to create device: {}", vk::to_string(created.result));
         return false;
     }
-    device = std::move(dev);
+    device = std::move(created.value);
+    if (has_question_queue) {
+        LOG_INFO(Render_Vulkan, "Lane for the physics question: priority {}", question_priority == 0 ? "as the others" : question_priority == 1 ? "high" : "realtime");
+    }
 
     VULKAN_HPP_DEFAULT_DISPATCHER.init(*device);
     Core::Vkb::DlssGlue::Initialize(*instance, physical_device, *device); // F1d
@@ -709,6 +741,12 @@ bool Instance::CreateDevice() {
 
     graphics_queue = device->getQueue(queue_family_index, 0);
     present_queue = device->getQueue(queue_family_index, 0);
+    if (has_question_queue) {
+        question_queue = device->getQueue(question_family, 0);
+        if (has_effects_queue) {
+            effects_queues = {device->getQueue(question_family, 1), device->getQueue(question_family, 2)};
+        }
+    }
     if (has_async_queue) {
         async_queue = device->getQueue(queue_family_index, 1);
         LOG_INFO(Render_Vulkan, "Second queue of family {} created for the asynchronous compute queue", queue_family_index);

@@ -17,6 +17,7 @@
 // "--TLGLOADED" marks the end of a stage load.
 // The settings code compiles into a function the tick keeps and runs every time; it is sent
 // again only when its text changes, so a tick compiles nothing and creates few strings.
+#include "common/path_util.h"
 #include "tlg_fun.h"
 #include "tlg_fun_points.h"
 #include "tlg_keycaps.h"
@@ -1026,6 +1027,89 @@ end
 RegisterTick(_TLG_GRIP)
 L('grip log armed')
 )";
+// Jog trap (fork issue 87: the boy jogs on the spot). Ten times a game second the boy's state is put
+// into a 2 s ring; when a moving animation (B_move*, the emergency stance, a turn in place) goes on
+// for 1.5 s while his place stays within 5 cm in normal play, the ring is written once to the log and
+// to user/log/jog_trap.txt, at most every 10 s. The jog clip (B_stand_emergency_loop) has two users
+// in the boy's graph (boy_bhv): the emergency stance, and the sideways and backward parts of the walk
+// blend, which have no 'checkAngle' marker, so B_move cannot go back to B_stand while they lead.
+// TLG_BOY_JOG_TRAP: 0 off, 1 on, test = any standing still counts (to see that it writes). Unset:
+// on with TLG_NEW_ENGINE=1 or TLG_GRIP_LOG.
+int JogTrapMode() { // 0 off, 1 on, 2 test
+    static const int mode = [] {
+        if (const char* env = std::getenv("TLG_BOY_JOG_TRAP"); env && *env) {
+            return std::string_view(env) == "0" ? 0 : std::string_view(env) == "test" ? 2 : 1;
+        }
+        const char* engine = std::getenv("TLG_NEW_ENGINE");
+        return (engine && *engine && std::string_view(engine) != "0") || GripWanted() ? 1 : 0;
+    }();
+    return mode;
+}
+constexpr std::string_view JogTrapLua = R"(
+if _TLG_JOG then pcall(UnRegisterTick,_TLG_JOG) _TLG_JOG=nil end
+local ring,n,acc,now,steps,last,still,errs={},0,0,0,0,-100,0,0
+local function Q(f,...) local ok,v=pcall(f,...) if ok then return v end return nil end
+local function P(o,k) if not o then return nil end return Q(function() return o[k] end) end
+local function S(v)
+ if v==nil then return '-' end
+ if type(v)=='number' then return string.format('%.3f',v) end
+ local size=Q(function() return v._size end)
+ if size then local t={} for i=1,math.min(size,24) do t[#t+1]=tostring(P(v,i)) end return '['..table.concat(t,',')..']' end
+ return (tostring(v):gsub('%s+',' '))
+end
+local function V(o) local p=P(o,'worldPosition') or P(o,'position') if p==nil then return nil end
+ local t={} for x in tostring(p):gmatch('[-%d%.e]+') do t[#t+1]=tonumber(x) end
+ if #t<3 then return nil end return t end
+local function Dist(a,b) if not a or not b then return nil end return math.sqrt((a[1]-b[1])^2+(a[2]-b[2])^2+(a[3]-b[3])^2) end
+local function Fields(o,list) local t={} for k,name in list:gmatch('(%S+)=(%S+)') do t[#t+1]=k..'='..S(P(o,name)) end return table.concat(t,' ') end
+_TLG_JOG=function()
+ local ok,e=pcall(function()
+  local dt=Q(MSC_GetGameDelta)
+  if not dt or dt<=0 then return end
+  steps=steps+1 acc=acc+dt now=now+dt
+  if acc<0.1 then return end
+  local hz,step=steps/acc,acc/steps
+  acc,steps=0,0
+  local boy=Q(FindObject,'Player')
+  local pos=V(boy)
+  if not pos then still=0 return end
+  local states,moving,demo={},false,false
+  for k,t in pairs(P(P(MissionScript_State,'animation_states'),'Player') or {}) do
+   local name=tostring(k)
+   states[#states+1]=name..':'..S(t)
+   if name:find('^B_move') or name=='B_stand_emergency' or name=='B_stand_yawRot' then moving=true end
+   if name:find('DEMO') then demo=true end
+  end
+  table.sort(states)
+  local normal=not demo and not Q(function() return RegionController.IsLoading() end)
+   and not Q(MS.BoyIsRidingOn,'Condor') and P(GameFlag,'BoyInCage')~=1
+  local sen=Q(FindObject,'Player_sensor-ext')
+  local ai=Q(function() return Ai2.Utils.GetPlayerAI() end)
+  local aisen=Q(function() return MS.SearchObject('F:Player | EXT:PlayerAi2SensorExt') end)
+  local condor=Q(FindObject,'Condor')
+  local mode=Q(function() return Ai2.Utils.GetCondorAIProps().aiModeCurrent.name end)
+  local line='t='..S(now)..' step_ms='..S(step*1000)..' hz='..string.format('%.0f',hz)
+   ..' pos='..S(pos[1])..','..S(pos[2])..','..S(pos[3])..' states='..table.concat(states,' ')
+   ..' clip='..S(P(ai,'SelectedClipName'))..' '
+   ..Fields(sen,'stick=AnalogStickLeft_NormMagnitude raw=AnalogStickLeft_rawInput stickvel=AnalogStickLeft_InputVelocity virtual=AnalogStickLeft_ActiveVirtualFlag yaw=AnalogStickLeft_degreeYawAngularMS yaw2=AnalogStickLeft_degree2YawAngularMS yawlast=AnalogStickLeft_degreeYawAngularMSToLastInput speed=Move_velocityXZ speeddir=Move_velocityXZAngleMS ground=Ground_IsDetect slope=Ground_Angle wall=Wall_IsDetectFront walldist=Wall_DistanceToFront volumes=Volume_DetectTags additive=ActiveAdditiveStates userdata=PartialStateUserData')
+   ..' '..Fields(ai,'findBySoldier=findBySoldier findSoldier=findSoldier virtualPad=virtualPadDir')
+   ..' '..Fields(aisen,'graphFindBySoldier=findBySoldier graphFindSoldier=findSoldier isCursed=isCursed isTired=isTired')
+   ..' watch='..S(Q(function() return Permanents.watchSubTypes end))
+   ..' tricoMode='..S(mode)..' tricoDist='..S(Dist(pos,V(condor)))
+  n=n+1 ring[(n-1)%20+1]={pos=pos,line=line}
+  if normal and (moving or _TLG_JOGTEST) then still=still+1 else still=0 end
+  if still<15 or now-last<10 then return end
+  for i=0,14 do local r=ring[(n-1-i)%20+1] if not r or Dist(r.pos,pos)>0.05 then return end end
+  last=now
+  local stage=tostring(P(GameFlag,'Stage'))..' '..tostring(P(GameFlag,'Scene'))
+  L('jog record stage='..stage..' now: '..line)
+  for i=19,1,-1 do local r=n-i>0 and ring[(n-1-i)%20+1] if r then L('jog before -'..string.format('%.1f',i/10)..'s '..r.line) end end
+ end)
+ if not ok then errs=errs+1 if errs<5 then L('jog error: '..tostring(e)) end if errs>50 then UnRegisterTick(_TLG_JOG) _TLG_JOG=nil L('jog trap off: errors') end end
+end
+RegisterTick(_TLG_JOG)
+L('jog trap armed')
+)";
 // Grip auto test (TLG_GRIP_AUTO=1): every time the boy is off Trico for 3 s, put him just above
 // Trico's left thigh (offset from the 5090 hold, 2026-11-09) and count what follows.
 bool GripAutoWanted() {
@@ -1925,6 +2009,10 @@ extern "C" __attribute__((sysv_abi)) int tlg_lua_load(void* L, void* options, co
             std::printf("Lua: [%.1f ms] %.*s\n", ms, static_cast<int>(text.size()), text.data());
         } else
             std::printf("Lua: %.*s\n", static_cast<int>(text.size()), text.data());
+        if (text.starts_with("jog ")) { // the jog trap's records also go into a file of their own
+            static const auto path = Common::FS::GetUserPath(Common::FS::PathType::LogDir) / "jog_trap.txt";
+            std::ofstream(path, std::ios::app) << std::time(nullptr) << ' ' << text << '\n';
+        }
         std::fflush(stdout);
         // tlg: "mission <stage> <scene>" starts a new scene, so diagnostics that report per
         // scene (TLG_WRITE_ATTRIB) can close their window here instead of on a wall clock. Only
@@ -2010,6 +2098,10 @@ extern "C" __attribute__((sysv_abi)) int tlg_lua_load(void* L, void* options, co
                 if (GripWanted()) {
                     static std::string grip_for;
                     if (grip_for != scene) { grip_for = scene; FunQueue(std::string(GripLua)); if (GripAutoWanted()) { const char* cyc = std::getenv("TLG_GRIP_CYCLE"); const char* jmp = std::getenv("TLG_GRIP_JUMP"); FunQueue(std::string("_TLG_GCYCLE=") + (cyc && *cyc ? cyc : "nil") + " _TLG_GJUMP=" + (jmp && *jmp ? jmp : "nil") + (std::getenv("TLG_NO_TRICO_CAM") ? " _TLG_NOCAM=true" : "") + (std::getenv("TLG_GRIP_PASSIVE") ? " _TLG_GPASS=true" : "") + (std::getenv("TLG_GRIP_REPLAY") ? " _TLG_GREPLAY=true" : "") + " _TLG_GSPOT=" + (std::getenv("TLG_GRIP_SPOT") ? std::string("{") + std::getenv("TLG_GRIP_SPOT") + "}" : std::string("nil")) + " " + std::string(GripAutoLua)); } }
+                }
+                if (JogTrapMode() != 0) {
+                    static std::string jog_for;
+                    if (jog_for != scene) { jog_for = scene; FunQueue(std::string(JogTrapMode() == 2 ? "_TLG_JOGTEST=true\n" : "_TLG_JOGTEST=nil\n") + std::string(JogTrapLua)); }
                 }
                 if (PilotWanted()) {
                     static std::string armed_for;

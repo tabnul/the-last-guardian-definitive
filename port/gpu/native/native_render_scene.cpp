@@ -264,9 +264,12 @@
 // count * 16 or * 4), taken again while the ids are written, then the buffer is closed (virtual + 0xc8). At the hook r13 = the render device, rbx = the view;
 // after: r13 = the render device, rcx = rbx = the view.
 
+#include "native/trims.h"
+#include "native/native_vkb_compute.h"
 #include "native/native_intrin.h"
 // the engine computes in plain float multiplies and adds (no fused multiply-add): keep ours the same, bit for bit
 #pragma clang fp contract(off)
+#include <immintrin.h>
 #include <algorithm>
 #include <cmath>
 #include <string>
@@ -288,6 +291,7 @@
 #include "native/native_test_delay.h"
 #include "native/native_vkb.h"
 #include "native/native_vkb_fg_camera.h"
+#include "native/native_vkb_stream.h"
 #include "tlg_settings.h"
 
 namespace Core::NativeRenderScene {
@@ -656,12 +660,35 @@ static u64 x_keep_frame = 0;
 static u8 x_keep_saved[4][0xc0];
 static std::atomic<u64> x_keep_kept{0}, x_keep_drawn{0};
 
+/// Two lanes on the card (issue 91): the first post stage (glow, depth of field, last effects) works on the picture before and needs nothing of the new one. It is made in front of the
+/// new picture's shadows, so the drawing lane has heavy work while the side lane skins and picks what is seen for those shadows. S5 takes its labels from here.
+struct EarlyPost {
+    u64 view = 0;
+    alignas(16) u8 labels[0x18]{};
+};
+static thread_local EarlyPost t_early_post;
+static thread_local u32 t_scene_skips_post = 0; ///< the scene settings' flag (rsp + 0xb4), as the last picture had it
+std::atomic<u64> s5_early_posts{0};
+void PostBeforeShadows(u64 rd, u64 view, u32 second) {
+    if (!Core::TestDelay::CardLanes() || (Core::TestDelay::CardParts() & 1) == 0 || !Core::Vkb::On() || (t_scene_skips_post | second) != 0 || t_early_post.view == view) {
+        return;
+    }
+    const u64 swapchain = R<u64>(rd + 0x2d0);
+    const u64 async_ctx = R<u64>(swapchain + 8ull * R<u32>(swapchain + 0x38) + 0x78);
+    std::memset(t_early_post.labels, 0, sizeof(t_early_post.labels));
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64, u32)>(Global(PostFilterDriver))(reinterpret_cast<u64>(t_early_post.labels), rd, async_ctx, view, 0, 0);
+    t_early_post.view = view;
+    s5_early_posts.fetch_add(1, std::memory_order_relaxed);
+}
+
 u64 PS4_SYSV_ABI CascadeShadows(GuestHooks::MidContext* c) {
     if (LegacyOn("CascadeShadows")) {
         return 0;
     }
     const u64 rd = c->r13, view = c->r14, sp = c->rsp;
     const u32 cascades = R<u8>(view + 0xa49);
+    t_scene_skips_post = R<u32>(sp + 0xb4);
+    PostBeforeShadows(rd, view, R<u32>(sp + 0x9c));
     if (cascades != 0) {
         const bool cache2_valid = R<u32>(view + 0xa14) != 0, cache_mode = R<u32>(view + 0xa18) != 0;
         bool cascade3 = R<u32>(view + 0xa20) != 0;
@@ -1659,8 +1686,15 @@ u64 PS4_SYSV_ABI GBufferFirst(GuestHooks::MidContext* c) {
     const u64 async_ctx = R<u64>(swapchain + 8ull * R<u32>(swapchain + 0x38) + 0x78);
     std::memset(reinterpret_cast<void*>(sp + 0x500), 0, 0x18);
     W<u64>(sp + 0xd8, async_ctx);
-    if ((R<u32>(sp + 0xb4) | R<u32>(sp + 0x9c)) == 0) {
+    if (std::exchange(t_early_post.view, 0ull) == view && view != 0) {
+        std::memcpy(reinterpret_cast<void*>(sp + 0x500), t_early_post.labels, sizeof(t_early_post.labels));
+        s5_async_posts.fetch_add(1, std::memory_order_relaxed);
+    } else if ((R<u32>(sp + 0xb4) | R<u32>(sp + 0x9c)) == 0) {
+        const bool beside = Core::Vkb::Stream::EffectsBegin();
         reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64, u32)>(Global(PostFilterDriver))(sp + 0x500, rd, async_ctx, view, 0, R<u32>(sp + 0x9c));
+        if (beside) {
+            Core::Vkb::Stream::EffectsEnd();
+        }
         s5_async_posts.fetch_add(1, std::memory_order_relaxed);
     }
     const u64 object = R<u64>(view + 0x290);
@@ -2168,9 +2202,96 @@ u64 PS4_SYSV_ABI AsyncLabel(GuestHooks::MidContext* c) {
 
 namespace {
 using Update7 = void(PS4_SYSV_ABI*)(u64, u64, u32, u64, u64, u32, u32);
+Core::Trims::Tally constants_direct{0}, constants_not_plain{0}, constants_checked{0}, constants_different{0}, constants_source_moved{0}, constants_as_before{0};
+/// (test, with FlatCheck) how often a buffer is handed the bytes it was handed the last time: what a skip could leave out
+void NoteSameAsBefore(u64 buffer, u64 source) {
+    static std::mutex m;
+    static std::unordered_map<u64, std::vector<u8>> last;
+    const std::scoped_lock lock{m};
+    std::vector<u8>& before = last[buffer];
+    const u32 size = R<u32>(buffer + 0x180);
+    const u8* now = reinterpret_cast<const u8*>(source);
+    if (before.size() == size && std::memcmp(before.data(), now, size) == 0) {
+        constants_as_before.fetch_add(1);
+    } else {
+        before.assign(now, now + size);
+    }
+}
+/// (TLG_TRIMS 2048) What FUN_024721a0 (JsComputeContext::UpdateSubresource) does with a whole plain dynamic constant buffer on a context that takes its memory from the frame
+/// allocator: a new block, the bytes, the buffer's descriptor words, its version number. False: another kind of buffer or context, the virtual call does it.
+bool ConstantsDirect(u64 ctx, u64 buffer, u64 source) {
+    if (!Core::Vkb::On() || buffer == 0 || R<u64>(R<u64>(ctx) + 0xd0) != Global(0x024721a0) || R<u32>(buffer + 0x124) != 1 || (R<u8>(buffer + 0x188) & 4) == 0 ||
+        R<u8>(ctx + 0x2310) == 0) {
+        return false; // (without + 0x2310 the block is taken inside the command buffer: the engine's)
+    }
+    const u32 size = R<u32>(buffer + 0x180);
+    if (size == 0 || size >= 4096) {
+        return false; // (a copy of a page or more also tells the tracker of GPU data: guest_memcpy)
+    }
+    W<u32>(buffer + 0x2c, R<u32>(ctx + 0x22fc));
+    const u64 system = R<u64>(Global(0x06b03558));
+    // (TLG_TRIMS 4096) The frame ring is write-combined card memory, and a locked instruction waits until every store to it has left the processor. So the version number is taken
+    // before the copy, not after it, and the block starts on a whole line of 64 bytes (no half line to send at the front). Same bytes, same words.
+    const bool copies = Core::Trims::On(Core::Trims::Copies);
+    std::atomic_ref<u64> versions{*reinterpret_cast<u64*>(system + 0x302a0)};
+    const u64 early = copies ? versions.fetch_add(1) : 0;
+    // (through the engine's entry: the hook there keeps the allocator's lock)
+    const u64 block = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64)>(Global(0x02476350))(R<u64>(system + 0x10238), size, copies ? 0x40 : 0x10);
+    std::memcpy(reinterpret_cast<void*>(block), reinterpret_cast<const void*>(source), size);
+    W<u32>(buffer + 0x60, static_cast<u32>(block));
+    W<u32>(buffer + 0x64, (static_cast<u32>(block >> 32) & 0xfff) | 0x100000);
+    W<u32>(buffer + 0x6c, 0x20077fac);
+    W<u32>(buffer + 0x68, (size + 0xf) >> 4);
+    W<u64>(buffer + 0x160, copies ? early : versions.fetch_add(1));
+    return true;
+}
+/// (test, with FlatCheck) after ConstantsDirect: the engine's own function writes the same buffer again (its result stays) and the two are compared
+void CheckConstants(u64 ctx, u64 buffer, u64 source) {
+    static const u64 original = Core::GuestHooks::OriginalEntry("ComputeUpdateSubresource"); // (the function itself: the hook would write it our way again)
+    if (original == 0) {
+        return;
+    }
+    NoteSameAsBefore(buffer, source);
+    const auto block_of = [&] { return u64{R<u32>(buffer + 0x60)} | (u64{R<u32>(buffer + 0x64) & 0xfffu} << 32); };
+    const u64 ours = block_of();
+    const std::array<u32, 3> words{R<u32>(buffer + 0x2c), R<u32>(buffer + 0x68), R<u32>(buffer + 0x6c)};
+    const u64 version = R<u64>(buffer + 0x160);
+    const u32 high = R<u32>(buffer + 0x64) & ~0xfffu, size = R<u32>(buffer + 0x180);
+    reinterpret_cast<Update7>(original)(ctx, buffer, 0, 0, source, 0, 0);
+    const u64 theirs = block_of();
+    const bool same = words == std::array<u32, 3>{R<u32>(buffer + 0x2c), R<u32>(buffer + 0x68), R<u32>(buffer + 0x6c)} && (R<u32>(buffer + 0x64) & ~0xfffu) == high &&
+                      R<u64>(buffer + 0x160) > version && ours != theirs && std::memcmp(reinterpret_cast<const void*>(ours), reinterpret_cast<const void*>(theirs), size) == 0;
+    constants_checked.fetch_add(1);
+    if (!same && std::memcmp(reinterpret_cast<const void*>(ours), reinterpret_cast<const void*>(source), size) != 0) {
+        constants_source_moved.fetch_add(1); // (the game itself wrote the source between the two copies: neither of them is wrong)
+    } else if (!same) {
+        constants_different.fetch_add(1);
+        LOG_ERROR(Render_Vulkan, "direct constants: {} bytes, block {:#x} against {:#x}, words {:#x} {:#x} {:#x} against {:#x} {:#x} {:#x}, + 0x64 {:#x} against {:#x}, version {} then {}", size, ours,
+                  theirs, words[0], words[1], words[2], R<u32>(buffer + 0x2c), R<u32>(buffer + 0x68), R<u32>(buffer + 0x6c), high, R<u32>(buffer + 0x64) & ~0xfffu, version,
+                  R<u64>(buffer + 0x160));
+    }
+}
+} // namespace
+bool PlainConstantsWrite(u64 ctx, u64 buffer, u64 source) {
+    if (!ConstantsDirect(ctx, buffer, source)) {
+        constants_not_plain.fetch_add(1);
+        return false;
+    }
+    constants_direct.fetch_add(1);
+    if (Core::Trims::On(Core::Trims::FlatCheck)) {
+        CheckConstants(ctx, buffer, source);
+    }
+    return true;
+}
+namespace {
 /// The draw context's UpdateSubresource (virtual + 0xd0) of a whole buffer from `source`.
 void UpdateBuffer(u64 ctx, u64 buffer, u64 source) {
-    reinterpret_cast<Update7>(R<u64>(R<u64>(ctx) + 0xd0))(ctx, buffer, 0, 0, source, 0, 0);
+    if (!Core::Trims::On(Core::Trims::DirectConstants) || !PlainConstantsWrite(ctx, buffer, source)) {
+        reinterpret_cast<Update7>(R<u64>(R<u64>(ctx) + 0xd0))(ctx, buffer, 0, 0, source, 0, 0);
+    }
+    if (Core::Vkb::On()) {
+        Core::Vkb::Compute::NoteConstants(buffer, source);
+    }
 }
 u64 Virtual(u64 object, u64 offset) {
     return R<u64>(R<u64>(object) + offset);
@@ -2319,7 +2440,22 @@ u64 PS4_SYSV_ABI ParticleSetup(GuestHooks::MidContext* c) {
     const u64 groups = R<u64>(frame + 0x29df0);
     W<u64>(sp + 0x3b0, groups);
     reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(0x019efc40))(groups);
+    // (TLG_TRIMS 1024) the next groups and their emitters are fetched while this one is worked on: the loops mostly wait for memory
+    const bool ahead = Core::Trims::On(Core::Trims::Ahead);
+    const auto fetch = [](u64 address) { _mm_prefetch(reinterpret_cast<const char*>(address), _MM_HINT_T0); };
     for (u32 i = 0; i < R<u32>(groups + 8); ++i) {
+        if (ahead) {
+            const u32 n = R<u32>(groups + 8);
+            if (i + 4 < n) {
+                fetch(R<u64>(R<u64>(groups) + 0x18ull * (i + 4)) + 0x5b0);
+            }
+            if (i + 2 < n) {
+                const u64 next = R<u64>(R<u64>(R<u64>(groups) + 0x18ull * (i + 2)) + 0x5b0);
+                for (u64 line = 0; line < 0x240; line += 0x40) {
+                    fetch(next + line);
+                }
+            }
+        }
         const u64 emitter = R<u64>(R<u64>(R<u64>(groups) + 0x18ull * i) + 0x5b0);
         if (R<s32>(view + 0xa4c) != -1) {
             W<u32>(emitter + 0x84, 0);
@@ -2345,8 +2481,16 @@ u64 PS4_SYSV_ABI ParticleSetup(GuestHooks::MidContext* c) {
         s10a_emitters.fetch_add(1, std::memory_order_relaxed);
     }
     // the simulation of each group with particles, its compute shader from the variant cache (render device globals + 0x1990, keyed by the emitter flags)
+    std::array<std::pair<u32, u64>, 8> known{}; // (TLG_TRIMS 1024) shaders found in this loop, by the flags: only finished ones, their entry does not change any more
+    u32 known_count = 0;
     for (u32 i = 0; i < R<u32>(groups + 8); ++i) {
         const u64 slot = R<u64>(groups) + 0x18ull * i;
+        if (ahead && i + 2 < R<u32>(groups + 8)) {
+            const u64 next = R<u64>(slot + 0x30);
+            for (const u64 at : {0xa4ull, 0x280ull, 0x2c0ull, 0x300ull, 0x540ull, 0x5bcull}) {
+                fetch(next + at);
+            }
+        }
         const s32 count = R<s32>(slot + 8);
         if (static_cast<u32>(count + 1) < 2) {
             continue;
@@ -2386,11 +2530,21 @@ u64 PS4_SYSV_ABI ParticleSetup(GuestHooks::MidContext* c) {
         const auto default_shader = [&] { return R<u64>(globals + 0x1008 + 0x10ull * R<u32>(globals + 0x19a8)); };
         u64 shader = 0;
         bool found = false;
-        for (u32 k = 0; k < R<u32>(globals + 0x1998); ++k) {
+        for (u32 k = 0; k < known_count && !found; ++k) {
+            if (known[k].first == flags) {
+                shader = known[k].second;
+                found = true;
+            }
+        }
+        for (u32 k = 0; !found && k < R<u32>(globals + 0x1998); ++k) {
             const u64 cached = R<u64>(R<u64>(globals + 0x1990) + 8ull * k);
             if (R<u32>(cached + 0x40) == flags) {
-                shader = R<u32>(cached + 0x30) == 0 ? R<u64>(cached + 0x28) : default_shader();
+                const bool finished = R<u32>(cached + 0x30) == 0;
+                shader = finished ? R<u64>(cached + 0x28) : default_shader();
                 found = true;
+                if (ahead && finished && known_count < known.size()) {
+                    known[known_count++] = {flags, shader};
+                }
                 break;
             }
         }
@@ -5044,6 +5198,7 @@ nlohmann::json Report() {
                          {"verify_differ_words", s12v_differ.load()}, {"verify_first_offset", s12v_first_offset.load()}}},
             {"s11_shadow_masks", {{"frames", s11_frames.load()}, {"spot_boxes", s11_spot_boxes.load()}}},
             {"s10_particles", {{"frames", s10a_frames.load()}, {"simulations", s10a_simulations.load()}, {"emitters", s10a_emitters.load()},
+                               {"direct_constants", {{"writes", constants_direct.load()}, {"not_plain", constants_not_plain.load()}, {"checked", constants_checked.load()}, {"different", constants_different.load()}, {"source_written_meanwhile", constants_source_moved.load()}, {"as_the_last_time", constants_as_before.load()}}},
                                {"group_dispatches", s10_group_dispatches.load()}}},
             {"s9_async_label", {{"frames", s9_frames.load()}}},
             {"s8_cascade_constants", {{"frames", s8_frames.load()}, {"verify_frames", s8v_frames.load()}, {"verify_words", s8v_words.load()}, {"verify_exact", s8v_exact.load()},

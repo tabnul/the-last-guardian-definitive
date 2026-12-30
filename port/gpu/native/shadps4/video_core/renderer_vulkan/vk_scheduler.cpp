@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 tlg_pc
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include "native/native_vkb_stream.h"
 #include "native/shadps4/video_core/renderer_vulkan/vk_scheduler.h"
 
 #include "common/assert.h"
@@ -52,6 +53,7 @@ void Scheduler::Flush(SubmitInfo& info) {
     };
     {
         std::scoped_lock lock{submit_mutex};
+        Core::Vkb::Stream::SendHeld();
         const vk::Result result = instance.GetGraphicsQueue().submit(submit, info.fence);
         if (result == vk::Result::eErrorDeviceLost) {
             LOG_CRITICAL(Render_Vulkan, "vkb scheduler: device lost at submit");

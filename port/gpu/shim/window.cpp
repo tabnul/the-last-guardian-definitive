@@ -78,6 +78,29 @@ u32 TlgGameDisplay() {
     return display;
 }
 
+/// TLG_WINDOW_AWAY=1 (test runs): an ordinary window for Windows and the card, but outside every screen, not in the taskbar and never in front. For speeds at 4K, where a hidden window
+/// (TLG_HEADLESS) makes the queue calls block; a minimized one shows no pictures at all
+static bool WindowAway() {
+    static const bool on = [] {
+        const char* e = std::getenv("TLG_WINDOW_AWAY");
+        return e && *e && std::strcmp(e, "0") != 0;
+    }();
+    return on;
+}
+/// Right of the rightmost screen
+static void PutAway(SDL_Window* window) {
+    int count = 0, x = 0;
+    SDL_DisplayID* ids = SDL_GetDisplays(&count);
+    for (int i = 0; ids && i < count; ++i) {
+        SDL_Rect r{};
+        if (SDL_GetDisplayBounds(ids[i], &r)) {
+            x = std::max(x, r.x + r.w);
+        }
+    }
+    SDL_free(ids);
+    SDL_SetWindowPosition(window, x + 200, 0);
+}
+
 namespace Frontend {
 
 WindowSDL::WindowSDL(s32 width_, s32 height_, const char* title) : width{width_}, height{height_} {
@@ -131,11 +154,25 @@ WindowSDL::WindowSDL(s32 width_, s32 height_, const char* title) : width{width_}
         SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_HIDDEN_BOOLEAN, true);
         SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_FOCUSABLE_BOOLEAN, false);
         std::printf("Window: TLG_HEADLESS=1, the window is hidden\n");
+    } else if (WindowAway()) {
+        SDL_SetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN, "0");
+        SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_HIDDEN_BOOLEAN, true); // (shown when it is out of the way)
+        SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_FOCUSABLE_BOOLEAN, false);
+        SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_UTILITY_BOOLEAN, true); // (no entry in the taskbar)
     }
     base_title = title;
     window = SDL_CreateWindowWithProperties(props);
     SDL_DestroyProperties(props);
     ASSERT_MSG(window, "Failed to create window: {}", SDL_GetError());
+    if (WindowAway() && (SDL_GetWindowFlags(window) & SDL_WINDOW_NOT_FOCUSABLE) != 0) {
+        PutAway(window);
+        SDL_ShowWindow(window);
+        PutAway(window);
+        SDL_SyncWindow(window);
+        int x = 0, y = 0;
+        SDL_GetWindowPosition(window, &x, &y);
+        std::printf("Window: TLG_WINDOW_AWAY=1, outside the screens at %d, %d\n", x, y);
+    }
     // tlg: the game's own icon (tlg_run.py converts sce_sys/icon0.png to BMP, SDL's built-in format).
     if (const char* icon_path = std::getenv("TLG_WINDOW_ICON")) {
         if (SDL_Surface* icon = SDL_LoadBMP(icon_path)) {
@@ -391,7 +428,7 @@ void WindowSDL::ApplyDisplayMode(int mode) {
         const char* env = std::getenv("TLG_HEADLESS");
         return env && *env && std::strcmp(env, "0") != 0;
     }();
-    if (headless) {
+    if (headless || WindowAway()) {
         return;
     }
     if (mode == TlgGraphics::Windowed) {

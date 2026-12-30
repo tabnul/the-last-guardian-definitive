@@ -18,8 +18,11 @@
 
 #include "native/native_c_path.h"
 #include "native/native_guest.h"
+#include "native/native_hooks.h"
 #include "native/native_log.h"
+#include "native/new_engine/bird_rays.h"
 #include "native/native_systems.h"
+#include "native/shadps4/core/guest_heap.h"
 
 namespace Core::NativeSystems {
 using namespace Core::NativeGuest;
@@ -1357,6 +1360,16 @@ void BirdHead(u64 head) {
     }
     // 6. finish: 0x01a203f0, four jobs (0x01a20f20, part 1-4) plus our 0x01a20fc0 calls, then wait until all five are done
     CallA(0x01a203f0, head);
+    const auto from = std::chrono::steady_clock::now();
+    const auto took = [&] {
+        Core::NewEngine::BirdRays::SegmentsTook(static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - from).count()));
+    };
+    if (Core::NewEngine::BirdRays::Segments(head)) { // new engine part "birds": one list of elements for the workers instead
+        took();
+        W<u64>(head + 0x160, 0);
+        W<u64>(head + 0x168, 0);
+        return;
+    }
     s32 done = 0;
     for (u32 part = 1; part <= 4; ++part) {
         Job(Global(0x01a20f20), 0, 0x026de2b8, [&](u64 job) {
@@ -1376,6 +1389,7 @@ void BirdHead(u64 head) {
     for (u32 tries = 0; finished.load() != 5;) {
         Backoff(tries);
     }
+    took();
     W<u64>(head + 0x160, 0);
     W<u64>(head + 0x168, 0);
 }
@@ -5922,11 +5936,63 @@ u64 PS4_SYSV_ABI MarkerTick(u64 o, u64, u64, u64, u64, u64, u64, u64) {
     }
     return done();
 }
+namespace {
+// ---- "no soldier sees the boy any more", said again (fork issue 87)
+// The soldiers' manager (SoldierManager_UpdateGroupState, 0x0150a920, once a step) tells the boy with one message when a soldier has found him and one when none sees him any more,
+// each only when its own flag changes. The boy's script (ai2/player/playereventhandler.lua, NotifyToPlayer) sets findBySoldier from them, and with it he stands in his emergency
+// pose (B_stand_emergency). One "lost" that does not arrive leaves him like that until the next soldiers have come and gone. While the manager's flags are off the two "off"
+// messages are said again once a second: the handler only sets the same words to the same values. Not while he is out of the world: his handler keeps 64 messages then, no more.
+std::atomic<u64> c_boy_said_again{0};
+bool InTheWorld(u64 entity) { // as the manager itself asks: up from the entity's link to the root of the world
+    const u64 root = R<u64>(Global(0x069a1f80));
+    if (root == 0 || !IsHeapPointer(entity)) {
+        return false;
+    }
+    u64 link = R<u64>(entity + 0x18);
+    for (u32 i = 0; link != 0 && i < 64; ++i) {
+        if (link == root) {
+            return true;
+        }
+        link = R<u64>(link);
+    }
+    return false;
+}
+u64 PS4_SYSV_ABI SoldierGroupState(u64 manager, u64 spell, u64 other, u64 out_hit, u64 out_exit) {
+    static const u64 original = GuestHooks::OriginalEntry("SoldierGroupState");
+    const u64 result = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64)>(original)(manager, spell, other, out_hit, out_exit);
+    static const bool on = [] { const char* e = std::getenv("TLG_BOY_LOST_AGAIN"); return e == nullptr || e[0] != '0'; }();
+    static float said = 0.0f; // (one thread: the scripts' tick)
+    const float now = R<float>(manager + 0x44);
+    if (!on || (now >= said && now - said < 1.0f)) {
+        return result;
+    }
+    said = now;
+    const u64 boy = R<u64>(manager + 8);
+    if (!IsHeapPointer(boy) || !InTheWorld(R<u64>(boy + 0x28))) {
+        return result;
+    }
+    const auto say = [](u64 what) { // Core_Event_PostNamedMessage(to the boy, from the soldiers, what)
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u32, u64, u64)>(Global(0x01508fa0))(R<u32>(Global(0x0683fcb0)), Global(0x0683fc88), Global(what));
+        c_boy_said_again.fetch_add(1, std::memory_order_relaxed);
+    };
+    if (R<u8>(manager + 0x138) == 0) {
+        say(0x0683ffac); // "lost"
+    }
+    if (R<u8>(manager + 0x139) == 0) {
+        say(0x0683ffbc); // "lost all soldier"
+    }
+    return result;
+}
+} // namespace
+
 u64 FindHandler(const char* name) {
     const std::string_view n{name};
     if (n.starts_with("probe_count_")) {
         static constexpr u64 (PS4_SYSV_ABI* kProbes[4])(u64, u64, u64, u64, u64, u64, u64, u64) = {CountProbe<0>, CountProbe<1>, CountProbe<2>, CountProbe<3>};
         return reinterpret_cast<u64>(kProbes[(n.back() - '0') & 3]);
+    }
+    if (n == "systems_soldier_group") {
+        return reinterpret_cast<u64>(&SoldierGroupState);
     }
     if (n == "systems_marker") {
         return reinterpret_cast<u64>(&MarkerTick);
@@ -6006,6 +6072,7 @@ nlohmann::json Report() {
               {"refreshes", animal_refreshes.load()}}},
             {"limiter", {{"runs", limiter_runs.load()}, {"switches", limiter_switches.load()}}},
             {"sr2_edge", {{"enabled", sr2_enabled}, {"adds", sr2_adds.load()}, {"refused", sr2_refused.load()}, {"missing_task", sr2_missing.load()}}},
+            {"boy_lost_said_again", c_boy_said_again.load()},
             {"mission_break", {{"runs", break_runs.load()}, {"commands", break_commands.load()}, {"dropped", break_dropped.load()}}},
             {"animal_precompute",
              {{"runs", pre_runs.load()}, {"spawned", pre_spawned.load()}, {"flocks", pre_flocks.load()}, {"simple", pre_simple.load()},

@@ -12,6 +12,8 @@
 #include "native/native_device.h"
 #include "native/native_draw.h"
 #include "native/native_scene_prep.h"
+#include "native/new_engine/engine.h"
+#include "native/new_engine/materials.h"
 
 namespace Core::NativeScenePrep {
 namespace {
@@ -293,6 +295,20 @@ u64 PS4_SYSV_ABI MaterialPaused(u64 material, const float*) {
     }
     return 1;
 }
+/// The new engine's part "materials": the same two passes, but constants that did not change are not written again
+void MaterialShort(u64 material, const float* step) {
+    if ((R<u8>(material + 0x16) & 2) == 0) {
+        return;
+    }
+    if (step != nullptr) { // (null: the paused pass)
+        UpdateScroll(material, step);
+    }
+    if (R<u32>(material + 0x1e4) != 0 && !NewEngine::Materials::Unchanged(material)) {
+        UpdateLightBuffer(material);
+        NewEngine::Materials::Written(material);
+    }
+    material_updated.fetch_add(1, std::memory_order_relaxed);
+}
 } // namespace
 
 u64 PS4_SYSV_ABI PrepareSkin(u64 scene, u64, u64, u64, u64, u64, u64, u64) {
@@ -375,7 +391,15 @@ u64 PS4_SYSV_ABI PrepareMaterial(u64 scene, u64, u64, u64, u64, u64, u64, u64) {
     // the material passes with the frame step: animated (0x069a3a20, 0x01e13df0) and full (0x069a3a28, 0x01e136b0) while the game runs, the paused
     // pass (0x069a3a28, 0x01e13b40) when its time scale (app + 0x194) is not positive
     u32 step = R<u32>(app + 0x19c);
-    if (R<float>(app + 0x194) > 0.0f) {
+    if (NewEngine::Has(NewEngine::Part::Materials) && !MaterialVerifyOn()) {
+        const float* const by = reinterpret_cast<const float*>(&step);
+        const bool runs = R<float>(app + 0x194) > 0.0f;
+        NewEngine::Materials::Begin();
+        if (runs) {
+            NewEngine::Materials::Each(R<u64>(Global(AnimatedMaterials)), &AnimateScroll, by);
+        }
+        NewEngine::Materials::Each(R<u64>(Global(Materials)), &MaterialShort, runs ? by : nullptr);
+    } else if (R<float>(app + 0x194) > 0.0f) {
         CallG(RegistryForEach, R<u64>(Global(AnimatedMaterials)), reinterpret_cast<u64>(&MaterialAnimate), reinterpret_cast<u64>(&step));
         CallG(RegistryForEach, R<u64>(Global(Materials)), reinterpret_cast<u64>(&MaterialUpdate), reinterpret_cast<u64>(&step));
     } else {

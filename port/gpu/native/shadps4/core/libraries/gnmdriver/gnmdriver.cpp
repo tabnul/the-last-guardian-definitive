@@ -4,6 +4,7 @@
 #include <chrono>
 #include <map>
 #include <mutex>
+#include "native/native_test_delay.h"
 #include "native/native_prof.h"
 #include "native/native_config.h"
 #include "native/native_vkb.h"
@@ -100,6 +101,9 @@ struct AscQueue {
     bool used{};
 };
 static std::array<AscQueue, NumComputeRings> asc_queues{};
+/// One for each ring: a doorbell is a register write on the console and waits for nobody. It must not take m_submit_lock: the flip holds that while the picture's last submission
+/// goes to the card, that one waits for the physics question in front of it, and the question goes with this very doorbell (a hang on the laptop, 29 December 2026).
+static std::array<std::mutex, NumComputeRings> asc_locks{};
 
 // This address is initialized in sceGnmGetTheTessellationFactorRingBufferBaseAddress
 static VAddr tessellation_factors_ring_addr = -1;
@@ -346,7 +350,14 @@ void PS4_SYSV_ABI sceGnmDingDong(u32 gnm_vqid, u32 next_offs_dw) {
     }
 
     const u64 kick_start = Core::FrameTimeline::Now();
-    std::scoped_lock lk{m_submit_lock};
+    if (const u32 us = Core::TestDelay::doorbell_us.load(std::memory_order_relaxed); us != 0 && gnm_vqid == 1) [[unlikely]] { // test only: the picture is sent off meanwhile
+        std::this_thread::sleep_for(std::chrono::microseconds(us));
+    }
+    std::unique_lock old_way{m_submit_lock, std::defer_lock};
+    if (Core::TestDelay::doorbell_old_lock.load(std::memory_order_relaxed)) [[unlikely]] { // test only: shows the hang
+        old_way.lock();
+    }
+    std::scoped_lock lk{asc_locks[(gnm_vqid - 1) % NumComputeRings]};
     {
         Core::FrameTimeline::Span wait_span{Core::FrameTimeline::DingDongWait};
         WaitSubmitAllowed();

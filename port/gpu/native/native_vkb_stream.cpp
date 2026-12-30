@@ -1,12 +1,14 @@
 // SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include "native/native_answer_trace.h"
 #include "native/native_vkb_objects.h"
 #include "native/native_debug_server.h" // RareEvents::OpenItem
 #include "native/native_flight.h"
 #include "native/native_timeline.h"
 #include "native/native_framewalk.h"
 #include "native/native_vkb_stream.h"
+#include "native/native_vkb_upload.h"
 #include "native/native_vkb_aa.h"
 #include "native/vkb_core/vkb_reflex.h"
 #include "native/native_test_delay.h"
@@ -182,7 +184,102 @@ struct Range {
     u64 b, e;
     u8 cls; ///< V4h: the kinds of work (Agent bits) that touched it
 };
-using RangeSet = std::unordered_map<u64, std::vector<Range>>;
+/// Handle -> the ranges noted for it. A flat table: noting, asking and clearing allocate nothing once it has grown
+class RangeSet {
+public:
+    using Ranges = boost::container::small_vector<Range, 2>;
+    [[nodiscard]] const Ranges* Find(u64 handle) const {
+        const size_t mask = slots.size() - 1;
+        for (size_t i = Hash(handle) & mask; slots[i].turn == turn; i = (i + 1) & mask) {
+            if (slots[i].handle == handle) {
+                return &entries[slots[i].entry].ranges;
+            }
+        }
+        return nullptr;
+    }
+    Ranges& operator[](u64 handle) {
+        const size_t mask = slots.size() - 1;
+        size_t i = Hash(handle) & mask;
+        for (; slots[i].turn == turn; i = (i + 1) & mask) {
+            if (slots[i].handle == handle) {
+                Entry& e = entries[slots[i].entry];
+                if (!e.live) {
+                    e.live = true, live.push_back(slots[i].entry);
+                }
+                return e.ranges;
+            }
+        }
+        if (2 * (used + 1) > slots.size()) {
+            Grow();
+            return (*this)[handle];
+        }
+        if (used == entries.size()) {
+            entries.emplace_back();
+        }
+        Entry& e = entries[used];
+        e.ranges.clear(), e.live = true;
+        slots[i] = {handle, turn, static_cast<u32>(used)};
+        live.push_back(static_cast<u32>(used));
+        ++used;
+        return e.ranges;
+    }
+    void clear() {
+        if (used != 0) {
+            used = 0, live.clear();
+            if (++turn == 0) { // (the count went round)
+                std::ranges::fill(slots, Slot{});
+                turn = 1;
+            }
+        }
+    }
+    /// Every handle's ranges go through `f`; the ones it leaves empty are not visited again until something is noted for them
+    template <class F>
+    void Filter(F&& f) {
+        for (size_t i = 0; i < live.size();) {
+            Entry& e = entries[live[i]];
+            f(e.ranges);
+            if (e.ranges.empty()) {
+                e.live = false;
+                live[i] = live.back();
+                live.pop_back();
+            } else {
+                ++i;
+            }
+        }
+    }
+
+private:
+    struct Slot {
+        u64 handle = 0;
+        u32 turn = 0, entry = 0; ///< a slot of an older turn is empty
+    };
+    struct Entry {
+        Ranges ranges;
+        bool live = false;
+    };
+    static size_t Hash(u64 handle) {
+        return static_cast<size_t>((handle >> 4 ^ handle >> 36) * 0x9e3779b97f4a7c15ull >> 32);
+    }
+    void Grow() {
+        std::vector<Slot> old(slots.size() * 2);
+        old.swap(slots);
+        const size_t mask = slots.size() - 1;
+        for (const Slot& o : old) {
+            if (o.turn == turn) {
+                size_t i = Hash(o.handle) & mask;
+                while (slots[i].turn == turn) {
+                    i = (i + 1) & mask;
+                }
+                slots[i] = o;
+            }
+        }
+    }
+    std::vector<Slot> slots = std::vector<Slot>(256);
+    std::deque<Entry> entries;
+    std::vector<u32> live;
+    size_t used = 0;
+    u32 turn = 1;
+};
 RangeSet frame_written; ///< V4i: engine memory our GPU work wrote in place this frame
 std::mutex frame_written_mutex; ///< R4a: noted by the recording threads
 std::mutex ring_mutex; ///< V4g: the host ring (filled where calls are resolved, reset at the submit)
@@ -197,10 +294,13 @@ struct StubJob final : Job {
     void Run(vk::CommandBuffer) override {}
 };
 StubJob queue_stub;
-std::atomic<Job*> queue_head{&queue_stub}; ///< producers: the newest job
-Job* queue_tail = &queue_stub;              ///< the recorder only: the oldest
-std::atomic<u64> queue_size{0};
-std::atomic<bool> recorder_sleeping{false}, job_running{false};
+// each on a cache line of its own: the producers write the head and the size and read the sleeping flag at every job, the resolver writes the tail and the
+// running flag at every job; on one line every such write made the other side fetch it again
+alignas(64) std::atomic<Job*> queue_head{&queue_stub}; ///< producers: the newest job
+alignas(64) Job* queue_tail = &queue_stub;             ///< the recorder only: the oldest
+alignas(64) std::atomic<u64> queue_size{0};
+alignas(64) std::atomic<bool> recorder_sleeping{false};
+alignas(64) std::atomic<bool> job_running{false};
 std::atomic<u64> recorder_idle_gen{0};
 void QueuePush(Job* j) {
     j->queue_next.store(nullptr, std::memory_order_relaxed);
@@ -254,12 +354,12 @@ bool LegacyBarriers() {
 }
 /// The kinds of work that touched a range overlapping `u` (0: none)
 u8 Touches(const RangeSet& set, const Use& u) {
-    const auto it = set.find(u.handle);
-    if (it == set.end()) {
+    const RangeSet::Ranges* const ranges = set.Find(u.handle);
+    if (ranges == nullptr) {
         return 0;
     }
     u8 cls = 0;
-    for (const Range& r : it->second) {
+    for (const Range& r : *ranges) {
         if (u.begin < r.e && r.b < u.end) {
             cls |= r.cls;
         }
@@ -280,21 +380,20 @@ void Note(RangeSet& set, const Use& u, u8 cls) {
         for (const Range& r : ranges) {
             b = std::min(b, r.b), e = std::max(e, r.e), all |= r.cls;
         }
-        ranges.assign(1, Range{b, e, all});
+        ranges.clear();
+        ranges.push_back(Range{b, e, all});
         return;
     }
     ranges.push_back(Range{u.begin, u.end, cls});
 }
 /// After a barrier that waited for the kinds `covered`: what only they touched is synchronized
 void Release(RangeSet& set, u8 covered) {
-    for (auto it = set.begin(); it != set.end();) {
-        auto& ranges = it->second;
-        std::erase_if(ranges, [covered](Range& r) {
+    set.Filter([covered](RangeSet::Ranges& ranges) {
+        for (Range& r : ranges) {
             r.cls &= static_cast<u8>(~covered);
-            return r.cls == 0;
-        });
-        it = ranges.empty() ? set.erase(it) : std::next(it);
-    }
+        }
+        ranges.erase(std::remove_if(ranges.begin(), ranges.end(), [](const Range& r) { return r.cls == 0; }), ranges.end());
+    });
 }
 vk::PipelineStageFlags2 StagesOf(u8 cls) {
     vk::PipelineStageFlags2 stages{};
@@ -353,8 +452,38 @@ struct PassStamp {
     vk::Rect2D scissor{};
     u32 stat{~0u}; ///< R5 TLG_VKB_PASS_STATS=1: its pipeline statistics query in the pool of its command buffer
 };
+/// One use of memory the question uses too, by job number `job` of its command buffer
+struct Met {
+    Use use;
+    u32 job;
+    Work work;
+    u8 queue;
+};
 /// R4a (note 65): what one recording thread records into: its command pool, the command buffer of the submission it records, that buffer's pass, barrier tracking,
 /// stamps, staging copies and open query. The single recorder (and every thread before the recorder starts) shares one; each R4a recording thread has its own.
+// ---- the list of a picture's steps (issue 91, a tool): /step_list?ms=60 notes every job of some pictures: what it is, its time marks on the card, the wait in front of it and all memory it uses ----
+namespace StepTrace {
+constexpr u32 Marks = 8192;
+struct Step {
+    u8 work = 0, queue = 0, waits = 0, colors = 0, depth = 0;
+    u32 weight = 0, flags = 0, pass = 0, width = 0, height = 0;
+    u64 tag = 0;                              ///< the compute or pixel shader
+    u32 first = ~0u, free = ~0u, last = ~0u;  ///< marks: the card reaches it; behind the wait; it and all before it are done
+    std::vector<Use> uses;
+};
+struct Part {
+    u64 value;
+    bool lane;
+    vk::QueryPool pool;
+    u32 marks;
+    std::vector<Step> steps;
+    u64 sent = 0, after = 0;
+    u32 side = 0; ///< when it went to the queue (processor's clock); what it waits for there: a parcel (main lane), a submission (side lane)
+};
+std::atomic<bool> on{false}, every{false}; ///< every: marks around each job (slows runs of tiny ones)
+std::mutex m;
+std::vector<Part> parts;
+} // namespace StepTrace
 struct Rec {
     vk::CommandPool pool{};
     vk::CommandBuffer current{};
@@ -374,6 +503,9 @@ struct Rec {
     bool quiet_chain = false;           ///< every write noted since the last full release came from a QuietChain shader (lantern waits)
     std::vector<std::pair<u32, u32>> chain_records; ///< exact rule: the record ranges the chain's dispatches since the last full release wrote
     std::vector<u32> chain_slots;                  ///< exact rule: the particle slots (not 0) they wrote
+    u32 wave = 0;                       ///< (a side lane, Lanes) the wave of the job being recorded, from 1; 0: its waits are found here
+    bool wave_waited = false;           ///< the wait in front of the wave stands before this job
+    std::vector<Use> job_uses;          ///< (waves) what this job has used so far
     RangeSet cmd_written;               ///< V4h: what this command buffer's GPU work wrote (not cleared by barriers)
     u32 stat_count = 0;
     bool stat_open = false;
@@ -390,6 +522,46 @@ struct Rec {
     u32 capture_pass = ~0u;             ///< note 91: the open pass's index in the frame capture (~0: no captured draw in it yet)
     std::vector<std::tuple<vk::Buffer, u64, u64, u32>> capture_buffers; ///< note 91: buffer ranges of captured draws, copied at the pass end (with their file index)
     u32 jobs_in_cmd = 0;
+    bool express = false;                ///< the physics question's own parcel: goes to the queue out of the values' order, with a timeline of its own
+    bool lane = false;                   ///< (with express) its command buffers go to the question's own queue
+    u64 need = 0;                        ///< (lane) the submission of the stream it waits for on the card
+    u64 express_value = 0;               ///< its value there
+    bool aside = false;                  ///< the picture effects' recorder (Aside below): its command buffers go to the effects' queue
+    u64 aside_number = 0;                ///< (aside) the parcel being recorded
+    u32 side = 0;                        ///< (aside) which side lane
+    std::vector<Use> check_uses;         ///< (check of the effects' queue) what this submission's commands read and write
+    std::vector<std::pair<u64, u32>> check_who; ///< with each: the shader and the kind of work
+    std::vector<Use> question_uses;      ///< what it uses (the counters' memory left out)
+    std::vector<Met> met;                ///< (not the question) what this command buffer does with memory physics work uses
+    u32 ran = 0;                         ///< jobs given to this command buffer so far, as the resolver counts them
+    vk::QueryPool step_pool{};           ///< (/step_list) the current command buffer's time marks; null: it is not listed
+    u32 step_marks = 0, step_pass = 0;
+    std::vector<StepTrace::Step> steps;  ///< (/step_list) the current command buffer's
+    Core::AnswerTrace::Asked* asked = nullptr;
+    u32 uploads = 0;                     ///< first uploads and initial data in this command buffer
+    struct LateCopy {
+        vk::Buffer from, to;
+        u64 from_offset, to_offset, bytes;
+    };
+    std::vector<LateCopy> late_copies;   ///< (the question, bit 8192) copies of hit lists not recorded yet
+    bool ready = false;                  ///< (the question) `current` was opened ahead, with no barrier at its front, and nothing is in it yet
+    bool quiet_front = false;            ///< (the question) nothing on the card has to be over before this command buffer begins
+    std::vector<Core::AnswerTrace::JobNote> job_notes;
+    struct GroupWrite {
+        u64 handle, begin, end, shader;
+    };
+    struct AnswerPart {
+        vk::Buffer from, to;
+        u64 from_offset, to_offset, bytes, now; ///< `now`: copied with the parcel
+        u64 host, counter, stride;              ///< where the game reads it; where it reads its count, and the size of a hit (0: always whole)
+        bool is_counter;
+    };
+    std::vector<AnswerPart> answer_parts; ///< (the question) its copies to the processor
+    u64 last_counter = 0;
+    bool second_run = false;              ///< (check) the question once more, one job after another
+    std::vector<GroupWrite> group_writes; ///< (the question) what its dispatches wrote since the last wait for dispatches, and which shader
+    std::vector<Core::AnswerTrace::Used> trace_uses;
+    u32 trace_unit = ~0u, trace_jobs = 0, trace_before = 0; ///< answer trace: the stamp at this command buffer's first physics job
     std::unordered_set<u64> census_touched; ///< census: handles the current command buffer's commands touched
     std::vector<std::pair<u64, u64>> touched; ///< U1: (handle, generation) of what the current command buffer's commands touched (open addressing, reset by generation)
     u64 census_generation = 0;
@@ -397,6 +569,84 @@ struct Rec {
 };
 Rec shared_rec;
 thread_local Rec* t_rec = &shared_rec;
+
+// ---- the physics question goes first (issue 86, 29 December 2026) ----
+// Each step the game asks the card about rays and boxes against Trico's moved body, and the next step waits for the answer. On the console that work ran on a compute queue of its own beside
+// the picture. Here it stood in line: measured on the RTX 4090 in Trico's cave 1.35 ms from the question to the answer, of which the question itself is 0.4; the rest was the recording of
+// some 160 picture jobs in front of it, and the card doing those first. Now its jobs are recorded by a thread of their own into a parcel of their own, which goes to the queue at once, in front
+// of the picture work that is still being recorded; the same thread waits for it and tells the game.
+// What it may pass: the game's other queues, as on the console (no order between queues but by a wait mark). What it may not: older physics work, a wait mark of its own queue, and work of ours the
+// console does not have, the first upload of a buffer's data. With any of that not on the queue yet it goes the usual way (counted). In 1,800 questions of two scenes it shared no memory with
+// anything but physics work. That is checked for every question (Overtaken): what the jobs it passed read and write, against what it uses. Should they ever meet, the log says so and the next 600
+// go the usual way.
+// Lifetimes: the parcel counts as part of submission `cover`, the one that is open now or comes next; that one waits until the parcel is on the queue, so when it is done the parcel is too.
+constexpr u8 QuestionQueue = 1;
+
+// ---- the picture effects beside the drawing (30 December 2026, a test: TLG_VKB_POST_QUEUE) ----
+// The first post stage of a picture (glow, depth of field, the last picture effects of the picture before) is made on the console's async compute queue: it runs there beside the depth passes
+// and the G-buffer of the new picture, and the graphics queue waits for two or three labels. Our stream had it all in one row. Here its jobs go into parcels of their own, recorded by a thread
+// of their own, onto a second compute queue of the card; a parcel ends at each label the game signals. What waits for what, all by semaphores on the card:
+//   a parcel      for everything the stream had in front of the stage (`need`), and for the parcels before it (one queue, a full barrier at each front);
+//   the stream    at the game's own wait for a label: what comes behind it for the parcel that label ended.
+// Work of no game queue in the middle (uploads, layouts of new images) is put in between with a wait on both sides (`breaks`), so that is always in order.
+// Lifetimes: a parcel counts as part of the submission `cover` that is open when it begins or comes next (aside_needs): a submission is done when it and those parcels are.
+constexpr u32 AsideRing = 1024;
+constexpr u32 AsideThread = 0xf0; ///< WorkerThread's index for the side lanes' threads: + the lane
+constexpr u32 SideLanes = 2; ///< issue 91: 0 the picture effects / what prepares the next picture and fog, 1 particles (long, and needed late: nothing else may stand behind them). Each its own queue, thread and row of parcels
+struct SideQueue {
+    vk::Semaphore timeline{};
+    std::array<std::atomic<u64>, AsideRing> waits{}; ///< [value of a submission] the parcel it waits for on the card (0: none)
+    std::array<std::atomic<u64>, AsideRing> needs{}; ///< [value of a submission] the newest parcel that counts as part of it or of an earlier one
+    std::atomic<u64> closed{0};                      ///< the newest parcel closed (0: the queue was never used)
+    std::atomic<u64> sent{0};                        ///< the newest parcel on the queue
+    vk::QueryPool stamps{};
+    std::atomic<u64> gpu_ns{0}, gpu_timed{0}, parcels{0};
+};
+std::array<SideQueue, SideLanes> sides;
+bool SideUsed() {
+    return sides[0].closed.load(std::memory_order_relaxed) != 0 || sides[1].closed.load(std::memory_order_relaxed) != 0;
+}
+constexpr u32 AsideStampPairs = 64;
+std::atomic<u64> c_aside_stages{0}, c_aside_jobs{0}, c_aside_parcels{0}, c_aside_waits{0}, c_aside_breaks{0}, c_aside_refused_upload{0}, c_aside_refused_held{0}, c_aside_late_waits{0},
+    c_aside_unknown_labels{0}, c_aside_cpu_wait_ns{0};
+std::atomic<u64> c_aside_checked{0}, c_aside_conflicts{0};
+std::array<std::atomic<u64>, static_cast<size_t>(Work::Count)> c_aside_break_kinds{}; ///< breaks by the kind of work that made them
+std::atomic<u64> aside_last_break{0}, aside_last_break_writes{0}; ///< the last one: jobs of the stage before it, its queue, layout changes, recorded; what it writes
+std::atomic<u64> express_opened_ns{0}; ///< when the parcel that is open was opened
+std::atomic<u64> express_cover{0}; ///< a parcel is taken and not on the queue yet: submissions from this value on wait for it (0: none)
+vk::Semaphore express_timeline{}, lane_timeline{}; ///< the question's parcels: on the graphics queue; on a queue of their own (QuestionLane)
+std::atomic<u64> lane_sent{0};                    ///< the newest parcel on that queue: the next submission waits for it on the card
+std::atomic<u64> uploads_last{0}; ///< the newest submission on the queue with such a job in it
+std::atomic<u64> uploads_made{0}, uploads_sent{0}; ///< jobs that bring a buffer's first data: made; on the queue
+u64 question_after_physics = 0, question_after_wait = 0; ///< (resolver) the newest submission with physics work in it / with a wait mark of the physics queue behind it
+std::atomic<u32> question_shy{0};
+enum class First : u32 { Went, Off, StillOpen, PhysicsAhead, UploadAhead, WaitMark, OtherKind, Nothing, Shy, Unmarked, Count };
+std::array<std::atomic<u64>, static_cast<size_t>(First::Count)> c_first{};
+std::atomic<u64> c_first_jobs{0}, c_watched_hits{0}, c_overtaken{0}, c_unchecked{0};
+std::array<std::atomic<u64>, 3> c_passed_uses{}; ///< uses of passed jobs looked at; of them in a buffer the question uses too (another part of it, or both only read); behind the question
+constexpr bool BringsFirstData(Work w) {
+    return w == Work::Upload || w == Work::UploadInitial;
+}
+/// A question that went first: it passes the submissions between `from` and `cover`, and of `cover` the first `jobs` jobs
+struct Went {
+    u64 from = 0, cover = 0;
+    u32 jobs = 0;
+    u32 pass = 0; ///< its go went past an open run: where what stood in front of it ends is in pass_end (0: cover and jobs say it)
+    std::vector<Use> uses;
+};
+struct Overtaken { ///< under its lock: what the last submissions did with memory physics work uses, by their value
+    std::mutex m;
+    struct Submission {
+        u64 value = 0;
+        std::vector<Met> met;
+    };
+    std::array<Submission, 64> last;
+} overtaken;
+/// Which buffers physics work has used so far (a filter: the ranges are compared later)
+std::array<std::atomic<u64>, 64> question_buffers{};
+u32 QuestionBit(u64 handle) {
+    return static_cast<u32>((handle * 0x9E3779B97F4A7C15ull) >> 52);
+}
 /// the timeline value the command buffer being recorded will signal
 u64 RecValue() {
     return t_rec->value != 0 ? t_rec->value : next_value.load(std::memory_order_relaxed) + 1;
@@ -433,6 +683,9 @@ struct Submitted {
     std::vector<PassStamp> passes;
     bool lean = true;
     std::vector<DrawStamp> draws;
+    u32 unit{~0u}, jobs{0}, jobs_before_unit{0}; ///< answer trace: the stamp at the first physics job
+    Core::AnswerTrace::Asked* asked{};
+    std::vector<Core::AnswerTrace::JobNote> job_notes{};
 };
 constexpr u32 WorkKinds = static_cast<u32>(Work::Count);
 constexpr const char* WorkNames[WorkKinds] = {"draws", "dispatches", "copies_texture", "clears", "other", "uploads_first_bind", "copies_buffer", "copies_gds", "fills",
@@ -464,7 +717,7 @@ u64 stage_gpu_ns_total = 0, stage_gpu_timed = 0;
 std::atomic<u64> c_submits{0}, c_empty_submits{0}, c_waits{0}, c_wait_us_total{0}, c_ring_bytes{0}, c_ring_wraps{0}, c_ring_overrun{0}, c_wait_ms_max{0};
 
 bool MakeBuffer(u64 size, VkBufferUsageFlags usage, bool host, OwnedBuffer& out) {
-    const VkBufferCreateInfo ci{.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = size, .usage = usage, .sharingMode = VK_SHARING_MODE_EXCLUSIVE};
+    const VkBufferCreateInfo ci{.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = size, .usage = usage, .sharingMode = instance->BufferSharing(), .queueFamilyIndexCount = instance->BufferFamilyCount(), .pQueueFamilyIndices = instance->BufferFamilies()};
     VmaAllocationCreateInfo alloc{};
     alloc.usage = host ? VMA_MEMORY_USAGE_AUTO_PREFER_HOST : VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
     if (host) {
@@ -481,7 +734,7 @@ bool MakeBuffer(u64 size, VkBufferUsageFlags usage, bool host, OwnedBuffer& out)
 u64 SubmitLocked();
 void MakePool() {
     if (!t_rec->pool) {
-        t_rec->pool = instance->GetDevice().createCommandPool({.flags = vk::CommandPoolCreateFlagBits::eResetCommandBuffer, .queueFamilyIndex = instance->GetGraphicsQueueFamilyIndex()}).value;
+        t_rec->pool = instance->GetDevice().createCommandPool({.flags = vk::CommandPoolCreateFlagBits::eResetCommandBuffer, .queueFamilyIndex = t_rec->lane || t_rec->aside ? instance->GetQuestionFamily() : instance->GetGraphicsQueueFamilyIndex()}).value;
     }
 }
 vk::CommandBuffer Begin() {
@@ -496,7 +749,7 @@ vk::CommandBuffer Begin() {
         static const bool no_stamps = [] { const char* e = std::getenv("TLG_VKB_NO_STAMPS"); return e != nullptr && e[0] == '1'; }(); // kill-experiment: no GPU timestamps
         {
             std::scoped_lock stamp_lock{stamp_mutex};
-            t_rec->stamping = !no_stamps && stamp_pools[pool] && !pool_busy[pool];
+            t_rec->stamping = !no_stamps && !t_rec->ready && !t_rec->aside && stamp_pools[pool] && !pool_busy[pool]; // (one opened ahead holds no pool for a step)
             if (t_rec->stamping) {
                 pool_busy[pool] = true; // R4a: taken now (a second recording thread must not begin in it); its stamps are read after the submission
             }
@@ -515,15 +768,36 @@ vk::CommandBuffer Begin() {
         t_rec->pass_stamps.clear();
         t_rec->draw_stamps.clear();
         t_rec->last_stamp = ~0u;
+        t_rec->trace_unit = ~0u, t_rec->trace_jobs = 0, t_rec->trace_before = 0;
         t_rec->current_work = Work::Count;
         t_rec->cmd_written.clear();
+        t_rec->group_writes.clear();
         // V4d: what earlier submissions (the upload batch, the frame before) wrote is visible to this one
-        FullBarrierLocked(t_rec->current);
+        if (!t_rec->quiet_front) {
+            FullBarrierLocked(t_rec->current);
+        }
         c_begin_barriers.fetch_add(1, std::memory_order_relaxed);
+        t_rec->steps.clear(), t_rec->step_pool = vk::QueryPool{}, t_rec->step_marks = 0;
+        if (StepTrace::on.load(std::memory_order_acquire)) [[unlikely]] {
+            t_rec->step_pool = instance->GetDevice().createQueryPool({.queryType = vk::QueryType::eTimestamp, .queryCount = StepTrace::Marks}).value; // (kept: some pools per listing)
+            t_rec->current.resetQueryPool(t_rec->step_pool, 0, StepTrace::Marks);
+        }
+        if (const vk::QueryPool aside_stamps = t_rec->aside ? sides[t_rec->side].stamps : vk::QueryPool{}; aside_stamps) {
+            const u32 at = 2 * static_cast<u32>(t_rec->aside_number % AsideStampPairs);
+            t_rec->current.resetQueryPool(aside_stamps, at, 2);
+            t_rec->current.writeTimestamp2(vk::PipelineStageFlagBits2::eAllCommands, aside_stamps, at);
+        }
     }
     return t_rec->current;
 }
 
+u32 StepMark(vk::CommandBuffer cmd, bool done) {
+    if (t_rec->step_marks >= StepTrace::Marks) {
+        return ~0u;
+    }
+    cmd.writeTimestamp2(done ? vk::PipelineStageFlagBits2::eAllCommands : vk::PipelineStageFlagBits2::eTopOfPipe, t_rec->step_pool, t_rec->step_marks);
+    return t_rec->step_marks++;
+}
 u32 StampLocked(vk::CommandBuffer cmd);
 
 void MarkWork(vk::CommandBuffer cmd, Work work) {
@@ -543,7 +817,7 @@ void MarkWork(vk::CommandBuffer cmd, Work work) {
 }
 
 void Collect() {
-    const u64 done = instance->GetDevice().getSemaphoreCounterValue(timeline).value;
+    const u64 done = instance->GetDevice().getSemaphoreCounterValue(t_rec->aside ? sides[t_rec->side].timeline : timeline).value; // (the effects' command buffers go by their parcel's number)
     while (!t_rec->in_flight.empty() && t_rec->in_flight.front().first <= done) {
         instance->GetDevice().freeCommandBuffers(t_rec->pool, t_rec->in_flight.front().second);
         t_rec->in_flight.pop_front();
@@ -1137,8 +1411,8 @@ void LogHazard(std::span<const Use> uses) {
     std::string text = fmt::format("{} {} tag {:#x}:", n, kinds[std::min<u32>(static_cast<u32>(t_rec->current_work), 11)], hazard_tag);
     const auto ranges_of = [](const RangeSet& set, const Use& u) {
         std::string t;
-        if (const auto it = set.find(u.handle); it != set.end()) {
-            for (const Range& r : it->second) {
+        if (const auto* const it = set.Find(u.handle); it != nullptr) {
+            for (const Range& r : *it) {
                 if (u.begin < r.e && r.b < u.end) {
                     t += fmt::format(" [{:#x},{:#x}) cls{}", r.b, r.e == ~0ull ? 0ull : r.e, r.cls);
                 }
@@ -1175,7 +1449,9 @@ bool HoistOn() {
     return on;
 }
 constexpr u64 TouchedSlots = 1u << 14;
-inline u64 TouchHash(u64 h) {
+inline void TraceUses(std::span<const Use> uses);
+void WatchUses(std::span<const Use> uses);
+u64 TouchHash(u64 h) {
     return ((h >> 4) * 0x9e3779b97f4a7c15ull) >> 50; // 14 bits
 }
 /// U1: true if the current command buffer touched `handle`; `mark` adds it
@@ -1217,6 +1493,12 @@ bool HoistCopy(vk::Buffer src, u64 src_offset, vk::Buffer dst, u64 dst_offset, u
         const Use read = BufferUse(src, src_offset, size, false);
         NoteLate({&read, 1});
     }
+    if (Core::AnswerTrace::uses_on.load(std::memory_order_relaxed)) [[unlikely]] {
+        const std::array<Use, 2> u{BufferUse(src, src_offset, size, false), BufferUse(dst, dst_offset, size, true)};
+        TraceUses(u);
+    }
+    const std::array<Use, 2> both{BufferUse(src, src_offset, size, false), BufferUse(dst, dst_offset, size, true)};
+    WatchUses(both);
     EnsureStageCmd();
     t_rec->stage_cmd.copyBuffer(src, dst, vk::BufferCopy{src_offset, dst_offset, size});
     Touch(handle); // a second copy into it in this command buffer goes in place (after the first, behind the current command buffer's first barrier)
@@ -1225,7 +1507,259 @@ bool HoistCopy(vk::Buffer src, u64 src_offset, vk::Buffer dst, u64 dst_offset, u
     return true;
 }
 thread_local u64 t_job_census_tag = 0, t_job_census_program = 0; ///< owner-2 census: the job being recorded on this thread
+/// Notes what this command buffer does with memory that physics work uses as well
+void WatchUses(std::span<const Use> uses) {
+    if (!Core::TestDelay::QuestionFirst() && !t_rec->express) {
+        return;
+    }
+    for (const Use& u : uses) {
+        if (u.handle == 0 || u.handle == reinterpret_cast<u64>(gds_buffer.buffer) || u.handle == reinterpret_cast<u64>(null_buffer.buffer)) {
+            continue; // (the counters' memory is declared as a whole; each user has its own word there)
+        }
+        const u32 bit = QuestionBit(u.handle);
+        std::atomic<u64>& word = question_buffers[bit >> 6];
+        const u64 mask = 1ull << (bit & 63);
+        if (t_job_queue == QuestionQueue) {
+            if ((word.load(std::memory_order_relaxed) & mask) == 0) {
+                word.fetch_or(mask, std::memory_order_relaxed);
+            }
+        } else if ((word.load(std::memory_order_relaxed) & mask) == 0) {
+            continue;
+        }
+        if (t_rec->express) {
+            t_rec->question_uses.push_back(u);
+        } else {
+            t_rec->met.push_back({u, t_rec->ran, t_rec->current_work, static_cast<u8>(t_job_queue)});
+        }
+    }
+}
+/// (the question's thread, when the game has its answer and every submission it passed is on the queue) Does what `q` passed meet what it uses, with a write on either side?
+void CheckOvertaken(const Went& q) {
+    std::unordered_map<u64, std::vector<const Use*>> by_buffer;
+    for (const Use& u : q.uses) {
+        by_buffer[u.handle].push_back(&u);
+    }
+    std::vector<Met> met;
+    for (u64 value = q.from + 1; value <= q.cover; ++value) {
+        {
+            std::scoped_lock lock{overtaken.m};
+            const Overtaken::Submission& w = overtaken.last[value % overtaken.last.size()];
+            if (w.value != value) {
+                c_unchecked.fetch_add(1, std::memory_order_relaxed);
+                continue;
+            }
+            met.assign(w.met.begin(), w.met.end());
+        }
+        u64 looked = 0, same_buffer = 0, behind = 0;
+        for (const Met& m : met) {
+            if (value == q.cover && m.job > q.jobs) {
+                ++behind;
+                continue; // (behind the question)
+            }
+            ++looked;
+            const auto it = by_buffer.find(m.use.handle);
+            if (it == by_buffer.end()) {
+                continue;
+            }
+            ++same_buffer;
+            for (const Use* u : it->second) {
+                if ((!m.use.write && !u->write) || m.use.begin >= u->end || u->begin >= m.use.end) {
+                    continue;
+                }
+                question_shy.store(600, std::memory_order_relaxed);
+                if (c_watched_hits.fetch_add(1, std::memory_order_relaxed) < 8) {
+                    LOG_WARNING(Render_Vulkan, "vkb: job {} (kind {}, queue {}) of submission {}, which the physics question passed ({} to {}, {} jobs), {} {} to {} of a buffer it {} ({} to {}): the next 600 questions go the usual way", m.job,
+                                static_cast<u32>(m.work), m.queue, value, q.from, q.cover, q.jobs, m.use.write ? "writes" : "reads", m.use.begin, m.use.end, u->write ? "writes" : "reads", u->begin, u->end);
+                }
+                break;
+            }
+        }
+        c_overtaken.fetch_add(1, std::memory_order_relaxed);
+        c_passed_uses[0].fetch_add(looked, std::memory_order_relaxed), c_passed_uses[1].fetch_add(same_buffer, std::memory_order_relaxed), c_passed_uses[2].fetch_add(behind, std::memory_order_relaxed);
+    }
+}
+/// A submission is recorded (its thread, before it goes to the queue)
+void KeepMet(u64 value) {
+    std::scoped_lock lock{overtaken.m};
+    Overtaken::Submission& w = overtaken.last[value % overtaken.last.size()];
+    w.value = value, w.met.swap(t_rec->met);
+    t_rec->met.clear();
+}
+void TraceUses(std::span<const Use> uses) {
+    for (const Use& u : uses) {
+        if (u.handle != 0) {
+            t_rec->trace_uses.push_back({u.handle, u.begin, u.end, hazard_tag, t_rec->trace_jobs, t_job_queue, static_cast<u8>(t_rec->current_work), u.write});
+        }
+    }
+}
+/// The question's jobs come in groups: one shader, a dispatch for every mesh, all adding their hits to one list behind one counter. The game waits after a group, not between its dispatches
+/// (01c49540: Dispatch per mesh, then WaitForCompute): on the console they ran side by side and the hits lay in the list as they came. True: all that is in the way of `uses` is such writing
+/// by the same shader. (The counter is added to in one piece by the card whoever else does it at the time.)
+std::atomic<u64> c_together{0};
+bool SameGroup(std::span<const Use> uses) {
+    if (hazard_tag == 0) {
+        return false;
+    }
+    for (const Use& u : uses) {
+        if (u.handle == 0) {
+            continue;
+        }
+        const u8 after_write = Touches(t_rec->written_since, u), after_read = u.write ? Touches(t_rec->read_since, u) : 0;
+        if ((after_write | after_read) == 0) {
+            continue;
+        }
+        if (!u.write || after_read != 0 || after_write != 2) {
+            return false;
+        }
+        bool found = false;
+        for (const Rec::GroupWrite& w : t_rec->group_writes) {
+            if (w.handle == u.handle && w.begin < u.end && u.begin < w.end) {
+                if (w.shader != hazard_tag) {
+                    return false;
+                }
+                found = true;
+            }
+        }
+        if (!found) {
+            return false;
+        }
+    }
+    return true;
+}
+void NoteGroup(std::span<const Use> uses) {
+    for (const Use& u : uses) {
+        if (u.handle != 0 && u.write && std::none_of(t_rec->group_writes.begin(), t_rec->group_writes.end(), [&](const Rec::GroupWrite& w) { return w.handle == u.handle && w.begin == u.begin && w.end == u.end && w.shader == hazard_tag; })) {
+            t_rec->group_writes.push_back({u.handle, u.begin, u.end, hazard_tag});
+        }
+    }
+}
+std::atomic<u64> c_late_held{0}, c_late_forced{0}, c_late_beside{0};
+/// The held copies of hit lists, here: their own uses are checked and noted as any copy's, so what is still outstanding gets its barrier
+void RecordLateCopies() {
+    std::vector<Rec::LateCopy> copies;
+    copies.swap(t_rec->late_copies); // (Hazard below finds nothing held)
+    const vk::CommandBuffer cmd = Begin();
+    boost::container::small_vector<Use, 16> uses;
+    for (const Rec::LateCopy& c : copies) {
+        uses.push_back(BufferUse(c.from, c.from_offset, c.bytes, false));
+        uses.push_back(BufferUse(c.to, c.to_offset, c.bytes, true));
+    }
+    (void)Hazard(cmd, std::span<const Use>{uses.data(), uses.size()}, Agent::Transfer);
+    for (const Rec::LateCopy& c : copies) {
+        cmd.copyBuffer(c.from, c.to, vk::BufferCopy{c.from_offset, c.to_offset, c.bytes});
+    }
+}
+/// A use of what a held copy reads (writing it) or writes: the copy has to be in front
+bool MeetsLateCopy(std::span<const Use> uses) {
+    for (const Use& u : uses) {
+        for (const Rec::LateCopy& c : t_rec->late_copies) {
+            const Use from = BufferUse(c.from, c.from_offset, c.bytes, false), to = BufferUse(c.to, c.to_offset, c.bytes, true);
+            if ((u.write && u.handle == from.handle && u.begin < from.end && from.begin < u.end) || (u.handle == to.handle && u.begin < to.end && to.begin < u.end)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+bool CopyAnswerLater(vk::Buffer from, u64 from_offset, vk::Buffer to, u64 to_offset, u64 bytes) {
+    if (!t_rec->express || t_rec->second_run || (Core::TestDelay::QuestionWays() & Core::TestDelay::QuestionLateCopies) == 0) {
+        return false;
+    }
+    const Use both[2]{BufferUse(from, from_offset, bytes, false), BufferUse(to, to_offset, bytes, true)};
+    if (MeetsLateCopy(both)) {
+        RecordLateCopies();
+    }
+    t_rec->late_copies.push_back({from, to, from_offset, to_offset, bytes});
+    c_late_held.fetch_add(1, std::memory_order_relaxed);
+    return true;
+}
+std::atomic<u64> c_wave_checked{0}, c_wave_missing{0}; ///< (post_queue_check) commands in waves whose waits were looked for the long way as well; found missing
+/// Everything of the next wave comes after everything before it
+void WaveBarrier(vk::CommandBuffer cmd) {
+    const vk::MemoryBarrier2 barrier{.srcStageMask = StagesOf(2 | 4), .srcAccessMask = vk::AccessFlagBits2::eMemoryWrite, .dstStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+                                     .dstAccessMask = vk::AccessFlagBits2::eMemoryRead | vk::AccessFlagBits2::eMemoryWrite};
+    cmd.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &barrier});
+    t_rec->written_since.clear(), t_rec->read_since.clear(); // (only noted with the check on)
+    t_rec->job_uses.clear();
+    t_rec->wave_waited = true;
+    c_hazard_barriers.fetch_add(1, std::memory_order_relaxed);
+}
+/// A command of a job in a wave: the planner knows what it shares with other jobs, so only the job's own commands are compared (a copy in front of its dispatch)
+bool WaveHazard(vk::CommandBuffer cmd, std::span<const Use> uses) {
+    bool own = false;
+    for (const Use& before : t_rec->job_uses) {
+        for (const Use& u : uses) {
+            own |= u.handle != 0 && u.handle == before.handle && (u.write || before.write) && u.begin < before.end && before.begin < u.end;
+        }
+    }
+    if (own) {
+        WaveBarrier(cmd);
+    }
+    if (Core::TestDelay::PostQueueCheck()) [[unlikely]] {
+        const u64 ring = reinterpret_cast<u64>(static_cast<VkBuffer>(ring_buffer.buffer)), nothing = reinterpret_cast<u64>(static_cast<VkBuffer>(null_buffer.buffer));
+        c_wave_checked.fetch_add(1, std::memory_order_relaxed);
+        for (const Use& u : uses) {
+            if (u.handle == 0 || u.handle == ring || u.handle == nothing) {
+                continue;
+            }
+            if ((Touches(t_rec->written_since, u) | (u.write ? Touches(t_rec->read_since, u) : 0)) != 0 && c_wave_missing.fetch_add(1, std::memory_order_relaxed) < 20) {
+                LOG_ERROR(Render_Vulkan, "vkb lanes: wave {} of parcel {}: program {:#x} (work {}) shares {:#x} [{:#x}, {:#x}) with a job of its own wave", t_rec->wave, t_rec->aside_number, hazard_tag,
+                          static_cast<u32>(t_rec->current_work), u.handle, u.begin, u.end);
+            }
+        }
+        for (const Use& u : uses) {
+            if (u.handle != 0 && u.handle != ring && u.handle != nothing) {
+                Note(u.write ? t_rec->written_since : t_rec->read_since, u, 2);
+            }
+        }
+    }
+    const bool waited = std::exchange(t_rec->wave_waited, false);
+    if (waited && !t_rec->steps.empty() && t_rec->step_pool) [[unlikely]] {
+        t_rec->steps.back().waits |= 2 | 4;
+        if (StepTrace::every.load(std::memory_order_relaxed) || t_rec->steps.back().first != ~0u) {
+            t_rec->steps.back().free = StepMark(cmd, false);
+        }
+    }
+    t_rec->job_uses.insert(t_rec->job_uses.end(), uses.begin(), uses.end());
+    if (StageOn()) {
+        for (const Use& u : uses) {
+            if (u.write && u.handle != 0) {
+                Note(t_rec->cmd_written, u, 2);
+            }
+        }
+    }
+    return waited;
+}
 bool Hazard(vk::CommandBuffer cmd, std::span<const Use> uses, Agent agent) {
+    if (!t_rec->late_copies.empty() && MeetsLateCopy(uses)) [[unlikely]] {
+        c_late_forced.fetch_add(1, std::memory_order_relaxed);
+        RecordLateCopies();
+    }
+    if (Core::AnswerTrace::uses_on.load(std::memory_order_relaxed)) [[unlikely]] {
+        TraceUses(uses);
+    }
+    if (!t_rec->steps.empty() && t_rec->step_pool) [[unlikely]] {
+        StepTrace::Step& s = t_rec->steps.back();
+        if (!StepTrace::every.load(std::memory_order_relaxed) && s.uses.empty()) { // (marks only between tasks: a mark for each of some hundred tiny jobs would slow them down)
+            const StepTrace::Step* const before = t_rec->steps.size() > 1 ? &t_rec->steps[t_rec->steps.size() - 2] : nullptr;
+            const u64 tag = hazard_tag;
+            if (before == nullptr || before->work != s.work || before->queue != s.queue || (s.work != static_cast<u8>(Work::Draw) && before->tag != tag)) {
+                if (before != nullptr) {
+                    t_rec->steps[t_rec->steps.size() - 2].last = StepMark(cmd, true);
+                }
+                s.first = StepMark(cmd, false);
+            }
+        }
+        s.uses.insert(s.uses.end(), uses.begin(), uses.end());
+    }
+    if (Core::TestDelay::PostQueueCheck() && SideUsed()) [[unlikely]] {
+        for (const Use& u : uses) {
+            if (u.handle != 0) {
+                t_rec->check_uses.push_back(u), t_rec->check_who.push_back({hazard_tag, static_cast<u32>(t_rec->current_work)});
+            }
+        }
+    }
+    WatchUses(uses);
     if (LateCheckOn()) [[unlikely]] {
         NoteLate(uses);
     }
@@ -1246,6 +1780,9 @@ bool Hazard(vk::CommandBuffer cmd, std::span<const Use> uses, Agent agent) {
                 Touch(u.handle);
             }
         }
+    }
+    if (t_rec->wave != 0) {
+        return WaveHazard(cmd, uses);
     }
     if (OverlapCensus::On()) [[unlikely]] {
         OverlapCensus::Note(uses, static_cast<u32>(t_rec->current_work), t_job_async, hazard_tag);
@@ -1320,6 +1857,11 @@ bool Hazard(vk::CommandBuffer cmd, std::span<const Use> uses, Agent agent) {
     if (src != 0 && (skip_cs_waw || Core::TestDelay::NoCsWaw()) && only_cs_buffer_waw) { // (K3b: also live through /test_delay?no_cs_waw=1)
         src = 0;
     }
+    const bool grouped = t_rec->express && !t_rec->second_run && cls == 2 && (Core::TestDelay::QuestionWays() & Core::TestDelay::QuestionTogether) != 0;
+    if (src != 0 && grouped && SameGroup(uses)) {
+        src = 0;
+        c_together.fetch_add(1, std::memory_order_relaxed);
+    }
     const bool quiet = cls == 2 && QuietChainOn() && IsQuietChain(hazard_tag);
     if (src != 0 && quiet && only_cs_buffer_waw && t_rec->quiet_chain) {
         // exact rule: only the earlier lantern dispatches' writes are outstanding; skip the wait when this one's records and slots (read from the engine's records
@@ -1337,6 +1879,12 @@ bool Hazard(vk::CommandBuffer cmd, std::span<const Use> uses, Agent agent) {
         src = 7; // the wait it keeps releases everything, so only lantern writes stay outstanding after it
     }
     const bool released_all = src == 7;
+    if (t_rec->express && (src & 2) != 0) {
+        t_rec->group_writes.clear();
+    }
+    if (grouped) {
+        NoteGroup(uses);
+    }
     if (src != 0) {
         LogHazard(uses);
         EndPassLocked(EndWhy::Barrier);
@@ -1360,6 +1908,12 @@ bool Hazard(vk::CommandBuffer cmd, std::span<const Use> uses, Agent agent) {
         }
         c_barrier_src[src & 7].fetch_add(1, std::memory_order_relaxed);
         c_hazard_barriers.fetch_add(1, std::memory_order_relaxed);
+        if (!t_rec->steps.empty() && t_rec->step_pool) [[unlikely]] {
+            t_rec->steps.back().waits |= src;
+            if (StepTrace::every.load(std::memory_order_relaxed) || t_rec->steps.back().first != ~0u) {
+                t_rec->steps.back().free = StepMark(cmd, false);
+            }
+        }
     }
     t_rec->quiet_chain = quiet && (t_rec->quiet_chain || released_all) && t_lantern != nullptr && t_lantern->known;
     if (released_all) { // the full release: only this dispatch's writes are outstanding now
@@ -1373,6 +1927,13 @@ bool Hazard(vk::CommandBuffer cmd, std::span<const Use> uses, Agent agent) {
         t_rec->chain_records.clear();
         t_rec->chain_slots.clear();
     }
+    // bit 8192: right behind a dispatch's barrier the held copies run beside its group (before this dispatch is noted: a barrier of theirs must not release its writes)
+    if (cls == 2 && src != 0 && !t_rec->late_copies.empty()) [[unlikely]] {
+        c_late_beside.fetch_add(1, std::memory_order_relaxed);
+        const auto group = t_rec->group_writes; // (this dispatch's stay: the next of its group must still find them)
+        RecordLateCopies();
+        t_rec->group_writes = group;
+    }
     for (const Use& u : uses) {
         if (u.handle != 0) {
             Note(u.write ? t_rec->written_since : t_rec->read_since, u, cls);
@@ -1385,6 +1946,9 @@ bool Hazard(vk::CommandBuffer cmd, std::span<const Use> uses, Agent agent) {
 }
 
 void NotePassDraw(u32 flags, u64 ps_hash, u32 format, const vk::Viewport& viewport, const vk::Rect2D& scissor) {
+    if (!t_rec->steps.empty() && t_rec->step_pool) [[unlikely]] {
+        t_rec->steps.back().flags |= flags, t_rec->steps.back().tag = ps_hash;
+    }
     if (!t_rec->pass_open || t_rec->pass_stamps.empty() || t_rec->pass_stamps.back().end != ~0u) {
         return;
     }
@@ -1437,7 +2001,12 @@ bool UsePass(vk::CommandBuffer cmd, const Pass& pass, std::span<const Use> attac
             t_rec->pass_stamps.push_back(ps);
         }
     }
+    if (t_rec->step_pool && t_rec->steps.size() > 1 && !StepTrace::every.load(std::memory_order_relaxed)) [[unlikely]] { // (a pass is a task of its own)
+        StepTrace::Step &s = t_rec->steps.back(), &before = t_rec->steps[t_rec->steps.size() - 2];
+        before.last = before.last != ~0u ? before.last : StepMark(cmd, true), s.first = s.first != ~0u ? s.first : StepMark(cmd, false);
+    }
     cmd.beginRendering(info);
+    ++t_rec->step_pass;
     // F2b: a pass that writes the AA's motion image (the G-buffer passes): the frame has motion even without a sky draw (Aa::MotionImageHandle)
     if (const u64 motion = Core::Vkb::Aa::MotionImageHandle(); motion != 0) {
         for (const Use& u : attachments) {
@@ -1477,6 +2046,7 @@ namespace {
 std::vector<std::unique_ptr<Job>> TakeReleased(u32 queue);
 void AddToSubmission(std::unique_ptr<Job> job);
 void RunJob(Job& job, bool lock_held = false);
+void CoverParcels();
 } // namespace
 
 extern std::atomic<void (*)(u32)> g_before_enqueue; // R3b (defined at Enqueue)
@@ -1509,6 +2079,7 @@ u64 SubmitImpl(u32 queue, Snapshot* snap) {
             FillSnapshot(snap);
         }
         t_mark_source = t_submit_source; // marked by CloseSubmission when it closes a submission (a submit with nothing to close marks nothing)
+        CoverParcels();
         const u64 value = CloseSubmission(); // R4a: on the resolver (the engine's submit job)
         t_mark_source = 0;
         return value;
@@ -1535,23 +2106,248 @@ u64 Submit(u32 queue) {
 }
 
 namespace {
+/// A submission of the stream that waits for a parcel goes to the queue behind it (no queue ever gets a wait for something that is not sent yet)
+void AwaitSideSent(u32 lane, u64 parcel) {
+    std::atomic<u64>& on_queue = sides[lane].sent;
+    u64 sent = on_queue.load(std::memory_order_acquire);
+    if (sent >= parcel) {
+        return;
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    for (; sent < parcel; sent = on_queue.load(std::memory_order_acquire)) {
+        on_queue.wait(sent, std::memory_order_acquire);
+    }
+    c_aside_cpu_wait_ns.fetch_add(static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count()), std::memory_order_relaxed);
+}
+// The check (/test_delay?post_queue_check=1): what a parcel reads and writes against what the stream's submissions that ran beside it do: those behind its `need` and before the first that waits
+// for it. Two that meet, one of them writing, are a missing wait.
+struct AsideCheck {
+    struct Unit {
+        u64 value = 0, need = 0, other = 0; ///< of the stream: its value; a parcel: its number, the submission and the parcel of the other side lane it waits for
+        std::vector<Use> uses;
+        std::vector<std::pair<u64, u32>> who;
+    };
+    std::mutex m;
+    std::deque<Unit> stream;
+    std::array<std::deque<Unit>, SideLanes> parcels, past; ///< not yet waited for by the stream; the last ones (for the other side lane)
+    u32 told = 0;
+} aside_check;
+void TakeCheckUses(AsideCheck::Unit& to) {
+    to.uses.swap(t_rec->check_uses), to.who.swap(t_rec->check_who);
+    t_rec->check_uses.clear(), t_rec->check_who.clear();
+}
+void CompareUnits(const char* what, const AsideCheck::Unit& p, const AsideCheck::Unit& s) {
+    c_aside_checked.fetch_add(1, std::memory_order_relaxed);
+    std::unordered_multimap<u64, size_t> by_handle;
+    for (size_t i = 0; i < s.uses.size(); ++i) {
+        by_handle.emplace(s.uses[i].handle, i);
+    }
+    for (size_t i = 0; i < p.uses.size(); ++i) {
+        const Use& a = p.uses[i];
+        for (auto [it, end] = by_handle.equal_range(a.handle); it != end; ++it) {
+            const Use& b = s.uses[it->second];
+            if ((!a.write && !b.write) || a.begin >= b.end || b.begin >= a.end || a.handle == reinterpret_cast<u64>(static_cast<VkBuffer>(null_buffer.buffer))) {
+                continue;
+            }
+            c_aside_conflicts.fetch_add(1, std::memory_order_relaxed);
+            if (aside_check.told < 60) {
+                ++aside_check.told;
+                LOG_ERROR(Render_Vulkan, "effects' queue: parcel {} (needs {}) shader {:#x} {} {:#x} [{:#x}, {:#x}); beside it {} {} shader {:#x} work {} {} [{:#x}, {:#x})", p.value, p.need, p.who[i].first,
+                          a.write ? "writes" : "reads", a.handle, a.begin, a.end, what, s.value, s.who[it->second].first, s.who[it->second].second, b.write ? "writes" : "reads", b.begin, b.end);
+            }
+        }
+    }
+}
+void AsideCheckParcel(u32 lane, u64 number, u64 need, u64 other) {
+    if (!Core::TestDelay::PostQueueCheck()) {
+        t_rec->check_uses.clear(), t_rec->check_who.clear();
+        return;
+    }
+    AsideCheck::Unit unit{.value = number, .need = need, .other = other};
+    TakeCheckUses(unit);
+    std::scoped_lock lock{aside_check.m};
+    for (const AsideCheck::Unit& s : aside_check.past[lane ^ 1]) { // the other side lane: neither of the two waits for the other
+        if (s.value > other && number > s.other && s.need <= need + 12) {
+            CompareUnits("parcel of the other side lane", unit, s);
+        }
+    }
+    aside_check.past[lane].push_back(unit);
+    while (aside_check.past[lane].size() > 6) {
+        aside_check.past[lane].pop_front();
+    }
+    aside_check.parcels[lane].push_back(std::move(unit));
+}
+void AsideCheckStream(u64 value) {
+    if (!Core::TestDelay::PostQueueCheck()) {
+        if (!t_rec->check_uses.empty() || !aside_check.stream.empty()) {
+            t_rec->check_uses.clear(), t_rec->check_who.clear();
+            std::scoped_lock lock{aside_check.m};
+            aside_check.stream.clear();
+            for (u32 l = 0; l < SideLanes; ++l) {
+                aside_check.parcels[l].clear(), aside_check.past[l].clear();
+            }
+        }
+        return;
+    }
+    AsideCheck::Unit unit{.value = value};
+    TakeCheckUses(unit);
+    std::scoped_lock lock{aside_check.m};
+    for (u32 l = 0; l < SideLanes; ++l) {
+        const u64 waited = sides[l].waits[value % AsideRing].load(std::memory_order_acquire); // (what it waits for is on the queue: its parcel is in the list)
+        while (waited != 0 && !aside_check.parcels[l].empty() && aside_check.parcels[l].front().value <= waited) {
+            const AsideCheck::Unit& parcel = aside_check.parcels[l].front();
+            for (const AsideCheck::Unit& s : aside_check.stream) {
+                if (s.value > parcel.need) {
+                    CompareUnits("submission", parcel, s);
+                }
+            }
+            aside_check.parcels[l].pop_front();
+        }
+    }
+    aside_check.stream.push_back(std::move(unit));
+    while (aside_check.stream.size() > 48) {
+        aside_check.stream.pop_front();
+    }
+}
+/// The effects' thread: the parcel is recorded, to the card with it
+void SubmitAside(u64 number, u64 need, u64 other) {
+    SideQueue& q = sides[t_rec->side];
+    SideQueue& beside = sides[t_rec->side ^ 1];
+    const vk::QueryPool aside_stamps = q.stamps;
+    Collect();
+    std::array<vk::CommandBufferSubmitInfo, 2> cmd_infos{};
+    u32 cmd_count = 0;
+    if (t_rec->stage_cmd) {
+        if (t_rec->stage_stamp_open != ~0u) {
+            t_rec->stage_cmd.writeTimestamp2(vk::PipelineStageFlagBits2::eAllCommands, stage_stamp_pool, t_rec->stage_stamp_open + 1);
+            std::scoped_lock stage_lock{stage_mutex};
+            stage_stamped.push_back({t_rec->value, t_rec->stage_stamp_open});
+        }
+        t_rec->stage_stamp_open = ~0u;
+        (void)t_rec->stage_cmd.end();
+        cmd_infos[cmd_count++] = vk::CommandBufferSubmitInfo{.commandBuffer = t_rec->stage_cmd};
+        t_rec->in_flight.emplace_back(number, t_rec->stage_cmd);
+        t_rec->stage_map.clear();
+        t_rec->stage_regions.clear();
+        t_rec->stage_cmd = vk::CommandBuffer{};
+    }
+    if (t_rec->current) {
+        if (aside_stamps) {
+            t_rec->current.writeTimestamp2(vk::PipelineStageFlagBits2::eAllCommands, aside_stamps, 2 * static_cast<u32>(number % AsideStampPairs) + 1);
+        }
+        if (t_rec->step_pool && !t_rec->steps.empty() && t_rec->steps.back().last == ~0u) [[unlikely]] {
+            t_rec->steps.back().last = StepMark(t_rec->current, true);
+        }
+        (void)t_rec->current.end();
+        cmd_infos[cmd_count++] = vk::CommandBufferSubmitInfo{.commandBuffer = t_rec->current};
+        t_rec->in_flight.emplace_back(number, t_rec->current);
+    }
+    for (u64 last = last_value.load(std::memory_order_acquire); last < need; last = last_value.load(std::memory_order_acquire)) {
+        last_value.wait(last, std::memory_order_acquire);
+    }
+    if (other != 0) {
+        AwaitSideSent(t_rec->side ^ 1, other);
+    }
+    AsideCheckParcel(t_rec->side, number, need, other);
+    std::array<vk::SemaphoreSubmitInfo, 2> wait_for{};
+    u32 wait_count = 0;
+    if (need != 0) {
+        wait_for[wait_count++] = vk::SemaphoreSubmitInfo{.semaphore = timeline, .value = need, .stageMask = vk::PipelineStageFlagBits2::eAllCommands};
+    }
+    if (other != 0) {
+        wait_for[wait_count++] = vk::SemaphoreSubmitInfo{.semaphore = beside.timeline, .value = other, .stageMask = vk::PipelineStageFlagBits2::eAllCommands};
+    }
+    const vk::SemaphoreSubmitInfo signal{.semaphore = q.timeline, .value = number, .stageMask = vk::PipelineStageFlagBits2::eAllCommands};
+    const vk::SubmitInfo2 submit{.waitSemaphoreInfoCount = wait_count, .pWaitSemaphoreInfos = wait_for.data(), .commandBufferInfoCount = cmd_count, .pCommandBufferInfos = cmd_infos.data(),
+                                 .signalSemaphoreInfoCount = 1, .pSignalSemaphoreInfos = &signal};
+    if (const vk::Result result = instance->GetEffectsQueue(t_rec->side).submit2(submit); result != vk::Result::eSuccess) { // (only this thread uses the queue: no lock)
+        LOG_ERROR(Render_Vulkan, "vkb: the picture effects' submit failed: {}", vk::to_string(result));
+    }
+    q.sent.store(number, std::memory_order_release);
+    q.sent.notify_all();
+    if (t_rec->step_pool) [[unlikely]] {
+        const std::scoped_lock steps_lock{StepTrace::m};
+        StepTrace::parts.push_back({t_rec->value, true, t_rec->step_pool, t_rec->step_marks, std::move(t_rec->steps), FrameTimeline::Now(), need, t_rec->side});
+        t_rec->steps.clear(), t_rec->step_pool = vk::QueryPool{};
+    }
+    t_rec->current = vk::CommandBuffer{};
+    t_rec->current_has_work = false;
+    t_rec->segments.clear(), t_rec->pass_stamps.clear(), t_rec->draw_stamps.clear();
+    t_rec->met.clear(), t_rec->trace_uses.clear();
+    t_rec->uploads = 0;
+    static thread_local u64 timed = 0; // (the newest parcel whose stamps were read)
+    for (const u64 done = instance->GetDevice().getSemaphoreCounterValue(q.timeline).value; aside_stamps && timed < done;) {
+        ++timed;
+        std::array<u64, 2> t{};
+        if (timed + AsideStampPairs > number && instance->GetDevice().getQueryPoolResults(aside_stamps, 2 * static_cast<u32>(timed % AsideStampPairs), 2, sizeof(t), t.data(), sizeof(u64),
+                                                                                          vk::QueryResultFlagBits::e64) == vk::Result::eSuccess && t[1] >= t[0]) {
+            q.gpu_ns.fetch_add(static_cast<u64>(static_cast<double>(t[1] - t[0]) * stamp_period_ns), std::memory_order_relaxed);
+            q.gpu_timed.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+}
+/// Submissions of the stream that go to the card as one (issue 91): each one more costs it about 25 us of standing still. Only when the next one is recorded and waits for its turn already,
+/// so nothing is held up, and never one that somebody waits for by its number (a side lane, the game)
+struct OneGo {
+    std::array<vk::CommandBufferSubmitInfo, 16> cmds;
+    std::array<vk::SemaphoreSubmitInfo, 1 + SideLanes> waits;
+    u32 cmd_count = 0, wait_count = 0, pieces = 0;
+    u64 value = 0; ///< the newest one's
+};
+OneGo one_go; ///< under Scheduler::submit_mutex
+std::array<std::atomic<u64>, AsideRing> turn_ready{};  ///< [value] recorded, waits for its turn
+std::array<std::atomic<u64>, AsideRing> value_wanted{}; ///< [value] a side lane's parcel or the game waits for exactly this one
+std::atomic<u64> c_one_go{0};
+void WantValue(u64 value) {
+    value_wanted[value % AsideRing].store(value, std::memory_order_release);
+}
+void SendHeldLocked() {
+    if (one_go.pieces == 0) {
+        return;
+    }
+    const vk::SemaphoreSubmitInfo signal{.semaphore = timeline, .value = one_go.value, .stageMask = vk::PipelineStageFlagBits2::eAllCommands};
+    const vk::SubmitInfo2 submit{.waitSemaphoreInfoCount = one_go.wait_count, .pWaitSemaphoreInfos = one_go.waits.data(), .commandBufferInfoCount = one_go.cmd_count,
+                                 .pCommandBufferInfos = one_go.cmds.data(), .signalSemaphoreInfoCount = 1, .pSignalSemaphoreInfos = &signal};
+    Core::Flight::Add(Core::Flight::Kind::QueueSubmit, 0, one_go.value, 0);
+    if (const vk::Result result = instance->GetGraphicsQueue().submit2(submit); result != vk::Result::eSuccess) {
+        LOG_ERROR(Render_Vulkan, "vkb: frame stream submit failed: {}", vk::to_string(result));
+    }
+    c_one_go.fetch_add(one_go.pieces - 1, std::memory_order_relaxed);
+    one_go.cmd_count = one_go.wait_count = one_go.pieces = 0;
+}
 u64 SubmitLocked() {
     t_rec->jobs_in_cmd = 0;
     if (instance == nullptr) {
         return 0;
     }
-    Collect();
+    Core::AnswerTrace::Asked* const traced = t_rec->express ? t_rec->asked : nullptr;
+    const auto mark = [traced](std::atomic<u64> Core::AnswerTrace::Asked::*at) {
+        if (traced != nullptr) [[unlikely]] {
+            (traced->*at).store(Core::AnswerTrace::NowNs());
+        }
+    };
+    mark(&Core::AnswerTrace::Asked::sub_in);
+    const bool free_late = t_rec->express && (Core::TestDelay::QuestionWays() & Core::TestDelay::QuestionFreeLate) != 0;
+    if (!free_late) {
+        Collect();
+    }
+    mark(&Core::AnswerTrace::Asked::sub_freed);
     const bool worker = t_rec->value != 0; // R4a: a recording thread's submission (its value handed out when the resolver closed it)
     if (!worker && (!t_rec->current || !t_rec->current_has_work)) {
         c_empty_submits.fetch_add(1, std::memory_order_relaxed);
         return next_value.load(std::memory_order_relaxed);
     }
     const u64 value = worker ? t_rec->value : next_value.load(std::memory_order_relaxed) + 1;
+    const bool express = t_rec->express;
+    const u32 traced_unit = t_rec->trace_unit != ~0u ? t_rec->trace_before : ~0u;
     if (!worker) {
         StreamMark(FrameTimeline::StageStreamClosed, value); // (R4a: CloseSubmission marks it on the resolver)
     }
     if (t_rec->current) {
         EndPassLocked(EndWhy::Submit);
+        if (t_rec->step_pool && !t_rec->steps.empty() && t_rec->steps.back().last == ~0u) [[unlikely]] {
+            t_rec->steps.back().last = StepMark(t_rec->current, true);
+        }
         if (t_rec->query_open) {
             t_rec->current.endQuery(occlusion_pool, t_rec->query_open_index); // the engine submitted inside the query: it counts what this command buffer drew
             {
@@ -1571,15 +2367,30 @@ u64 SubmitLocked() {
         (void)t_rec->current.end();
     }
     if (t_rec->stage_cmd) {
+        if (t_rec->quiet_front) { // (the command buffer behind it begins without a wait: the copies are over before anything reads them)
+            const vk::MemoryBarrier2 copied{.srcStageMask = vk::PipelineStageFlagBits2::eAllTransfer, .srcAccessMask = vk::AccessFlagBits2::eTransferWrite,
+                                            .dstStageMask = vk::PipelineStageFlagBits2::eAllCommands, .dstAccessMask = vk::AccessFlagBits2::eMemoryRead | vk::AccessFlagBits2::eMemoryWrite};
+            t_rec->stage_cmd.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &copied});
+        }
         if (t_rec->stage_stamp_open != ~0u) {
             t_rec->stage_cmd.writeTimestamp2(vk::PipelineStageFlagBits2::eAllCommands, stage_stamp_pool, t_rec->stage_stamp_open + 1);
         }
         (void)t_rec->stage_cmd.end();
     }
-    if (worker) {
+    mark(&Core::AnswerTrace::Asked::sub_ended);
+    if (Core::TestDelay::QuestionFirst() && !express) {
+        KeepMet(value);
+    }
+    if (express) {
+        ++t_rec->express_value; // (at once: that is what it is for)
+    } else if (worker) {
         // R4a: the submissions go to the queue in value order (each one's first barrier covers the ones before it)
+        turn_ready[value % AsideRing].store(value, std::memory_order_release);
         for (u64 last = last_value.load(std::memory_order_acquire); last + 1 != value; last = last_value.load(std::memory_order_acquire)) {
             last_value.wait(last, std::memory_order_acquire);
+        }
+        for (u64 cover = express_cover.load(std::memory_order_acquire); cover != 0 && value >= cover; cover = express_cover.load(std::memory_order_acquire)) {
+            express_cover.wait(cover, std::memory_order_acquire); // (the physics question in front of this one is not on the queue yet; ExpressSleep looks at the time)
         }
     } else {
         next_value.store(value, std::memory_order_relaxed);
@@ -1609,22 +2420,81 @@ u64 SubmitLocked() {
         cmd_infos[cmd_count++] = vk::CommandBufferSubmitInfo{.commandBuffer = t_rec->current};
 #endif
     }
-    const vk::SemaphoreSubmitInfo signal{.semaphore = timeline, .value = value, .stageMask = vk::PipelineStageFlagBits2::eAllCommands};
+    // The question's own queue: the parcel waits for the submissions it needs (Express::need), the next submission of the stream waits for the parcel (it may use what the parcel wrote,
+    // and its end means that the parcel is over too)
+    static u64 lane_waited = 0; // (the stream's submissions come one at a time here)
+    std::array<vk::SemaphoreSubmitInfo, 1 + SideLanes> waits{};
+    u32 wait_count = 0;
+    vk::SemaphoreSubmitInfo wait_for{.stageMask = vk::PipelineStageFlagBits2::eAllCommands};
+    if (t_rec->lane) {
+        if (t_rec->need != 0) {
+            wait_for.semaphore = timeline, wait_for.value = std::exchange(t_rec->need, 0ull);
+        }
+    } else if (!express) {
+        if (const u64 sent = lane_sent.load(std::memory_order_acquire); sent > lane_waited) {
+            wait_for.semaphore = lane_timeline, wait_for.value = sent, lane_waited = sent;
+        }
+    }
+    if (wait_for.semaphore) {
+        waits[wait_count++] = wait_for;
+    }
+    if (worker && !express && (wait_count != 0 || std::ranges::any_of(sides, [value](const SideQueue& q) { return q.waits[value % AsideRing].load(std::memory_order_acquire) != 0; }))) {
+        std::scoped_lock queue_lock{VkbVulkan::Scheduler::submit_mutex}; // (what is held goes first: a parcel this one waits for may wait for it)
+        SendHeldLocked();
+    }
+    if (worker && !express) { // the picture effects' queue: the game waits here for a label of that work
+        for (u32 l = 0; l < SideLanes; ++l) {
+            if (const u64 parcel = sides[l].waits[value % AsideRing].load(std::memory_order_acquire); parcel != 0) {
+                AwaitSideSent(l, parcel);
+                waits[wait_count++] = vk::SemaphoreSubmitInfo{.semaphore = sides[l].timeline, .value = parcel, .stageMask = vk::PipelineStageFlagBits2::eAllCommands};
+            }
+        }
+        AsideCheckStream(value);
+    }
+    const vk::SemaphoreSubmitInfo signal{.semaphore = t_rec->lane ? lane_timeline : express ? express_timeline : timeline, .value = express ? t_rec->express_value : value, .stageMask = vk::PipelineStageFlagBits2::eAllCommands};
     // F2b G4b: the work goes with the Reflex id of the frame the render thread is on (none unless Reflex runs)
     const VkLatencySubmissionPresentIdNV latency{.sType = VK_STRUCTURE_TYPE_LATENCY_SUBMISSION_PRESENT_ID_NV, .pNext = nullptr, .presentID = VkbVulkan::Reflex::SubmitId()};
-    const vk::SubmitInfo2 submit{.pNext = latency.presentID != 0 ? &latency : nullptr, .commandBufferInfoCount = cmd_count, .pCommandBufferInfos = cmd_infos.data(),
+    const vk::SubmitInfo2 submit{.pNext = latency.presentID != 0 ? &latency : nullptr, .waitSemaphoreInfoCount = wait_count, .pWaitSemaphoreInfos = waits.data(),
+                                 .commandBufferInfoCount = cmd_count, .pCommandBufferInfos = cmd_infos.data(),
                                  .signalSemaphoreInfoCount = 1, .pSignalSemaphoreInfos = &signal};
-    {
+    if (traced != nullptr) [[unlikely]] {
+        traced->sub_waits.store(wait_count);
+    }
+    mark(&Core::AnswerTrace::Asked::sub_call);
+    if (t_rec->lane) { // (only the question's thread uses this queue: no lock)
+        if (const vk::Result result = instance->GetQuestionQueue().submit2(submit); result != vk::Result::eSuccess) {
+            LOG_ERROR(Render_Vulkan, "vkb: the physics question's submit failed: {}", vk::to_string(result));
+        }
+        lane_sent.store(t_rec->express_value, std::memory_order_release);
+    } else {
         const u64 lock_from = FrameTimeline::capture_active.load(std::memory_order_relaxed) ? FrameTimeline::Now() : 0;
         std::scoped_lock queue_lock{VkbVulkan::Scheduler::submit_mutex};
         if (lock_from != 0) {
             StreamMark(FrameTimeline::StageStreamLockWait, value, FrameTimeline::Now() - lock_from);
         }
+        const bool hold = worker && !express && (Core::TestDelay::CardParts() & 16) != 0 && Core::TestDelay::CardLanes() && instance->HasQuestionQueue() && latency.presentID == 0 &&
+                          one_go.pieces < 6 && turn_ready[(value + 1) % AsideRing].load(std::memory_order_acquire) == value + 1 && value_wanted[value % AsideRing].load(std::memory_order_acquire) != value;
+        const bool joins = worker && !express && latency.presentID == 0 && (hold || one_go.pieces != 0);
+        if (joins) {
+            for (u32 i = 0; i < cmd_count; ++i) {
+                one_go.cmds[one_go.cmd_count++] = cmd_infos[i];
+            }
+            for (u32 i = 0; i < wait_count; ++i) { // (only the first of them has any)
+                one_go.waits[one_go.wait_count++] = waits[i];
+            }
+            one_go.value = value;
+            ++one_go.pieces;
+        }
+        if (!hold) {
+            SendHeldLocked();
+        }
         Core::Flight::Add(Core::Flight::Kind::QueueSubmit, 0, value, 0); // flight recorder: the frame stream's submission (timeline value)
-        if (const vk::Result result = instance->GetGraphicsQueue().submit2(submit); result != vk::Result::eSuccess) {
+        if (joins) {
+        } else if (const vk::Result result = instance->GetGraphicsQueue().submit2(submit); result != vk::Result::eSuccess) {
             LOG_ERROR(Render_Vulkan, "vkb: frame stream submit failed: {}", vk::to_string(result));
         }
     }
+    mark(&Core::AnswerTrace::Asked::sub_called);
     StreamMark(FrameTimeline::StageStreamQueueSubmit, value);
     if (t_rec->current) {
         t_rec->in_flight.emplace_back(value, t_rec->current);
@@ -1637,7 +2507,7 @@ u64 SubmitLocked() {
         const u32 pool = static_cast<u32>(t_rec->generation % StampPools);
         std::scoped_lock stamp_lock{stamp_mutex};
         if (t_rec->stamp_count != 0) {
-            stamped.push_back({value, t_rec->generation, pool, t_rec->stamp_count, std::move(t_rec->segments), std::move(t_rec->pass_stamps), t_rec->lean, std::move(t_rec->draw_stamps)}); // its pool is freed once read
+            stamped.push_back({value, t_rec->generation, pool, t_rec->stamp_count, std::move(t_rec->segments), std::move(t_rec->pass_stamps), t_rec->lean, std::move(t_rec->draw_stamps), t_rec->trace_unit, t_rec->trace_jobs, t_rec->trace_before, t_rec->asked, std::move(t_rec->job_notes)}); // its pool is freed once read
         } else {
             pool_busy[pool] = false;
         }
@@ -1647,8 +2517,37 @@ u64 SubmitLocked() {
         t_rec->last_stamp = ~0u;
     }
     t_rec->stamping = false;
+    if (t_rec->step_pool) [[unlikely]] {
+        const std::scoped_lock steps_lock{StepTrace::m};
+        StepTrace::parts.push_back({value, express, t_rec->step_pool, t_rec->step_marks, std::move(t_rec->steps), FrameTimeline::Now(), express ? 0ull : sides[0].waits[value % AsideRing].load(std::memory_order_relaxed) * 100000 + sides[1].waits[value % AsideRing].load(std::memory_order_relaxed) % 100000});
+        t_rec->steps.clear(), t_rec->step_pool = vk::QueryPool{};
+    }
     t_rec->current = vk::CommandBuffer{};
     t_rec->current_has_work = false;
+    if (t_rec->uploads != 0) {
+        uploads_last.store(value, std::memory_order_release);
+        uploads_sent.fetch_add(std::exchange(t_rec->uploads, 0u), std::memory_order_release);
+    }
+    if (express) {
+        if (t_rec->asked != nullptr) {
+            t_rec->asked->sent.store(Core::AnswerTrace::NowNs());
+        }
+        t_rec->trace_uses.clear();
+        express_cover.store(0, std::memory_order_release);
+        express_cover.notify_all();
+        if (free_late) {
+            Collect();
+        }
+        c_submits.fetch_add(1, std::memory_order_relaxed);
+        return value;
+    }
+    if (Core::AnswerTrace::On()) [[unlikely]] {
+        Core::AnswerTrace::NoteSent(value, cmd_count);
+        if (Core::AnswerTrace::uses_on.load(std::memory_order_relaxed)) {
+            Core::AnswerTrace::NoteUses(value, traced_unit, std::move(t_rec->trace_uses));
+        }
+        t_rec->trace_uses.clear();
+    }
     last_value.store(value, std::memory_order_release);
     last_value.notify_all();
     c_submits.fetch_add(1, std::memory_order_relaxed);
@@ -1678,7 +2577,22 @@ bool WaitEarlierRecorded() {
 }
 
 u64 CompletedValue() {
-    return instance != nullptr ? instance->GetDevice().getSemaphoreCounterValue(timeline).value : 0;
+    if (instance == nullptr) {
+        return 0;
+    }
+    u64 done = instance->GetDevice().getSemaphoreCounterValue(timeline).value;
+    for (SideQueue& q : sides) { // (the side lanes' parcels count as part of the submissions)
+        static std::array<std::atomic<u64>, SideLanes> parcels_done{};
+        std::atomic<u64>& known = parcels_done[&q - sides.data()];
+        if (const u64 closed = q.closed.load(std::memory_order_acquire); closed != 0 && known.load(std::memory_order_relaxed) < closed) {
+            const u64 parcels = instance->GetDevice().getSemaphoreCounterValue(q.timeline).value;
+            known.store(parcels, std::memory_order_relaxed);
+            for (u32 i = 0; i < AsideRing && done != 0 && q.needs[done % AsideRing].load(std::memory_order_acquire) > parcels; ++i) {
+                --done;
+            }
+        }
+    }
+    return done;
 }
 
 void PendTransition(vk::Image image, vk::ImageLayout old_layout, vk::ImageAspectFlags aspect) {
@@ -1732,7 +2646,7 @@ void CopyInStream(vk::Buffer source, u64 source_offset, vk::Buffer destination, 
         return;
     }
     c_copies_first_own_job.fetch_add(1, std::memory_order_relaxed); // (not from a job's Prepare or Run: a job of its own, behind what is queued)
-    Defer(Work::Upload, [c](vk::CommandBuffer cmd) { RecordCopiesLocked(cmd, std::span<const Job::Copy>{&c, 1}); });
+    DeferSaid(Work::Upload, {BufferUse(c.source, c.source_offset, c.bytes, false), BufferUse(c.destination, 0, c.bytes, true)}, [c](vk::CommandBuffer cmd) { RecordCopiesLocked(cmd, std::span<const Job::Copy>{&c, 1}); });
 }
 
 namespace {
@@ -1741,6 +2655,7 @@ size_t HeldCount();
 void RunJob(Job& job, bool lock_held) {
     t_job_census_tag = job.census_tag, t_job_census_program = job.census_program;
     t_job_queue = job.queue; // (late check)
+    t_rec->job_uses.clear();
     if (job.locked || !job.transitions.empty()) {
         const bool shared = t_rec == &shared_rec; // R4a: a recording thread's state is its own (no lock; its submission is cut by the resolver)
         std::unique_lock lock{mutex, std::defer_lock};
@@ -1774,9 +2689,44 @@ void RunJob(Job& job, bool lock_held) {
             }
             MarkWork(cmd, job.work);
             t_rec->current_has_work = true;
+            t_rec->uploads += BringsFirstData(job.work) ? 1u : 0u;
+            if (Core::AnswerTrace::On()) [[unlikely]] {
+                if (job.queue == 1 && t_rec->trace_unit == ~0u) {
+                    t_rec->trace_unit = StampLocked(cmd), t_rec->trace_before = t_rec->trace_jobs;
+                }
+                ++t_rec->trace_jobs;
+            }
+            const bool noted = t_rec->express && Core::AnswerTrace::jobs_on.load(std::memory_order_relaxed);
+            const u64 waits = c_hazard_barriers.load(std::memory_order_relaxed);
+            const u32 stamp = noted ? StampLocked(cmd) : ~0u;
+            if (noted) {
+                hazard_tag = 0;
+            }
+            const bool listed = t_rec->step_pool && t_rec->step_marks + 4 < StepTrace::Marks;
+            if (listed) [[unlikely]] {
+                StepTrace::Step& s = t_rec->steps.emplace_back();
+                s.work = static_cast<u8>(job.work), s.queue = job.queue, s.weight = job.weight;
+                if (StepTrace::every.load(std::memory_order_relaxed)) {
+                    s.first = StepMark(cmd, false);
+                }
+                hazard_tag = 0;
+            }
             t_in_locked_run = true;
             job.Run(cmd);
             t_in_locked_run = false;
+            if (listed) [[unlikely]] {
+                StepTrace::Step& s = t_rec->steps.back();
+                s.tag = s.tag != 0 ? s.tag : hazard_tag, s.pass = t_rec->pass_open ? t_rec->step_pass : 0;
+                if (StepTrace::every.load(std::memory_order_relaxed)) {
+                    s.last = StepMark(cmd, true);
+                }
+                if (t_rec->pass_open) {
+                    s.width = t_rec->open_pass.extent.width, s.height = t_rec->open_pass.extent.height, s.colors = t_rec->open_pass.color_count, s.depth = t_rec->open_pass.depth ? 1 : 0;
+                }
+            }
+            if (stamp != ~0u) {
+                t_rec->job_notes.push_back({hazard_tag, static_cast<u32>(job.work), c_hazard_barriers.load(std::memory_order_relaxed) != waits ? 1u : 0u, stamp});
+            }
             if (const u32 split = SplitJobs(); shared && split != 0 && (t_rec->jobs_in_cmd += job.weight) >= split && !t_rec->query_open) {
                 (void)SubmitLocked(); // its records (none: the engine's fences go with the engine's submits) need nothing
                 c_splits.fetch_add(1, std::memory_order_relaxed);
@@ -1804,15 +2754,20 @@ u32 Recorders() {
 struct Item {
     Job* job; ///< null: the end of the submission `value`
     u64 value;
+    u64 parcel = 0, need = 0; ///< (a side lane's thread) the parcel, and the submission of the stream it waits for
+    u64 other = 0;            ///< ... and the parcel of the other side lane
+    u32 wave = 0;             ///< (Lanes) its wave in the parcel, from 1; 0: the thread finds the waits itself
 };
 struct Worker {
     std::mutex m;
     std::condition_variable cv;
     std::vector<Item> items;
     bool waiting = false;
+    std::atomic<bool> has_items{false}; ///< (written under m) something is handed over and not yet taken: the resolver need not hand more over
     Rec rec;
 };
 std::array<Worker, 4> workers;
+std::array<Worker, SideLanes> aside_workers; ///< the side lanes' (Aside)
 std::atomic<u64> closed_value{0}; ///< the last submission the resolver closed (Drain waits until it is on the queue)
 // run-ahead placeholders (2026-12-02, TLG_VKB_SPLICE_AHEAD): runners that prepare and record a worker pass's submission while the resolver goes on
 std::atomic<u32> g_ahead_open{0};   ///< runners still preparing (the resolver's in-order jobs wait until 0)
@@ -1822,6 +2777,7 @@ std::atomic<u64> c_ahead_splices{0}, c_ahead_no_runner{0}, c_ahead_query_open{0}
     c_ahead_jobs{0}, c_ahead_unlocked{0}, c_ahead_held_work{0};
 Worker* open_worker = nullptr;    ///< the resolver's open submission (none: null)
 u64 open_value = 0;
+u32 open_items = 0; ///< everything put into it so far
 u32 open_jobs = 0;
 bool open_query = false;
 u64 open_query_address = 0; ///< D4-10: the block of the open query
@@ -1857,6 +2813,7 @@ bool WaitsForSubmit(const Job& job) {
     return job.late_data || QueueWaits(job.queue);
 }
 constexpr u8 MarkSignal = 1, MarkWait = 2;
+constexpr u8 MarkAsideBegin = 3, MarkAsideEnd = 4, MarkAsideWait = 5; ///< the picture effects' stage begins, ends; the graphics queue waits for a label
 struct MarkJob final : Job {
     void Run(vk::CommandBuffer) override {}
     u64 label{};
@@ -1872,6 +2829,12 @@ struct Held {
 std::deque<Held> held;
 std::array<u32, 65> held_count{};          ///< held entries per queue
 std::unordered_map<u64, u32> held_signals; ///< held signal marks per label
+u32 held_question = 0;                     ///< (while the question's parcel is open) jobs of it that go the usual way
+/// question_ways 16384: a go that went past an open run has the run's work (and what stood behind the run) still to resolve. For the overtaken check the resolver
+/// says where that ends, once it is there: (submission value << 24) | jobs in it, 0 not yet
+std::array<std::atomic<u64>, 8> pass_end{};
+u32 passes = 0, passes_ended = 0;          ///< (resolver)
+bool going_past = false, went_past = false; ///< (resolver) PassRun is at the go; Go sent the parcel from there
 std::array<u64, 65> submit_seq{};          ///< the game's submits per queue
 /// After a cut: per queue, the oldest submit whose work is still held (behind a wait; ~0: none), and the number of the submit just made
 struct Snapshot {
@@ -2017,13 +2980,15 @@ std::vector<std::unique_ptr<Job>> TakeReleased(u32 queue) {
     graphics_waiting.store(snapshot.oldest_waiting[Core::Vkb::GraphicsQueue] != ~0ull, std::memory_order_release);
     return out;
 }
+bool ExpressOpen();
 /// Holds `job` (work or a mark); true: taken. `emit` sends a job now (the layout changes of a held job, and everything when too much is held).
 template <class Emit>
 bool Hold(std::unique_ptr<Job>& job, Emit&& emit) {
     if (!Holds(*job)) {
         return false;
     }
-    if (CallOrder() && held.empty() && (job->mark != 0 || !WaitsForSubmit(*job))) {
+    const bool of_the_parcel = job->mark == MarkSignal && job->queue == QuestionQueue && ExpressOpen(); // (what it tells of is not on the card yet)
+    if (CallOrder() && held.empty() && !of_the_parcel && (job->mark != 0 || !WaitsForSubmit(*job))) {
         if (job->mark != 0) {
             job.reset(); // everything before it is in the stream
             return true;
@@ -2039,7 +3004,7 @@ bool Hold(std::unique_ptr<Job>& job, Emit&& emit) {
     }
     const u8 q = job->queue;
     if (job->mark == MarkSignal) {
-        if (held_count[q] == 0) {
+        if (held_count[q] == 0 && !of_the_parcel) {
             job.reset(); // the queue's work before it has gone: the signal has too
             return true;
         }
@@ -2099,6 +3064,7 @@ void FlushBatch() {
     {
         std::scoped_lock lock{w.m};
         w.items.insert(w.items.end(), batch.begin(), batch.end());
+        w.has_items.store(true, std::memory_order_relaxed);
         wake = w.waiting;
     }
     batch.clear();
@@ -2119,11 +3085,825 @@ void HoldForRunners() {
     }
     FlushBatch();
     const u64 t0 = RecNs();
+    Core::AnswerTrace::resolver_in.store(3, std::memory_order_relaxed);
     for (u32 n = g_ahead_open.load(std::memory_order_acquire); n != 0; n = g_ahead_open.load(std::memory_order_acquire)) {
         g_ahead_open.wait(n, std::memory_order_acquire);
     }
+    Core::AnswerTrace::resolver_in.store(0, std::memory_order_relaxed);
     c_ahead_held_jobs.fetch_add(1, std::memory_order_relaxed);
     c_ahead_held_us.fetch_add((RecNs() - t0) / 1000, std::memory_order_relaxed);
+}
+void WorkerThread(u32 index);
+namespace Lanes {
+bool On();
+}
+// ---- (the resolver) the picture effects' stage ----
+/// What the jobs of a side lane's parcel use
+struct Said {
+    u64 number = 0;
+    std::vector<Use> uses;
+};
+struct AsideStage {
+    bool open = false;                 ///< between the stage's marks: its jobs go aside
+    bool parcel = false;               ///< a parcel is open on the effects' thread
+    bool behind = false;               ///< something went into the stream since the last parcel that the next one has to wait for
+    u32 jobs = 0;                      ///< of this stage so far
+    u64 number = 0;                    ///< the newest parcel
+    u64 value = 0;                     ///< the submission it counts as part of
+    u64 need = 0;                      ///< what the stage's parcels wait for
+    u64 other = 0;                     ///< the parcel of the other side lane they wait for
+    u64 counted = 0;                   ///< the newest parcel that counts as part of a submission already closed
+    u64 waited = 0;                    ///< the newest parcel a submission of the stream waits for
+    u64 pending = 0;                   ///< the next submission waits for this one (0: none)
+    std::unordered_map<u64, u64> ends; ///< the parcel each label ended
+    struct Kept {
+        u32 wave, kind;
+        u64 program;
+        Item item;
+    };
+    std::shared_ptr<Said> saying;      ///< (Lanes) what the open parcel's jobs use
+    std::deque<std::shared_ptr<const Said>> said; ///< (Lanes) ... and the closed ones', as long as the drawing lane has not waited for them
+    bool waves = false;                ///< (Lanes) the open parcel's jobs go in waves
+    std::vector<Kept> kept;            ///< (Lanes) the open parcel's jobs: they go to the lane's thread in waves when it is closed
+};
+std::array<AsideStage, SideLanes> asides;
+AsideStage& aside = asides[0]; ///< the picture effects' stage uses the first
+/// The side lanes' queues, threads and timelines, once
+void StartSides() {
+    static std::once_flag started;
+    std::call_once(started, [] {
+        for (u32 l = 0; l < SideLanes; ++l) {
+            const vk::SemaphoreTypeCreateInfo type{.semaphoreType = vk::SemaphoreType::eTimeline, .initialValue = 0};
+            sides[l].timeline = instance->GetDevice().createSemaphore({.pNext = &type}).value;
+            sides[l].stamps = instance->GetDevice().createQueryPool({.queryType = vk::QueryType::eTimestamp, .queryCount = 2 * AsideStampPairs}).value;
+            std::thread{WorkerThread, AsideThread + l}.detach();
+        }
+    });
+}
+/// A submission of the stream has its value: what it waits for
+void AsideOpened(u64 value) {
+    for (u32 l = 0; l < SideLanes; ++l) {
+        sides[l].waits[value % AsideRing].store(std::exchange(asides[l].pending, 0ull), std::memory_order_release);
+    }
+}
+void GiveAside(Item item, u32 lane = 0) {
+    Worker& aside_worker = aside_workers[lane];
+    bool wake = false;
+    {
+        std::scoped_lock lock{aside_worker.m};
+        aside_worker.items.push_back(item);
+        wake = aside_worker.waiting;
+    }
+    if (wake) {
+        aside_worker.cv.notify_one();
+    }
+}
+std::atomic<u64> c_waves{0};
+/// The kept jobs of a side lane go to its thread, all at once: one lock and at most one wake-up
+void HandOver(u32 lane) {
+    AsideStage& a = asides[lane];
+    Worker& w = aside_workers[lane];
+    bool wake = false;
+    {
+        std::scoped_lock lock{w.m};
+        for (const AsideStage::Kept& k : a.kept) {
+            w.items.push_back(k.item);
+        }
+        wake = w.waiting;
+    }
+    a.kept.clear();
+    if (wake) {
+        w.cv.notify_one();
+    }
+}
+void CloseParcel(u32 lane = 0) {
+    AsideStage& a = asides[lane];
+    if (!a.parcel) {
+        return;
+    }
+    a.parcel = false;
+    if (a.saying) {
+        a.said.push_back(std::move(a.saying));
+        a.saying.reset();
+        if (a.said.size() > 128) { // (nobody looks back)
+            a.said.pop_front();
+        }
+    }
+    if (a.waves && !a.kept.empty()) { // what does not need each other stands together: a wave of jobs, one wait, the next wave
+        std::stable_sort(a.kept.begin(), a.kept.end(), [](const AsideStage::Kept& x, const AsideStage::Kept& y) { return std::tie(x.wave, x.kind, x.program) < std::tie(y.wave, y.kind, y.program); });
+        c_waves.fetch_add(a.kept.back().wave + 1, std::memory_order_relaxed);
+        for (AsideStage::Kept& k : a.kept) {
+            k.item.wave = k.wave + 1;
+        }
+    }
+    a.kept.push_back({0, 0, 0, {nullptr, a.value, a.number, a.need, a.other}});
+    HandOver(lane);
+    sides[lane].closed.store(a.number, std::memory_order_release);
+    sides[lane].parcels.fetch_add(1, std::memory_order_relaxed);
+    c_aside_parcels.fetch_add(1, std::memory_order_relaxed);
+}
+/// ... and is closed: every parcel begun before now counts as part of it
+void AsideClosed(u64 value) {
+    for (u32 l = 0; l < SideLanes; ++l) {
+        CloseParcel(l);
+        asides[l].counted = asides[l].number;
+        sides[l].needs[value % AsideRing].store(asides[l].number, std::memory_order_release);
+    }
+}
+void AddToSubmission(std::unique_ptr<Job> job);
+void WorkerThread(u32 index);
+/// At a submit of the game: parcels made since the last submission of the stream count as part of one that is not there yet. It is made, empty: whoever waits for this submit waits for them too
+void CoverParcels() {
+    if (open_worker != nullptr || (asides[0].number <= asides[0].counted && asides[1].number <= asides[1].counted)) {
+        return;
+    }
+    auto nothing = std::make_unique<TransitionJob>();
+    nothing->locked = false;
+    const bool open = std::exchange(aside.open, false);
+    AddToSubmission(std::move(nothing));
+    aside.open = open;
+}
+u64 CloseSubmission();
+void AsideWaitFor(u64 parcel, u32 lane = 0) {
+    if (parcel <= asides[lane].waited) {
+        return;
+    }
+    (void)CloseSubmission(); // (what is drawn so far goes, beside the effects)
+    asides[lane].pending = asides[lane].waited = parcel;
+    c_aside_waits.fetch_add(1, std::memory_order_relaxed);
+}
+void AsideAdd(std::unique_ptr<Job> job) {
+    if (!job->transitions.empty()) { // (a new image's one layout: any queue may use it next)
+        auto t = std::make_unique<TransitionJob>();
+        t->locked = false;
+        t->transitions.swap(job->transitions);
+        AddToSubmission(std::move(t));
+    }
+    if (aside.behind) {
+        aside.behind = false;
+        aside.need = CloseSubmission();
+    }
+    if (!aside.parcel) {
+        aside.parcel = true;
+        ++aside.number;
+        aside.value = open_worker != nullptr ? open_value : next_value.load(std::memory_order_relaxed) + 1;
+    }
+    GiveAside({job.release(), aside.value, aside.number, aside.need});
+    ++aside.jobs;
+    c_aside_jobs.fetch_add(1, std::memory_order_relaxed);
+}
+/// Does the job go aside? Work of the stream in the middle of the stage is put between the parcels: behind those before it, in front of those after it
+bool GoesAside(const Job& job) {
+    const Work w = job.work;
+    if (job.locked && job.queue > QuestionQueue && job.queue <= 64 && (w == Work::Dispatch || w == Work::CopyBuffer || w == Work::CopyGds || w == Work::Fill)) {
+        return true;
+    }
+    if (job.queue != QuestionQueue && !aside.behind) {
+        aside.behind = true;
+        CloseParcel();
+        AsideWaitFor(aside.number);
+        c_aside_breaks.fetch_add(1, std::memory_order_relaxed);
+        c_aside_break_kinds[std::min<u32>(static_cast<u32>(w), static_cast<u32>(Work::Count) - 1)].fetch_add(1, std::memory_order_relaxed);
+        aside_last_break.store(u64{aside.jobs} << 32 | u64{job.queue} << 16 | u64{job.transitions.size()} << 8 | (job.locked ? 1u : 0u), std::memory_order_relaxed);
+        aside_last_break_writes.store(job.writes, std::memory_order_relaxed);
+    }
+    return false;
+}
+void AsideMark(u8 mark, u64 label) {
+    if (mark == MarkAsideWait) {
+        if (Core::TestDelay::PostQueueNoLabels()) { // (a bound, the picture may be wrong: nobody waits before the next stage)
+            return;
+        }
+        if (const auto it = aside.ends.find(label); it != aside.ends.end()) {
+            CloseParcel();
+            AsideWaitFor(it->second);
+        }
+        return;
+    }
+    if (mark == MarkAsideEnd) {
+        CloseParcel();
+        aside.open = false;
+        return;
+    }
+    if (Lanes::On()) {
+        return; // (the planner decides)
+    }
+    if (aside.number > aside.waited) { // (nobody waited for the last stage's end: the next submission does)
+        c_aside_late_waits.fetch_add(1, std::memory_order_relaxed);
+        AsideWaitFor(aside.number);
+    }
+    if (!Upload::Done()) { // (first contents of a picture still on their way in the upload batch: that one has no number of the stream, the graphics queue's order is needed)
+        c_aside_refused_upload.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    if (!held.empty()) { // (work that waits for the game's submit stands in front: nothing passes it)
+        c_aside_refused_held.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    static std::once_flag started;
+    std::call_once(started, [] {
+        StartSides();
+        LOG_INFO(Render_Vulkan, "vkb: the picture effects run on a compute queue of their own, beside the drawing");
+    });
+    aside.need = CloseSubmission();
+    aside.open = true, aside.behind = false, aside.jobs = 0;
+    aside.ends.clear();
+    c_aside_stages.fetch_add(1, std::memory_order_relaxed);
+}
+// ---- two lanes on the card (issue 91, 30 December 2026, TLG_CARD_LANES=1, off by default) ----
+// One picture is 58 tasks in one row on the card. 24 of them need each other; the other 34 stand in that row for no reason, and the light ones (skinning, normals, water, leaves, plants,
+// particles, fog, wetness: 15 to 50 % of the card's units) leave the card half empty while the next one waits. So the card gets two lanes: the main lane (the graphics queue) with the needed
+// row, and the side lane (a compute queue) with the light tasks beside it. The planner is here, on the resolver, which sees every job in the order of the calls: it picks the lane by the
+// program, looks up what the job reads and writes against what the other lane did with the same memory, and lets a lane wait only then. Inside a lane the barriers are what they were (Hazard).
+//   side after main   the parcel waits on the card for the submission that used the memory; the side lane is free to work on the next picture while the main lane still ends the last one
+//   main after side   the submission of the main lane is cut, the next one waits for the parcel
+//   passes recorded by a runner are not known when they are placed: they wait for all parcels in front of them, and a side job behind one waits for it when the main lane used the memory at all
+//   in the last pictures
+// The parcels are those of the picture effects' queue above (one thread records them, one timeline).
+namespace Lanes {
+constexpr std::pair<u64, u32> LightPrograms[] = {
+#include "native/native_card_lane_shaders.inc"
+};
+struct Touch {
+    u64 begin, end, at; ///< `at`: the submission's value (main), the parcel's number (a side lane)
+    bool write;
+    u32 wave = 0;       ///< (a side lane) which wave of that parcel
+};
+struct Memory {
+    std::array<u64, 1 + SideLanes> last{}, wrote{}; ///< the newest use and the newest write of each lane (0 main, 1 and 2 the side lanes): most questions end here
+    u64 kinds_used = 0, kinds_wrote = 0;            ///< the kinds of pass (a bit each) that have ever used it, written it
+    u64 born = 0;                                   ///< the newest submission when it was first met
+    u64 handle = 0, seen = 0;                       ///< `seen`: the newest submission when it was used at all (0: never before)
+    boost::container::small_vector<Touch, 2> lane[1 + SideLanes];
+};
+/// Handle -> Memory: open addressing, the records stay where they are
+struct MemoryTable {
+    struct Slot {
+        u64 key;
+        Memory* memory;
+    };
+    std::vector<Slot> slots = std::vector<Slot>(1 << 14);
+    std::deque<Memory> store;
+    std::vector<Memory*> free;
+    size_t used = 0;
+    static size_t Hash(u64 key) {
+        return static_cast<size_t>((key >> 4 ^ key >> 36) * 0x9e3779b97f4a7c15ull >> 32);
+    }
+    Memory& operator[](u64 key) {
+        const size_t mask = slots.size() - 1;
+        size_t i = Hash(key) & mask;
+        for (; slots[i].key != 0; i = (i + 1) & mask) {
+            if (slots[i].key == key) {
+                return *slots[i].memory;
+            }
+        }
+        if (2 * (used + 1) > slots.size()) {
+            Rebuild(slots.size() * 2);
+            return (*this)[key];
+        }
+        Memory* m = nullptr;
+        if (!free.empty()) {
+            m = free.back(), free.pop_back();
+            *m = Memory{};
+        } else {
+            m = &store.emplace_back();
+        }
+        m->handle = key, m->born = next_value.load(std::memory_order_relaxed);
+        slots[i] = {key, m};
+        ++used;
+        return *m;
+    }
+    void Rebuild(size_t size) {
+        std::vector<Slot> old(size);
+        old.swap(slots);
+        const size_t mask = slots.size() - 1;
+        for (const Slot& s : old) {
+            if (s.key != 0) {
+                size_t i = Hash(s.key) & mask;
+                while (slots[i].key != 0) {
+                    i = (i + 1) & mask;
+                }
+                slots[i] = s;
+            }
+        }
+    }
+    template <class F>
+    void EraseIf(F&& gone) {
+        for (Slot& s : slots) {
+            if (s.key != 0 && gone(*s.memory)) {
+                free.push_back(s.memory);
+                s = {};
+                --used;
+            }
+        }
+        Rebuild(slots.size()); // (the rows of slots behind the erased ones close up)
+    }
+    void clear() {
+        EraseIf([](const Memory&) { return true; });
+    }
+};
+struct Placed { ///< a pass a runner records, whose memory is not known yet
+    u64 value;
+    u32 label;
+};
+struct Finished {
+    u64 value;
+    u32 label;
+    std::vector<Use> uses;
+    std::array<u64, SideLanes> sides{}; ///< the newest parcel in front of it
+};
+constexpr u64 Young = 60; ///< submissions (some four pictures): as long, a new memory counts for every pass that is still being recorded
+std::atomic<u64> c_new_kind{0};
+MemoryTable memory;
+constexpr u64 Remembered = 800; ///< submissions (some hundred pictures) the main lane's uses count for a pass that is still being recorded
+std::vector<Placed> placed;
+std::mutex finished_mutex;
+std::vector<Finished> finished;
+std::atomic<bool> any_finished{false};
+std::vector<Use> uses;         ///< of the job being placed
+std::vector<Memory*> where;    ///< with each: what is known of that memory (null: Ignored)
+bool note = false;             ///< it goes to the main lane: noted when its submission is open
+bool was_on = false;
+u64 wall = 0;                  ///< a side job waits for this submission whatever it uses (work that did not say what it touches)
+bool wall_here = false;        ///< the job being placed is such work
+std::array<u64, SideLanes> over_side{}; ///< parcels whose uses are forgotten (Prune): whoever comes next waits for them all the same, which is free: they are over
+constexpr u32 Kinds = static_cast<u32>(Work::Count);
+std::atomic<u64> c_side[Kinds]{}, c_main[Kinds]{}, c_cuts_main{0}, c_cuts_side{0}, c_unsaid{0}, c_uploads{0}, c_passes_wait{0}, c_unknown_pass{0}, c_ns{0};
+struct Why {
+    u64 n = 0;
+};
+std::mutex why_mutex;
+/// (counters with one writer: no locked instruction)
+void Count(std::atomic<u64>& c, u64 n = 1) {
+    c.store(c.load(std::memory_order_relaxed) + n, std::memory_order_relaxed);
+}
+std::map<std::tuple<u32, u64, u64>, u64> why; ///< (what waited: 0 main for side, 1 side for main; the job's program or kind of work; the memory) -> times
+
+bool On() {
+    return Core::TestDelay::CardLanes() && instance != nullptr && instance->HasEffectsQueue() && Recorders() > 1;
+}
+/// The side lane of a compute program, 0: the main lane
+u32 LaneOf(u64 program) {
+    static const std::unordered_map<u64, u32> map(std::begin(LightPrograms), std::end(LightPrograms));
+    const auto it = map.find(program);
+    return it != map.end() ? it->second : 0u;
+}
+void Note(Memory& known, u32 lane, const Use& u, u64 at, u32 wave = 0) {
+    known.seen = lane == 0 ? std::max(known.seen, at) : std::max<u64>(next_value.load(std::memory_order_relaxed), 1);
+    known.last[lane] = std::max(known.last[lane], at), known.wrote[lane] = u.write ? std::max(known.wrote[lane], at) : known.wrote[lane];
+    auto& list = known.lane[lane];
+    if (list.size() == 1 && list[0].begin == u.begin && list[0].end == u.end && list[0].write == u.write) { // (the usual case)
+        list[0].wave = list[0].at == at ? std::max(list[0].wave, wave) : wave; // (reads of one parcel in several waves: a later write comes after the last)
+        list[0].at = std::max(list[0].at, at); // (a runner's pass is noted when it is finished: newer jobs may be there already)
+        return;
+    }
+    for (size_t i = 0; i < list.size();) { // (a later use of the same lane stands for an earlier one it covers: a lane is one row)
+        if (u.begin <= list[i].begin && list[i].end <= u.end && (u.write || !list[i].write)) {
+            wave = list[i].at == at ? std::max(wave, list[i].wave) : wave, at = std::max(at, list[i].at);
+            list[i] = list.back();
+            list.pop_back();
+        } else {
+            ++i;
+        }
+    }
+    if (list.size() >= 48) { // one touch for all of them (more waits than needed, never fewer)
+        Touch all{~0ull, 0, 0, false, 0};
+        for (const Touch& t : list) {
+            all.begin = std::min(all.begin, t.begin), all.end = std::max(all.end, t.end), all.wave = t.at > all.at ? t.wave : t.at == all.at ? std::max(all.wave, t.wave) : all.wave, all.at = std::max(all.at, t.at), all.write |= t.write;
+        }
+        list.clear();
+        list.push_back(all);
+    }
+    list.push_back({u.begin, u.end, at, u.write, wave});
+}
+/// The newest use of `lane` that the job has to come after, when that is newer than `floor` (what is waited for anyway); else `floor`
+u64 After(u32 lane, u64 floor, u64* by) {
+    u64 at = floor;
+    for (size_t i = 0; i < uses.size(); ++i) {
+        const Memory* const m = where[i];
+        const Use& u = uses[i];
+        if (m != nullptr && (u.write ? m->last[lane] : m->wrote[lane]) > at) {
+            for (const Touch& t : m->lane[lane]) {
+                if (t.at > at && (u.write || t.write) && t.begin < u.end && u.begin < t.end) {
+                    at = t.at, *by = u.handle;
+                }
+            }
+        }
+    }
+    if (lane != 0) {
+        return at;
+    }
+    for (const Placed& p : placed) { // what these use is not known yet: memory the main lane used in the last pictures counts, and memory nobody has used before
+        for (size_t i = 0; p.value > at && i < uses.size(); ++i) {
+            const Memory* const m = where[i];
+            if (m == nullptr) {
+                continue;
+            }
+            const u64 last_used = uses[i].write ? m->last[0] : m->wrote[0], kinds = uses[i].write ? m->kinds_used : m->kinds_wrote;
+            const bool known = (Core::TestDelay::CardParts() & 32) != 0 && m->born + Young < p.value;
+            if (m->seen == 0 || (known ? (kinds >> (p.label & 63) & 1) != 0 : last_used != 0 && last_used + Remembered > p.value)) {
+                at = p.value, *by = uses[i].handle;
+            }
+        }
+    }
+    return at;
+}
+/// The wave of the open parcel `number` the job belongs to: one behind the last job of the parcel it shares memory with
+u32 WaveOf(u32 lane, u64 number) {
+    u32 wave = 0;
+    for (size_t i = 0; i < uses.size(); ++i) {
+        if (where[i] == nullptr || where[i]->last[lane] != number) {
+            continue;
+        }
+        for (const Touch& t : where[i]->lane[lane]) {
+            if (t.at == number && t.wave >= wave && (uses[i].write || t.write) && t.begin < uses[i].end && uses[i].begin < t.end) {
+                wave = t.wave + 1;
+            }
+        }
+    }
+    return wave;
+}
+void Because(u32 what, const Job& job, u64 by) {
+    const u64 program = job.Program();
+    std::scoped_lock lock{why_mutex};
+    ++why[{what, program != 0 ? program : static_cast<u64>(job.work), by}];
+}
+/// What the runners have recorded meanwhile
+void TakeFinished() {
+    if (!any_finished.load(std::memory_order_acquire)) {
+        return;
+    }
+    std::vector<Finished> take;
+    {
+        std::scoped_lock lock{finished_mutex};
+        take.swap(finished);
+        any_finished.store(false, std::memory_order_relaxed);
+    }
+    for (const Finished& f : take) {
+        for (const Use& u : f.uses) {
+            Memory& m = memory[u.handle];
+            const u64 kind = 1ull << (f.label & 63);
+            if ((m.kinds_used & kind) == 0 && m.born + Young < f.value) { // a kind of pass that never used it: did a parcel behind the pass go without waiting for it?
+                for (u32 l = 0; l < SideLanes; ++l) {
+                    for (const Touch& t : m.lane[1 + l]) {
+                        if ((u.write || t.write) && t.begin < u.end && u.begin < t.end && t.at > f.sides[l]) {
+                            c_new_kind.fetch_add(1, std::memory_order_relaxed);
+                        }
+                    }
+                }
+            }
+            m.kinds_used |= kind, m.kinds_wrote |= u.write ? kind : 0;
+            Note(m, 0, u, f.value);
+        }
+        std::erase_if(placed, [&](const Placed& p) { return p.value == f.value; });
+    }
+}
+void Prune() {
+    const u64 done = CompletedValue();
+    const std::array<u64, 1 + SideLanes> over{done, sides[0].timeline ? instance->GetDevice().getSemaphoreCounterValue(sides[0].timeline).value : 0,
+                                              sides[1].timeline ? instance->GetDevice().getSemaphoreCounterValue(sides[1].timeline).value : 0};
+    wall = std::max(wall, done);
+    for (u32 l = 0; l < SideLanes; ++l) {
+        over_side[l] = std::max(over_side[l], over[1 + l]);
+        if (over[1 + l] > asides[l].waited) {
+            asides[l].pending = asides[l].waited = over[1 + l];
+        }
+    }
+    memory.EraseIf([&](Memory& e) {
+        bool empty = true;
+        for (u32 l = 0; l < over.size(); ++l) {
+            auto& list = e.lane[l];
+            list.erase(std::remove_if(list.begin(), list.end(), [&](const Touch& t) { return t.at <= over[l]; }), list.end());
+            empty &= list.empty();
+        }
+        return empty && e.seen + Remembered < done;
+    });
+}
+/// The main lane, or side lane `from`, comes after everything the side lanes have so far
+void AfterAllSides() {
+    for (u32 l = 0; l < SideLanes; ++l) {
+        CloseParcel(l);
+        AsideWaitFor(asides[l].number, l);
+    }
+}
+/// A job of the stream, in the order of the calls. True: it went to the side lane. False: it goes to the main lane, whose submission is cut and waits where it has to
+bool Place(std::unique_ptr<Job>& job) {
+    const bool on = On();
+    if (!on) {
+        if (was_on) { // switched off: the main lane waits for what the side lane still has
+            was_on = false;
+            AfterAllSides();
+            memory.clear(), placed.clear();
+        }
+        return false;
+    }
+    if (!was_on) { // from here on: what the main lane did before now counts as touching everything
+        StartSides();
+        was_on = true, memory.clear(), placed.clear();
+        wall = open_worker != nullptr ? open_value : next_value.load(std::memory_order_relaxed);
+    }
+    static u32 timed = 0;
+    const u64 t0 = (++timed & 15) == 0 ? SteadyNs() : 0; // (one job in 16 is timed)
+    const auto took = [t0] {
+        if (t0 != 0) {
+            Count(c_ns, 16 * (SteadyNs() - t0));
+        }
+    };
+    TakeFinished();
+    static u32 since_prune = 0;
+    if (++since_prune >= 8192 && open_worker == nullptr) { // (between two submissions of the main lane: the next one waits for what is forgotten)
+        since_prune = 0;
+        Prune();
+    }
+    uses.clear(), where.clear(), note = false;
+    const bool says = !job->locked || job->Says(uses);
+    for (const Job::Copy& copy : job->copies_first) {
+        uses.push_back(BufferUse(copy.source, copy.source_offset, copy.bytes, false));
+        uses.push_back(BufferUse(copy.destination, 0, copy.source ? copy.bytes : VK_WHOLE_SIZE, true));
+    }
+    for (const Transition& t : job->transitions) {
+        uses.push_back(ImageUse(t.image, true));
+    }
+    u64 by_main = 0;
+    std::array<u64, SideLanes> by_side{};
+    const Work w = job->work;
+    const u32 kind = std::min<u32>(static_cast<u32>(w), Kinds - 1);
+    if (!says) {
+        c_unsaid.fetch_add(1, std::memory_order_relaxed);
+        AfterAllSides();
+        wall_here = true;
+        Count(c_main[kind]);
+        took();
+        return false;
+    }
+    const u64 ring = reinterpret_cast<u64>(static_cast<VkBuffer>(ring_buffer.buffer)), nothing = reinterpret_cast<u64>(static_cast<VkBuffer>(null_buffer.buffer));
+    for (const Use& u : uses) {
+        where.push_back(u.handle == 0 || u.handle == ring || u.handle == nothing ? nullptr : &memory[u.handle]);
+    }
+    u32 lane = 0;
+    if (job->locked && job->query == 0 && !job->graphics_only && job->queue != QuestionQueue) {
+        if (w == Work::Dispatch) {
+            lane = LaneOf(job->Program());
+            lane = (Core::TestDelay::CardParts() & 1 << lane) != 0 ? lane : 0;
+        } else if (w == Work::Copy || w == Work::CopyBuffer || w == Work::CopyGds || w == Work::Fill || w == Work::UploadCpuWritten) { // a copy goes where its memory is used
+            lane = After(1, 0, &by_side[0]) != 0 ? 1 : After(2, 0, &by_side[1]) != 0 ? 2 : 0;
+            if (lane != 0 && open_worker != nullptr && After(0, 0, &by_main) == open_value) { // (its other end is in the open submission of the main lane: there)
+                lane = 0;
+            }
+        }
+        if (lane != 0 && !Upload::Done()) { // (first contents still on their way in the upload batch, which has no number of the stream)
+            lane = 0;
+            c_uploads.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+    if (lane != 0) {
+        const u32 l = lane - 1, o = l ^ 1;
+        AsideStage& a = asides[l];
+        const u64 after_main = After(0, std::max(a.need, wall), &by_main), after_other = After(1 + o, std::max(a.other, over_side[o]), &by_side[o]);
+        if (after_main > a.need || after_other > a.other) {
+            CloseParcel(l);
+            if (after_other > a.other && asides[o].parcel && after_other == asides[o].number) {
+                CloseParcel(o);
+                Because(2, *job, by_side[o]);
+            }
+            if (open_worker != nullptr && after_main >= open_value) {
+                Because(1, *job, by_main);
+                c_cuts_main.fetch_add(1, std::memory_order_relaxed);
+                (void)CloseSubmission();
+            }
+            c_cuts_side.fetch_add(1, std::memory_order_relaxed);
+            a.need = std::max(a.need, after_main), a.other = std::max(a.other, after_other);
+            WantValue(a.need);
+        }
+        if (!a.parcel) {
+            a.parcel = true;
+            ++a.number;
+            a.waves = l == 0 && Core::TestDelay::CardWaves();
+            if ((Core::TestDelay::CardParts() & 8) != 0) {
+                a.saying = std::make_shared<Said>();
+                a.saying->number = a.number;
+            }
+            a.value = open_worker != nullptr ? open_value : next_value.load(std::memory_order_relaxed) + 1;
+        }
+        const bool waves = a.waves; // (the particles know better than their memory says which of them meet: LanternDisjoint, in their own order)
+        const u32 wave = waves ? WaveOf(lane, a.number) : 0;
+        for (size_t i = 0; i < uses.size(); ++i) {
+            if (where[i] != nullptr) {
+                Note(*where[i], lane, uses[i], a.number, wave);
+                if (a.saying) {
+                    a.saying->uses.push_back(uses[i]);
+                }
+            }
+        }
+        ++a.jobs;
+        Count(c_side[kind]);
+        const u64 program = job->Program();
+        const Item item{job.release(), a.value, a.number, a.need, a.other};
+        a.kept.push_back({wave, kind, program, item});
+        if (!waves && a.kept.size() >= 64) { // (their order is the calls': what is there can be recorded already)
+            HandOver(l);
+        }
+        Count(c_aside_jobs);
+        took();
+        return true;
+    }
+    for (u32 l = 0; l < SideLanes; ++l) {
+        if (const u64 after_side = After(1 + l, asides[l].waited, &by_side[l]); after_side > asides[l].waited) {
+            if (asides[l].parcel && after_side == asides[l].number) {
+                CloseParcel(l);
+            }
+            Because(0, *job, by_side[l]);
+            AsideWaitFor(after_side, l);
+        }
+    }
+    note = true;
+    Count(c_main[kind]);
+    took();
+    return false;
+}
+/// ... and its submission is open
+void Opened(u64 value) {
+    if (!was_on) {
+        return;
+    }
+    if (std::exchange(wall_here, false)) {
+        wall = value;
+    }
+    for (size_t i = 0; note && i < uses.size(); ++i) {
+        if (where[i] != nullptr) {
+            Note(*where[i], 0, uses[i], value);
+        }
+    }
+    note = false;
+}
+/// What a pass's runner has to look at when it knows what the pass uses: the parcels in front of it that the drawing lane has not waited for
+struct PassLook {
+    u32 place = 0;                      ///< which pass of the picture it is
+    std::array<u64, SideLanes> newest{}; ///< the newest parcel in front of it (0: none to look at)
+    std::array<u64, SideLanes> front{};  ///< ... in every case
+    std::array<std::vector<std::shared_ptr<const Said>>, SideLanes> parcels;
+};
+constexpr u8 NoneNeeded = 255;
+std::array<std::array<std::atomic<u8>, SideLanes>, 64> forecast{}; ///< [pass of the picture][lane] how many parcels before the newest one it needed last time (0 at first: all)
+u32 pass_place = 0;
+std::atomic<u64> c_looked{0}, c_late_wait{0}, c_saved_wait{0};
+/// A pass goes to a runner: nobody knows yet what it uses. It waits for what it needed in the last picture; its runner looks at the rest (LookBack)
+void PassPlaced(PassLook& look) {
+    look = {};
+    if (!was_on) {
+        return;
+    }
+    const u32 place = std::min<u32>(pass_place++, 63);
+    for (u32 l = 0; l < SideLanes; ++l) {
+        CloseParcel(l);
+        AsideStage& a = asides[l];
+        look.front[l] = a.number;
+        if ((Core::TestDelay::CardParts() & 8) != 0 && (a.said.empty() ? 0 : a.said.back()->number) == a.number) {
+            while (!a.said.empty() && a.said.front()->number <= a.waited) {
+                a.said.pop_front();
+            }
+            if (a.said.empty() || a.said.front()->number != a.waited + 1) { // (nothing new, or parcels nobody noted: as below)
+                if (a.said.empty()) {
+                    continue;
+                }
+            } else {
+                look.place = place, look.newest[l] = a.number;
+                look.parcels[l].assign(a.said.begin(), a.said.end());
+                const u8 back = forecast[place][l].load(std::memory_order_relaxed);
+                if (const u64 sure = back == NoneNeeded || back >= a.number ? 0 : a.number - back; sure > a.waited) {
+                    a.pending = a.waited = sure;
+                    c_passes_wait.fetch_add(1, std::memory_order_relaxed);
+                }
+                continue;
+            }
+        }
+        if (asides[l].number > asides[l].waited) {
+            asides[l].pending = asides[l].waited = asides[l].number;
+            c_passes_wait.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+}
+/// (the runner) what its jobs use, by handle
+struct Gather {
+    bool on = false;
+    std::vector<Use> scratch, all;
+    struct Slot {
+        u64 key;
+        u32 turn, index;
+    };
+    std::vector<Slot> slots = std::vector<Slot>(1 << 13);
+    u32 turn = 1; ///< (a slot of an older turn is empty)
+    bool unsure = false; ///< a job that does not say what it uses
+    /// Does the pass share memory with the parcel, with a write on either side?
+    [[nodiscard]] bool Meets(const Said& parcel) const {
+        if (unsure) {
+            return true;
+        }
+        const size_t mask = slots.size() - 1;
+        for (const Use& u : parcel.uses) {
+            for (u64 write = 0; write < 2; ++write) {
+                if (write == 0 && !u.write) {
+                    continue;
+                }
+                const u64 key = u.handle << 1 | write;
+                for (size_t i = MemoryTable::Hash(key << 3) & mask; slots[i].turn == turn; i = (i + 1) & mask) {
+                    if (slots[i].key == key) {
+                        const Use& mine = all[slots[i].index];
+                        if (mine.begin < u.end && u.begin < mine.end) {
+                            return true;
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+    /// The runner, before its pass goes to the card: what it waits for of the parcels in front of it
+    void LookBack(const PassLook& look, u64 value) {
+        for (u32 l = 0; on && l < SideLanes; ++l) {
+            if (look.newest[l] == 0) {
+                continue;
+            }
+            u64 found = 0;
+            for (auto it = look.parcels[l].rbegin(); it != look.parcels[l].rend() && found == 0; ++it) {
+                found = Meets(**it) ? (*it)->number : 0;
+            }
+            forecast[look.place][l].store(found != 0 ? static_cast<u8>(std::min<u64>(look.newest[l] - found, NoneNeeded - 1)) : NoneNeeded, std::memory_order_relaxed);
+            std::atomic<u64>& waits = sides[l].waits[value % AsideRing];
+            c_looked.fetch_add(1, std::memory_order_relaxed);
+            if (found > waits.load(std::memory_order_relaxed)) {
+                waits.store(found, std::memory_order_release);
+                c_late_wait.fetch_add(1, std::memory_order_relaxed);
+            } else if (waits.load(std::memory_order_relaxed) < look.newest[l]) {
+                c_saved_wait.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+    }
+    void Add(const Job& job) {
+        if (!on) {
+            return;
+        }
+        scratch.clear();
+        unsure |= !job.Says(scratch) && job.locked;
+        for (const Job::Copy& copy : job.copies_first) {
+            scratch.push_back(BufferUse(copy.source, copy.source_offset, copy.bytes, false));
+            scratch.push_back(BufferUse(copy.destination, 0, VK_WHOLE_SIZE, true));
+        }
+        for (const Transition& t : job.transitions) {
+            scratch.push_back(ImageUse(t.image, true));
+        }
+        const u64 ring = reinterpret_cast<u64>(static_cast<VkBuffer>(ring_buffer.buffer)), nothing = reinterpret_cast<u64>(static_cast<VkBuffer>(null_buffer.buffer));
+        for (const Use& u : scratch) {
+            if (u.handle == 0 || u.handle == ring || u.handle == nothing) {
+                continue;
+            }
+            const u64 key = u.handle << 1 | (u.write ? 1 : 0);
+            const size_t mask = slots.size() - 1;
+            size_t i = MemoryTable::Hash(key << 3) & mask;
+            while (slots[i].turn == turn && slots[i].key != key) {
+                i = (i + 1) & mask;
+            }
+            if (slots[i].turn != turn) {
+                slots[i] = {key, turn, static_cast<u32>(all.size())};
+                all.push_back(u);
+                if (2 * all.size() > slots.size()) {
+                    std::vector<Slot> more(slots.size() * 2);
+                    more.swap(slots);
+                    for (const Slot& s : more) {
+                        if (s.turn == turn) {
+                            size_t k = MemoryTable::Hash(s.key << 3) & (slots.size() - 1);
+                            while (slots[k].turn == turn) {
+                                k = (k + 1) & (slots.size() - 1);
+                            }
+                            slots[k] = s;
+                        }
+                    }
+                }
+            } else {
+                Use& known = all[slots[i].index];
+                known.begin = std::min(known.begin, u.begin), known.end = std::max(known.end, u.end);
+            }
+        }
+    }
+    void Finish(u64 value, u32 label, const std::array<u64, SideLanes>& front) {
+        if (!on) {
+            return;
+        }
+        Finished f{value, label, std::move(all), front};
+        all.clear();
+        unsure = false;
+        ++turn;
+        std::scoped_lock lock{finished_mutex};
+        finished.push_back(std::move(f));
+        any_finished.store(true, std::memory_order_release);
+    }
+};
+} // namespace Lanes
+/// The effects' queue signals `label` here: what stands before it is a parcel
+void AsideSignal(u64 label) {
+    CloseParcel();
+    aside.ends[label] = aside.number;
 }
 u64 CloseSubmission() {
     if (open_worker == nullptr) {
@@ -2149,6 +3929,7 @@ u64 CloseSubmission() {
                     open_query_address);
         }
     }
+    AsideClosed(value);
     batch.push_back({nullptr, value});
     StreamMark(FrameTimeline::StageStreamClosed, value);
     if (t_mark_source != 0) {
@@ -2162,9 +3943,18 @@ u64 CloseSubmission() {
     return value;
 }
 void AddToSubmission(std::unique_ptr<Job> job) {
+    if (aside.open && GoesAside(*job)) {
+        AsideAdd(std::move(job));
+        return;
+    }
+    if (!aside.open && Lanes::Place(job)) {
+        return;
+    }
     if (open_worker == nullptr) {
         open_value = next_value.fetch_add(1, std::memory_order_relaxed) + 1;
+        AsideOpened(open_value);
         open_worker = &workers[open_value % Recorders()];
+        open_items = 0;
         if (resume_query) { // D4-10: the query cut at the last submission goes on first thing in this one
             resume_query = false;
             if (open_query) {
@@ -2177,9 +3967,11 @@ void AddToSubmission(std::unique_ptr<Job> job) {
                 auto resume = std::make_unique<FnJob<ResumeQuery>>(ResumeQuery{open_query_address});
                 resume->work = Work::Other;
                 batch.push_back({resume.release(), open_value});
+                ++open_items;
             }
         }
     }
+    Lanes::Opened(open_value);
     if (job->query != 0) {
         open_query = job->query > 0;
         if (open_query) {
@@ -2188,7 +3980,11 @@ void AddToSubmission(std::unique_ptr<Job> job) {
     }
     const bool counts = job->locked;
     const u32 weight = job->weight;
+    if (job->queue == QuestionQueue && counts) {
+        question_after_physics = open_value;
+    }
     batch.push_back({job.release(), open_value});
+    ++open_items;
     c_r4a_jobs.fetch_add(1, std::memory_order_relaxed);
     if (const u32 split = SplitJobs(); counts && split != 0 && (open_jobs += weight) >= split && !open_query) {
         (void)CloseSubmission();
@@ -2198,8 +3994,23 @@ void AddToSubmission(std::unique_ptr<Job> job) {
         FlushBatch();
     }
 }
+bool TakeEarly(std::unique_ptr<Job>& job);
+void EarlyTooLong();
 void Resolve(std::unique_ptr<Job> job) {
+    if (static u32 n = 0; (++n & 1023) == 0) {
+        EarlyTooLong();
+    }
+    if (job->mark >= MarkAsideBegin) {
+        AsideMark(job->mark, LabelOf(*job));
+        return;
+    }
     if (job->mark != 0) { // issue 74: a signal or wait of a game queue (no GPU work)
+        if (aside.open && job->mark == MarkSignal && job->queue > QuestionQueue) {
+            AsideSignal(LabelOf(*job));
+        }
+        if (job->mark == MarkWait && job->queue == QuestionQueue) {
+            question_after_wait = open_worker != nullptr ? open_value : next_value.load(std::memory_order_relaxed);
+        }
         (void)Hold(job, [](std::unique_ptr<Job> j) {
             if (j->locked || !j->transitions.empty()) {
                 AddToSubmission(std::move(j));
@@ -2207,7 +4018,7 @@ void Resolve(std::unique_ptr<Job> job) {
         });
         return;
     }
-    if (!job->locked || !job->transitions.empty()) {
+    if ((!job->locked && !job->past_runners) || !job->transitions.empty()) {
         HoldForRunners();
     }
     if (!job->locked && job->transitions.empty()) {
@@ -2228,6 +4039,9 @@ void Resolve(std::unique_ptr<Job> job) {
     t_preparing = job.get();
     job->Prepare();
     t_preparing = nullptr;
+    if (job->queue == QuestionQueue && TakeEarly(job)) {
+        return; // (recorded now, sent with the game's submit)
+    }
     if (Hold(job, [](std::unique_ptr<Job> j) {
             if (!j->locked && j->transitions.empty()) {
                 return;
@@ -2242,10 +4056,11 @@ void Resolve(std::unique_ptr<Job> job) {
     AddToSubmission(std::move(job));
 }
 void WorkerThread(u32 index) {
-    Common::SetCurrentThreadName(index == 0 ? "vkb:Record1" : index == 1 ? "vkb:Record2" : index == 2 ? "vkb:Record3" : "vkb:Record4");
+    Common::SetCurrentThreadName(index == AsideThread ? "vkb:Side1" : index == AsideThread + 1 ? "vkb:Side2" : index == 0 ? "vkb:Record1" : index == 1 ? "vkb:Record2" : index == 2 ? "vkb:Record3" : "vkb:Record4");
     on_recorder = true;
-    Worker& w = workers[index];
+    Worker& w = index >= AsideThread ? aside_workers[index - AsideThread] : workers[index];
     t_rec = &w.rec;
+    t_rec->aside = index >= AsideThread, t_rec->side = index >= AsideThread ? index - AsideThread : 0;
     std::vector<Item> mine;
     for (;;) {
         {
@@ -2257,14 +4072,25 @@ void WorkerThread(u32 index) {
                 w.waiting = false;
             }
             mine.swap(w.items);
+            w.has_items.store(false, std::memory_order_relaxed);
         }
         for (const Item& item : mine) {
-            t_rec->value = item.value;
-            if (item.job != nullptr) {
+            t_rec->value = item.value, t_rec->aside_number = item.parcel;
+            const bool next_wave = item.wave > 1 && item.wave != t_rec->wave; // (the first one has the parcel's own wait in front of it)
+            t_rec->wave = item.wave;
+            if (next_wave) {
+                WaveBarrier(Begin());
+            }
+            if (item.job == nullptr && item.parcel != 0) {
+                SubmitAside(item.parcel, item.need, item.other);
+                t_rec->ran = 0;
+            } else if (item.job != nullptr) {
+                ++t_rec->ran;
                 RunJob(*item.job);
                 delete item.job;
             } else {
                 (void)SubmitLocked();
+                t_rec->ran = 0;
             }
         }
         mine.clear();
@@ -2279,6 +4105,9 @@ struct Runner {
     std::condition_variable cv;
     Splice* sp = nullptr; ///< (under m) the placeholder handed over; null: free
     u64 value = 0, seq = 0;
+    u32 label = 0;      ///< the kind of pass
+    bool lanes = false; ///< two lanes (Lanes): what it uses is noted
+    Lanes::PassLook look; ///< ... and compared with these
     std::atomic<bool> busy{false};
     Rec rec;
 };
@@ -2288,12 +4117,17 @@ void RunnerThread(u32 index) {
     on_recorder = true;
     Runner& r = runners[index];
     t_rec = &r.rec;
+    Lanes::Gather gather;
+    Lanes::PassLook look;
+    u32 label = 0;
     for (;;) {
         Splice* sp = nullptr;
         {
             std::unique_lock lock{r.m};
             r.cv.wait(lock, [&] { return r.sp != nullptr; });
             sp = r.sp;
+            gather.on = r.lanes, label = r.label;
+            look = std::move(r.look);
             t_rec->value = r.value;
             t_ahead_seq = r.seq;
         }
@@ -2313,6 +4147,7 @@ void RunnerThread(u32 index) {
                 c_ahead_jobs.fetch_add(take.size(), std::memory_order_relaxed);
                 for (auto& inner : take) {
                     if (!inner->locked) { // (in the pass's order; its layout changes recorded first)
+                        gather.Add(*inner);
                         if (!inner->transitions.empty()) {
                             TransitionJob t;
                             t.transitions.swap(inner->transitions);
@@ -2325,6 +4160,7 @@ void RunnerThread(u32 index) {
                     t_preparing = inner.get();
                     inner->Prepare();
                     t_preparing = nullptr;
+                    gather.Add(*inner);
                     RunJob(*inner);
                 }
                 continue;
@@ -2340,6 +4176,9 @@ void RunnerThread(u32 index) {
             delete sp;
         }
         t_ahead_seq = 0;
+        gather.LookBack(look, t_rec->value);
+        gather.Finish(t_rec->value, label, look.front);
+        look = {};
         g_ahead_open.fetch_sub(1, std::memory_order_acq_rel); // its Prepare is done: the resolver's in-order jobs may go
         g_ahead_open.notify_all();
         (void)SubmitLocked(); // in value order (an empty one only signals its value)
@@ -2360,7 +4199,15 @@ bool HandToRunner(Splice* sp) {
             continue;
         }
         (void)CloseSubmission(); // what came before goes first
+        Lanes::PassLook look;
+        Lanes::PassPlaced(look);
         const u64 value = next_value.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (Lanes::was_on) {
+            Lanes::placed.push_back({value, sp->label});
+        }
+        r.lanes = Lanes::was_on, r.label = sp->label;
+        AsideOpened(value);
+        AsideClosed(value);
         RaiseClosed(value); // (Drain waits until it is on the queue)
         const u64 seq = g_ahead_seq.fetch_add(1, std::memory_order_acq_rel) + 1;
         g_ahead_open.fetch_add(1, std::memory_order_acq_rel);
@@ -2368,6 +4215,7 @@ bool HandToRunner(Splice* sp) {
             std::scoped_lock lock{r.m};
             r.value = value;
             r.seq = seq;
+            r.look = std::move(look);
             r.sp = sp;
         }
         r.cv.notify_one();
@@ -2377,6 +4225,12 @@ bool HandToRunner(Splice* sp) {
     c_ahead_no_runner.fetch_add(1, std::memory_order_relaxed);
     return false;
 }
+
+/// question_ways 16384: while the resolver waits for an open run of the compute thread, the question's jobs and its go behind it go past (PassRun). The run is the
+/// picture's own work, which the parcel passes anyway once it is held
+std::deque<Job*> ahead; ///< (resolver) taken from the queue past an open run and not resolved yet, in stream order; still counted in queue_size
+/// (the resolver, at an open run) Looks from entry `at` of what stands behind it, and takes what is the question's. `stopped`: something that keeps its place
+void PassRun(const Splice& run, size_t& at, bool& stopped);
 
 void RecorderThread() {
     Common::SetCurrentThreadName("vkb:Recorder");
@@ -2394,28 +4248,41 @@ void RecorderThread() {
     for (;;) {
         std::unique_ptr<Job> job;
         job_running.store(true, std::memory_order_seq_cst);
-        if (Job* j = QueuePop(); j != nullptr) {
+        if (!ahead.empty() && ahead.front() == nullptr) { // all that stood in front of a go that passed it is resolved: the check may look up to here
+            ahead.pop_front();
+            const u64 end = open_worker != nullptr ? (open_value << 24) | std::min<u64>(open_items, 0xffffff) : (next_value.load(std::memory_order_relaxed) + 1) << 24;
+            while (passes_ended != passes) {
+                pass_end[++passes_ended % pass_end.size()].store(end, std::memory_order_release);
+            }
+            continue;
+        } else if (!ahead.empty()) { // (what a passed run left in front of the queue)
+            job.reset(ahead.front());
+            ahead.pop_front();
+            queue_size.fetch_sub(1, std::memory_order_seq_cst);
+        } else if (Job* j = QueuePop(); j != nullptr) {
             job.reset(j);
             queue_size.fetch_sub(1, std::memory_order_seq_cst);
         } else if (queue_size.load(std::memory_order_seq_cst) != 0) {
             std::this_thread::yield(); // a producer is between its exchange and its link
             continue;
         } else {
-            if (Recorders() > 1) {
-                FlushBatch(); // R4a: nothing resolved waits while the resolver sleeps
-            }
             job_running.store(false, std::memory_order_seq_cst);
             recorder_idle_gen.fetch_add(1, std::memory_order_seq_cst);
             recorder_idle_gen.notify_all();
             // note 82: a short spin on the queue (pause instructions, no clock reads) before sleeping. The render thread is the slower side, so the queue runs
             // empty between draws; a sleeping resolver costs the render thread a wake-up system call at its next hand-over (ZwAlertThreadByThreadIdEx, 2.4 % of
-            // it). TLG_VKB_RESOLVER_SPIN=<pause iterations> (default 2000, 0 off)
-            static const u32 spin = [] { const char* e = std::getenv("TLG_VKB_RESOLVER_SPIN"); return e != nullptr ? static_cast<u32>(std::strtoul(e, nullptr, 10)) : 2000u; }();
+            // it). TLG_VKB_RESOLVER_SPIN=<pause iterations> (default 2000, 0 off), live: /test_delay?resolver_spin=
+            const u32 spin = Core::TestDelay::ResolverSpin();
             bool arrived = false;
             for (u32 i = 0; i < spin; ++i) {
                 if (queue_size.load(std::memory_order_relaxed) != 0) {
                     arrived = true;
                     break;
+                }
+                // the open submission's recording thread has nothing handed over: it gets what is resolved now. While it still has, more waits here
+                // (a hand-over per job otherwise: 770 a picture, one lock each)
+                if (!batch.empty() && !open_worker->has_items.load(std::memory_order_relaxed)) {
+                    FlushBatch();
                 }
                 _mm_pause();
             }
@@ -2423,6 +4290,7 @@ void RecorderThread() {
                 c_rec_spin_hits.fetch_add(1, std::memory_order_relaxed);
                 continue;
             }
+            FlushBatch(); // R4a: nothing resolved waits while the resolver sleeps (does nothing with one recording thread)
             recorder_sleeping.store(true, std::memory_order_seq_cst);
             if (queue_size.load(std::memory_order_seq_cst) == 0) {
                 const u64 s0 = RecNs();
@@ -2441,6 +4309,9 @@ void RecorderThread() {
             }
         }
         if (job->splice) { // P1 / P2: the pass made on another thread, its jobs in this place, each as soon as it is made
+            if (Core::AnswerTrace::On()) [[unlikely]] {
+                Core::AnswerTrace::resolver_since.store(Core::AnswerTrace::NowNs(), std::memory_order_relaxed), Core::AnswerTrace::resolver_doing.store(60, std::memory_order_relaxed);
+            }
             c_splice_by[static_cast<Splice*>(job.get())->label & 15].fetch_add(1, std::memory_order_relaxed);
             auto* sp = static_cast<Splice*>(job.get());
             c_splices.fetch_add(1, std::memory_order_relaxed);
@@ -2453,7 +4324,7 @@ void RecorderThread() {
                     RunJob(*t);
                 }
             }
-            if (Recorders() > 1 && Core::TestDelay::SpliceAhead() && (sp->pushed.load(std::memory_order_acquire) & 0x80000000u) == 0) {
+            if (Recorders() > 1 && !sp->short_run && Core::TestDelay::SpliceAhead() && (sp->pushed.load(std::memory_order_acquire) & 0x80000000u) == 0) {
                 if (open_query) {
                     c_ahead_query_open.fetch_add(1, std::memory_order_relaxed); // (a query open across it: in order as before)
                 } else if (ReleaseAtSubmitOn() && !held.empty()) {
@@ -2464,7 +4335,8 @@ void RecorderThread() {
                     continue;
                 }
             }
-            size_t next = 0;
+            size_t next = 0, passed_to = 0;
+            bool stopped = false;
             for (;;) {
                 const u32 state = sp->pushed.load(std::memory_order_acquire);
                 const u32 count = state & 0x7fffffffu;
@@ -2494,7 +4366,16 @@ void RecorderThread() {
                 if (Recorders() > 1) {
                     FlushBatch(); // what is resolved so far goes to its recording thread while we wait
                 }
+                Core::AnswerTrace::resolver_in.store(2, std::memory_order_relaxed);
+                if (Recorders() > 1 && sp->short_run && (Core::TestDelay::QuestionWays() & Core::TestDelay::QuestionPastRuns) != 0) {
+                    // the question may come while we wait: watch the run and the queue instead of sleeping (bounded: a run is short)
+                    for (u32 n = 0; !stopped && sp->pushed.load(std::memory_order_acquire) == state && ((++n & 63) != 0 || RecNs() - w0 < 500'000); _mm_pause()) {
+                        PassRun(*sp, passed_to, stopped);
+                    }
+                    FlushBatch();
+                }
                 sp->pushed.wait(state, std::memory_order_acquire);
+                Core::AnswerTrace::resolver_in.store(0, std::memory_order_relaxed);
                 c_splice_wait_us.fetch_add((RecNs() - w0) / 1000, std::memory_order_relaxed);
                 c_splice_wait_us_by[sp->label & 15].fetch_add((RecNs() - w0) / 1000, std::memory_order_relaxed);
             }
@@ -2506,6 +4387,20 @@ void RecorderThread() {
         }
         const u32 kind = job->locked ? static_cast<u32>(job->work) : static_cast<u32>(Work::Count);
         if (Recorders() > 1) {
+            if (Core::AnswerTrace::On()) [[unlikely]] {
+                namespace A = Core::AnswerTrace;
+                const u32 what = job->locked ? static_cast<u32>(job->work) + 1 : 50;
+                const u64 from = A::NowNs();
+                A::resolver_since.store(from, std::memory_order_relaxed), A::resolver_doing.store(what, std::memory_order_relaxed);
+                Resolve(std::move(job));
+                A::resolver_doing.store(0, std::memory_order_relaxed);
+                const u64 took = A::NowNs() - from;
+                ++A::before.jobs;
+                if (took > A::before.longest) {
+                    A::before.longest = took, A::before.kind = what;
+                }
+                continue;
+            }
             Resolve(std::move(job));
             continue;
         }
@@ -2542,10 +4437,30 @@ std::atomic<void (*)(u32)> g_before_enqueue{nullptr};
 void SetBeforeEnqueue(void (*hook)(u32)) {
     g_before_enqueue.store(hook, std::memory_order_release);
 }
+thread_local bool t_mover = false; ///< issue 130: this thread runs the engine's heap mover
+thread_local void (*t_before_next)() = nullptr;
+void CallBeforeNextJob(void (*call)()) {
+    t_before_next = call;
+}
+void RunBeforeNextJob() {
+    if (auto* const call = t_before_next; call != nullptr) [[unlikely]] {
+        t_before_next = nullptr;
+        const bool mover = std::exchange(t_mover, false); // (what was put aside is none of the mover's copies)
+        call();
+        t_mover = mover;
+    }
+}
+void CloseDrawBatch(Work work) {
+    if (auto* hook = g_before_enqueue.load(std::memory_order_acquire)) {
+        hook(static_cast<u32>(work));
+    }
+}
 void EnqueueNoHook(std::unique_ptr<Job> job) {
+    RunBeforeNextJob();
     EnqueueImpl(std::move(job));
 }
 void Enqueue(std::unique_ptr<Job> job) {
+    RunBeforeNextJob(); // (before the hook: what is put aside is older than the open batch of draws)
     if (LateCheckOn() && Core::NativeDraw::MapCopiesWaiting()) [[unlikely]] {
         c_passed_map_copy[std::min<u32>(static_cast<u32>(job->work), static_cast<u32>(Work::Count) - 1)].fetch_add(1, std::memory_order_relaxed);
     }
@@ -2562,6 +4477,10 @@ void Enqueue(std::unique_ptr<Job> job) {
 }
 std::atomic<u64> g_order_serial{1};
 std::atomic<u32> g_open_splices{0};
+thread_local u64 t_thread_jobs = 0;
+u64 ThreadJobs() {
+    return t_thread_jobs;
+}
 u64 OrderSerial() {
     return g_order_serial.fetch_add(1, std::memory_order_acq_rel);
 }
@@ -2573,7 +4492,6 @@ u32 OpenSplices() {
 }
 std::mutex open_splices_mutex;
 std::vector<Splice*> open_splices; ///< (open_splices_mutex) placeholders not yet closed, in stream order
-thread_local bool t_mover = false; ///< issue 130: this thread runs the engine's heap mover
 std::atomic<u64> c_mover_into_splice{0}, c_mover_into_stream{0};
 bool MoverSinkBegin() {
     static const bool legacy = [] { const char* e = std::getenv("TLG_LEGACY_MOVER_IN_STREAM"); return e != nullptr && e[0] == '1'; }();
@@ -2600,6 +4518,7 @@ bool PushToOldestSplice(std::unique_ptr<Job>& job) {
         if (s->closed.load(std::memory_order_acquire) != 0) {
             continue;
         }
+        s->keep_order.store(true, std::memory_order_relaxed);
         s->jobs.push_back(std::move(job));
         s->pushed.fetch_add(1, std::memory_order_acq_rel);
         s->pushed.notify_all();
@@ -2607,7 +4526,9 @@ bool PushToOldestSplice(std::unique_ptr<Job>& job) {
     }
     return false;
 }
-Splice* OpenSplice() {
+namespace {
+template <class Put>
+Splice* OpenSpliceWith(Put&& put) {
     auto job = std::make_unique<Splice>();
     job->work = Work::Draw;
     job->open_serial = OrderSerial();
@@ -2617,8 +4538,19 @@ Splice* OpenSplice() {
         open_splices.push_back(job.get());
     }
     Splice* p = job.get();
-    Enqueue(std::move(job));
+    put(std::move(job));
     return p;
+}
+} // namespace
+Splice* OpenSplice() {
+    return OpenSpliceWith([](std::unique_ptr<Job> job) { Enqueue(std::move(job)); });
+}
+Splice* OpenSpliceNoHook(bool keep_order) {
+    return OpenSpliceWith([keep_order](std::unique_ptr<Job> job) {
+        static_cast<Splice*>(job.get())->short_run = true;
+        static_cast<Splice*>(job.get())->keep_order.store(keep_order, std::memory_order_relaxed);
+        EnqueueNoHook(std::move(job));
+    });
 }
 void SinkTo(Splice* splice) {
     t_sink = splice;
@@ -2682,6 +4614,7 @@ void TagQueue(Job& job) {
 }
 } // namespace
 void EnqueueImpl(std::unique_ptr<Job> job) {
+    ++t_thread_jobs;
     if (Core::TestDelay::OwnCensusOn()) [[unlikely]] {
         job->census_tag = Core::TestDelay::OwnJobTag(), job->census_program = Core::TestDelay::OwnJobProgram();
     } else {
@@ -2701,6 +4634,9 @@ void EnqueueImpl(std::unique_ptr<Job> job) {
         c_mover_into_stream.fetch_add(1, std::memory_order_relaxed);
     }
     if (t_sink != nullptr) { // P1: a pass made on another thread (P2: the resolver takes it now)
+        if (BringsFirstData(job->work)) {
+            uploads_made.fetch_add(1, std::memory_order_relaxed);
+        }
         {
             std::scoped_lock lock{t_sink->m};
             t_sink->jobs.push_back(std::move(job));
@@ -2717,6 +4653,9 @@ void EnqueueImpl(std::unique_ptr<Job> job) {
     }
     static std::once_flag started;
     std::call_once(started, [] { std::thread{RecorderThread}.detach(); });
+    if (BringsFirstData(job->work)) {
+        uploads_made.fetch_add(1, std::memory_order_relaxed);
+    }
     if (queue_size.load(std::memory_order_relaxed) >= MaxJobs) {
         c_job_waits_full.fetch_add(1, std::memory_order_relaxed);
         while (queue_size.load(std::memory_order_relaxed) >= MaxJobs) {
@@ -2734,6 +4673,695 @@ void EnqueueImpl(std::unique_ptr<Job> job) {
     }
 }
 
+namespace {
+// ---- the lists of hits: only what is in them comes back over the bus ----
+// The game copies each list whole (1.9 MB together), and reads as many hits as the counter in front says. The parcel copies the usual number twice over; should there be more, the rest
+// comes with a second parcel before the game is told.
+struct ListKeep {
+    u32 peak = 0; ///< the most hits lately
+};
+std::map<u64, u64> list_sizes; ///< (the question's thread) sizes HitBytes does not know, how often
+std::unordered_map<u64, ListKeep> list_keep; ///< (the question's thread) by where the game reads the list
+std::atomic<u64> c_short{0}, c_short_bytes{0}, c_short_whole_bytes{0}, c_short_more{0}, c_list_unknown{0}, c_hits_most{0};
+u64 HitBytes(u64 list_bytes) { // (01c4c570 reads up to 0x400 rays' hits, 0x2000 boxes' hits, 0x1000 of the followed points')
+    return list_bytes == 0x400 * 0x70 ? 0x70 : list_bytes == 0x2000 * 0x90 || list_bytes == 0x1000 * 0x90 ? 0x90 : 0;
+}
+u32 HitsIn(const Rec::AnswerPart& part) {
+    return static_cast<u32>(std::min<u64>(*reinterpret_cast<const volatile u32*>(part.counter), part.bytes / part.stride));
+}
+/// What the parcel left out of the lists: `all`, or as much as there are hits. False: nothing
+bool CopyRest(bool all) {
+    bool any = false;
+    for (const Rec::AnswerPart& part : t_rec->answer_parts) {
+        const u64 upto = part.stride == 0 ? 0 : all ? part.bytes : HitsIn(part) * part.stride;
+        if (upto <= part.now) {
+            continue;
+        }
+        const vk::CommandBuffer cmd = Begin();
+        if (!any) {
+            FullBarrierLocked(cmd);
+        }
+        cmd.copyBuffer(part.from, part.to, vk::BufferCopy{part.from_offset + part.now, part.to_offset + part.now, upto - part.now});
+        t_rec->current_has_work = any = true;
+    }
+    return any;
+}
+// ---- check: the question worked out twice ----
+OwnedBuffer check_buffer;
+constexpr u64 CheckBytes = 8ull << 20;
+std::atomic<u64> c_check_questions{0}, c_check_lists{0}, c_check_hits{0}, c_check_other_order{0}, c_check_wrong{0};
+void CheckRunAgain(std::vector<std::unique_ptr<Job>>& jobs) {
+    if (check_buffer.buffer == VK_NULL_HANDLE && !MakeBuffer(CheckBytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true, check_buffer)) {
+        return;
+    }
+    const std::vector<Rec::AnswerPart> parts = t_rec->answer_parts;
+    FullBarrierLocked(Begin());
+    u64 at = 0;
+    for (const Rec::AnswerPart& part : parts) {
+        if (at + part.now <= CheckBytes) {
+            Begin().copyBuffer(part.to, vk::Buffer{check_buffer.buffer}, vk::BufferCopy{part.to_offset, at, part.now});
+        }
+        at += (part.now + 63) & ~63ull;
+    }
+    t_rec->second_run = true;
+    for (std::unique_ptr<Job>& job : jobs) {
+        FullBarrierLocked(Begin());
+        RunJob(*job);
+    }
+    t_rec->second_run = false;
+}
+void CheckCompare() {
+    c_check_questions.fetch_add(1, std::memory_order_relaxed);
+    u64 at = 0;
+    std::unordered_map<u64, u32> counts; // the first run's
+    for (const Rec::AnswerPart& part : t_rec->answer_parts) {
+        const u64 mine = at;
+        at += (part.now + 63) & ~63ull;
+        if (at > CheckBytes || part.host == 0) {
+            continue;
+        }
+        const u8 *first = static_cast<const u8*>(check_buffer.mapped) + mine, *second = reinterpret_cast<const u8*>(part.host);
+        if (part.is_counter) {
+            std::memcpy(&counts[part.host], first, 4);
+            continue;
+        }
+        if (part.stride == 0) {
+            continue; // (no count of its own: the points handed from one group to the next)
+        }
+        const u32 hits = HitsIn(part), before = static_cast<u32>(std::min<u64>(counts[part.counter], part.bytes / part.stride));
+        c_check_lists.fetch_add(1, std::memory_order_relaxed), c_check_hits.fetch_add(hits, std::memory_order_relaxed);
+        std::vector<std::string_view> a, b;
+        const std::string copy(reinterpret_cast<const char*>(first), std::min<u64>(before * part.stride, part.now)); // (the mapped memory is slow to read)
+        for (u64 i = 0; i + part.stride <= copy.size(); i += part.stride) {
+            a.emplace_back(copy.data() + i, part.stride);
+        }
+        for (u32 i = 0; i < hits; ++i) {
+            b.emplace_back(reinterpret_cast<const char*>(second) + i * part.stride, part.stride);
+        }
+        const bool same_order = a == b;
+        std::sort(a.begin(), a.end()), std::sort(b.begin(), b.end());
+        if (a != b && part.now >= hits * part.stride) {
+            if (c_check_wrong.fetch_add(1, std::memory_order_relaxed) < 6) {
+                u32 other = 0;
+                for (const std::string_view& x : a) {
+                    other += !std::binary_search(b.begin(), b.end(), x);
+                }
+                LOG_WARNING(Render_Vulkan, "vkb: the physics question worked out twice: list of {} bytes, {} hits together, {} one after another, {} of the first not in the second", part.bytes, before, hits, other);
+            }
+        } else if (!same_order) {
+            c_check_other_order.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+}
+/// The question's parcel. The resolver opens it, hands its jobs over one by one (Come) and sends it off (Go); the question's thread records them as they come, sends the parcel and waits for
+/// the card. One at a time: the next is opened when this one is on the queue.
+struct Express {
+    struct Coming {
+        std::unique_ptr<Job> job;
+        bool wait_first; ///< work on the card has to be over before it
+    };
+    std::mutex m;
+    std::vector<Coming> coming;
+    bool go = false;
+    std::function<void()> told; ///< null: the rest of the question goes the usual way, behind this parcel, and the game is told then
+    Core::AnswerTrace::Asked* asked = nullptr;
+    u64 value = 0, cover = 0, from = 0;
+    u32 jobs_ahead = 0; ///< in `cover`, in front of the question
+    u32 pass = 0;       ///< Went::pass
+    std::atomic<u32> news{0};       ///< (counted under m, so that a sleeper misses none)
+    std::condition_variable called; ///< news came
+    Rec rec, lane_rec;              ///< for the graphics queue; for the question's own (a command pool belongs to one kind of queue)
+    bool lane = false;              ///< the open parcel goes over the question's own queue
+    u64 need = 0;                   ///< it waits on the card for the submissions up to this one
+} express;
+std::atomic<u64> c_present_gave_way{0}, c_present_gave_up{0};
+std::atomic<bool> express_thread_started{false}, express_soon{false}; ///< soon: the game has begun to ask (QuestionSoon), no job of it has arrived
+std::atomic<u64> c_woken_early{0}, c_ready_used{0};
+std::atomic<u64> c_early_jobs{0}, c_early_waits{0}, c_early_rest{0}, c_early_whole{0}, c_early_given_up{0}, c_watched{0}, c_slept{0};
+void ExpressNews() {
+    {
+        std::scoped_lock lock{express.m};
+        express.news.fetch_add(1, std::memory_order_release);
+    }
+    express.called.notify_one();
+}
+void EarlyTooLong();
+/// Until something new came: a short look, then asleep. While a parcel is open the next job is a few microseconds away; one that stays open is given up after 0.1 s here, by the
+/// thread it belongs to (the resolver looks too, but sleeps when no jobs come, and none come while everybody waits for the parcel)
+void ExpressSleep(u32 seen, bool open) {
+    // (soon: one spin only, the flag is taken down here; a game that asks nothing costs that once)
+    for (u32 i = 0, n = open || express_soon.exchange(false) ? Core::TestDelay::QuestionSpin() : 0u; i < n; ++i) {
+        if (express.news.load(std::memory_order_acquire) != seen) {
+            return;
+        }
+        _mm_pause();
+    }
+    std::unique_lock lock{express.m};
+    const auto came = [seen] { return express.news.load(std::memory_order_acquire) != seen; };
+    while (open && !came() && express_cover.load(std::memory_order_acquire) != 0) {
+        // woken by the news; the time limit is for the look at the clock only. (No sleep_for of a fraction of a millisecond here: on Windows that is 1 ms and more, the answer came late)
+        if (!express.called.wait_for(lock, std::chrono::milliseconds(20), came)) {
+            lock.unlock();
+            EarlyTooLong();
+            lock.lock();
+        }
+    }
+    express.called.wait(lock, came);
+}
+/// The card has done the parcel: watched for up to a millisecond (QuestionWatch), else asleep. False: the device is lost
+bool ExpressDone(u64 value) {
+    const vk::Device device = instance->GetDevice();
+    const vk::Semaphore done = t_rec->lane ? lane_timeline : express_timeline;
+    if ((Core::TestDelay::QuestionWays() & Core::TestDelay::QuestionWatch) != 0) {
+        const u64 until = RecNs() + 1'000'000;
+        do {
+            if (device.getSemaphoreCounterValue(done).value >= value) {
+                c_watched.fetch_add(1, std::memory_order_relaxed);
+                return true;
+            }
+            for (u32 i = 0; i < 32; ++i) {
+                _mm_pause();
+            }
+        } while (RecNs() < until);
+    }
+    c_slept.fetch_add(1, std::memory_order_relaxed);
+    while (device.getSemaphoreCounterValue(done).value < value) {
+        const vk::SemaphoreWaitInfo wait{.semaphoreCount = 1, .pSemaphores = &done, .pValues = &value};
+        if (device.waitSemaphores(wait, 100'000'000ull) == vk::Result::eErrorDeviceLost) {
+            LOG_ERROR(Render_Vulkan, "vkb: device lost while waiting for the physics question");
+            return false;
+        }
+    }
+    return true;
+}
+void ExpressThread() {
+    Common::SetCurrentThreadName("vkb:Question");
+    on_recorder = true;
+    t_rec = &express.rec;
+    express.rec.express = express.lane_rec.express = express.lane_rec.lane = true;
+    std::deque<Went> went; // checked when what they passed is on the queue
+    std::vector<Express::Coming> mine;
+    std::vector<std::unique_ptr<Job>> kept; // (check)
+    u64 longest = 0, which = 0, n = 0, first_begin = 0;
+    for (;;) {
+        const u32 seen = express.news.load(std::memory_order_acquire);
+        bool go = false;
+        std::function<void()> told;
+        Went passed;
+        {
+            std::scoped_lock lock{express.m};
+            mine.swap(express.coming);
+            if (n == 0) { // (a new parcel)
+                t_rec = express.lane ? &express.lane_rec : &express.rec;
+            }
+            t_rec->value = express.value;
+            if (express.go) { // (with the last jobs: everything is here)
+                go = true, express.go = false;
+                told = std::move(express.told), express.told = nullptr;
+                t_rec->asked = express.asked, t_rec->need = express.need;
+                passed.from = express.from, passed.cover = express.cover, passed.jobs = express.jobs_ahead, passed.pass = express.pass;
+            }
+        }
+        if (mine.empty() && !go) {
+            ExpressSleep(seen, n != 0);
+            continue;
+        }
+        const bool timed = Core::AnswerTrace::On();
+        if (go && t_rec->asked != nullptr) {
+            t_rec->asked->popped.store(Core::AnswerTrace::NowNs());
+        }
+        if (!mine.empty()) {
+            express_soon.store(false, std::memory_order_relaxed);
+        }
+        for (Express::Coming& c : mine) {
+            const u64 t0 = timed ? Core::AnswerTrace::NowNs() : 0;
+            if (n == 0) {
+                t_rec->quiet_front = !c.wait_first;
+                first_begin = 0;
+                if (std::exchange(t_rec->ready, false)) {
+                    c_ready_used.fetch_add(1, std::memory_order_relaxed);
+                    if (c.wait_first) {
+                        FullBarrierLocked(t_rec->current);
+                    }
+                } else if (t0 != 0) {
+                    (void)Begin();
+                    first_begin = Core::AnswerTrace::NowNs() - t0;
+                }
+            } else if (c.wait_first) {
+                FullBarrierLocked(Begin());
+                c_early_waits.fetch_add(1, std::memory_order_relaxed);
+            }
+            RunJob(*c.job);
+            if (Core::TestDelay::QuestionCheck()) [[unlikely]] {
+                kept.push_back(std::move(c.job));
+            }
+            if (t0 != 0) {
+                if (const u64 t = Core::AnswerTrace::NowNs() - t0; t > longest) {
+                    longest = t, which = n;
+                }
+            }
+            ++n;
+        }
+        mine.clear();
+        if (!go) {
+            continue;
+        }
+        if (t_rec->asked != nullptr) {
+            t_rec->asked->before.store(Core::AnswerTrace::NowNs()), t_rec->asked->longest.store(longest), t_rec->asked->longest_job.store(which), t_rec->asked->first_begin.store(first_begin);
+        }
+        const bool check = told != nullptr && !kept.empty() && kept.size() == n;
+        longest = 0, which = 0, n = 0;
+        if (!t_rec->late_copies.empty()) {
+            RecordLateCopies(); // (the last group's, and what no barrier came for)
+        }
+        if (told == nullptr) {
+            (void)CopyRest(true); // (nobody looks at the counts before the game reads)
+        } else if (check) [[unlikely]] {
+            CheckRunAgain(kept);
+        }
+        (void)SubmitLocked();
+        t_rec->quiet_front = false;
+        if (told != nullptr) {
+            if (!ExpressDone(t_rec->express_value)) {
+                return;
+            }
+            if (check) [[unlikely]] {
+                CheckCompare();
+            } else if (CopyRest(false)) {
+                c_short_more.fetch_add(1, std::memory_order_relaxed);
+                (void)SubmitLocked();
+                if (!ExpressDone(t_rec->express_value)) {
+                    return;
+                }
+            }
+            for (const Rec::AnswerPart& part : t_rec->answer_parts) {
+                if (part.stride != 0) {
+                    const u32 hits = HitsIn(part);
+                    u32& peak = list_keep[part.host].peak;
+                    peak = std::max(hits, peak - (peak + 63) / 64);
+                    if (hits > c_hits_most.load(std::memory_order_relaxed)) {
+                        c_hits_most.store(hits, std::memory_order_relaxed);
+                    }
+                }
+            }
+            if (t_rec->asked != nullptr) {
+                t_rec->asked->done.store(Core::AnswerTrace::NowNs());
+            }
+            told();
+        }
+        t_rec->asked = nullptr;
+        t_rec->answer_parts.clear(), t_rec->last_counter = 0;
+        kept.clear();
+        passed.uses = std::move(t_rec->question_uses);
+        t_rec->question_uses.clear();
+        went.push_back(std::move(passed));
+        if ((Core::TestDelay::QuestionWays() & Core::TestDelay::QuestionReady) != 0 && !t_rec->current) {
+            t_rec->quiet_front = true; // (the first job puts the barrier there if it has to wait)
+            t_rec->ready = true;
+            (void)Begin();
+        }
+        while (!went.empty()) {
+            if (Went& q = went.front(); q.pass != 0) { // (the check looks as far as the work the go passed, run and all)
+                const u64 end = pass_end[q.pass % pass_end.size()].load(std::memory_order_acquire);
+                if (end == 0) {
+                    break;
+                }
+                q.cover = end >> 24, q.jobs = static_cast<u32>(end & 0xffffff), q.pass = 0;
+            }
+            if (last_value.load(std::memory_order_acquire) < went.front().cover) {
+                break;
+            }
+            CheckOvertaken(went.front());
+            went.pop_front();
+        }
+    }
+}
+bool Refused(First why) {
+    c_first[static_cast<size_t>(why)].fetch_add(1, std::memory_order_relaxed);
+    return false;
+}
+} // namespace
+namespace {
+// (the resolver's)
+bool express_open = false;  ///< a parcel takes the question's jobs while the game still makes them
+bool express_lane = false;  ///< it goes over the question's own queue
+std::atomic<u64> c_lane{0};
+bool express_quiet = false; ///< nothing in it waits for work on the card so far
+u64 express_waited = 0;     ///< its jobs from here on wait for everything up to this submission
+u32 express_jobs = 0;
+bool RightKind(const Job& job) {
+    const Work w = job.work;
+    return job.mark == 0 && job.locked && job.transitions.empty() && (w == Work::Dispatch || w == Work::CopyBuffer || w == Work::CopyGds || w == Work::Fill);
+}
+/// May a parcel be opened now?
+First MayOpen() {
+    if (!Core::TestDelay::QuestionFirst() || !on_recorder || t_rec != &shared_rec || Recorders() <= 1 || !CallOrder()) {
+        return First::Off;
+    }
+    if (express_cover.load(std::memory_order_acquire) != 0) {
+        return First::StillOpen;
+    }
+    const u64 last = last_value.load(std::memory_order_acquire);
+    if (question_after_physics > last) {
+        return First::PhysicsAhead;
+    }
+    if (question_after_wait > last) {
+        return First::WaitMark;
+    }
+    if (uploads_made.load(std::memory_order_relaxed) != uploads_sent.load(std::memory_order_acquire)) {
+        return First::UploadAhead;
+    }
+    return First::Went;
+}
+bool Shy() {
+    if (const u32 shy = question_shy.load(std::memory_order_relaxed); shy != 0) {
+        question_shy.store(shy - 1, std::memory_order_relaxed);
+        return true;
+    }
+    return false;
+}
+/// The work the question needs: older physics work, the signal of a wait it made, first contents of buffers. The newest submission with any of it
+u64 NeedsUpTo() {
+    return std::max({question_after_physics, question_after_wait, uploads_last.load(std::memory_order_acquire)});
+}
+void OpenExpress() {
+    static std::once_flag started;
+    std::call_once(started, [] {
+        const vk::SemaphoreTypeCreateInfo type{.semaphoreType = vk::SemaphoreType::eTimeline, .initialValue = 0};
+        express_timeline = instance->GetDevice().createSemaphore({.pNext = &type}).value;
+        lane_timeline = instance->GetDevice().createSemaphore({.pNext = &type}).value;
+        std::thread{ExpressThread}.detach();
+        express_thread_started.store(true, std::memory_order_release);
+    });
+    // it counts as part of the submission that is open now or comes next: that one waits until the parcel is on the queue, so when it is done the parcel is too
+    const u64 value = open_worker != nullptr ? open_value : next_value.load(std::memory_order_relaxed) + 1; // (only this thread opens submissions)
+    {
+        std::scoped_lock lock{express.m};
+        express.value = value;
+        // (first contents still on their way in the upload batch: that one has no number of the stream, the graphics queue's order is needed)
+        express.lane = express_lane = (Core::TestDelay::QuestionWays() & Core::TestDelay::QuestionLane) != 0 && instance->HasQuestionQueue() && Upload::Done();
+        express.need = 0;
+    }
+    c_lane += express_lane;
+    express_quiet = true, express_waited = 0, express_jobs = 0;
+    express_opened_ns.store(RecNs(), std::memory_order_relaxed);
+    express_cover.store(value, std::memory_order_release);
+}
+/// `job` is the next of the open parcel
+void Come(std::unique_ptr<Job> job) {
+    bool wait = false;
+    const u64 needs = NeedsUpTo();
+    if (express_lane) {
+        // (a semaphore, not a barrier: Go hands `needs` over)
+    } else if ((Core::TestDelay::QuestionWays() & Core::TestDelay::QuestionNoWait) == 0) {
+        wait = express_jobs == 0; // (as every command buffer: for everything on the card)
+    } else if (needs > express_waited || express_jobs == 0) {
+        wait = needs > CompletedValue() || (express_jobs == 0 && !Upload::Done());
+        express_waited = needs;
+    }
+    express_quiet &= !wait;
+    ++express_jobs;
+    {
+        std::scoped_lock lock{express.m};
+        express.coming.push_back({std::move(job), wait});
+    }
+    ExpressNews();
+}
+/// The parcel goes to the card. `told` null: only a part of the question is in it
+void Go(std::function<void()> told, void* asked) {
+    {
+        std::scoped_lock lock{express.m};
+        express.need = express_lane ? NeedsUpTo() : 0;
+        express.told = std::move(told), express.asked = static_cast<Core::AnswerTrace::Asked*>(asked);
+        // what it passes: all that is not on the queue yet; without a wait at its front also what the card has not done yet
+        express.from = express_quiet ? std::min(CompletedValue(), last_value.load(std::memory_order_acquire)) : last_value.load(std::memory_order_acquire);
+        express.cover = open_worker != nullptr ? open_value : next_value.load(std::memory_order_relaxed) + 1, express.jobs_ahead = open_worker != nullptr ? open_items : 0;
+        express.pass = 0;
+        if (going_past) {
+            express.pass = ++passes, went_past = true;
+            pass_end[passes % pass_end.size()].store(0, std::memory_order_release);
+        }
+        express.go = true;
+    }
+    c_first_jobs.fetch_add(express_jobs, std::memory_order_relaxed);
+    ExpressNews();
+}
+bool ExpressOpen() {
+    return express_open;
+}
+/// (the resolver, a job of the question as it comes, QuestionEarly) True: it is in the parcel, being recorded. False: the usual way, held until the game's submit
+bool TakeEarly(std::unique_ptr<Job>& job) {
+    if (!express_open) {
+        if ((Core::TestDelay::QuestionWays() & Core::TestDelay::QuestionEarly) == 0 || held_count[QuestionQueue] != 0 || !RightKind(*job) || MayOpen() != First::Went || question_shy.load(std::memory_order_relaxed) != 0) {
+            return false;
+        }
+        OpenExpress();
+        express_open = true;
+    } else if (held_question != 0 || !RightKind(*job) || uploads_made.load(std::memory_order_relaxed) != uploads_sent.load(std::memory_order_acquire) ||
+               question_after_wait > last_value.load(std::memory_order_acquire)) {
+        ++held_question; // this one and all behind it
+        return false;
+    }
+    c_early_jobs.fetch_add(1, std::memory_order_relaxed);
+    Come(std::move(job));
+    return true;
+}
+std::atomic<u64> c_runs_passed_jobs{0}, c_runs_passed_goes{0}, c_runs_passed_unlocked{0}, c_runs_passed_copies{0};
+/// why the look behind a run ended: [0 work of no queue that does not say what it writes, or writes what physics work uses, 1 a wait mark or a question job the parcel
+/// does not take, 2 the run keeps its order]; of [0] by kind of work
+std::array<std::atomic<u64>, 3> c_runs_stops{};
+std::array<std::atomic<u64>, WorkKinds> c_runs_stop_kinds{};
+std::atomic<u64> c_runs_stop_used{0}; ///< of [0]: it said what it writes, and physics work uses that
+void PassRun(const Splice& run, size_t& at, bool& stopped) {
+    const auto stop = [&](u32 why) {
+        stopped = true;
+        c_runs_stops[why].fetch_add(1, std::memory_order_relaxed);
+    };
+    while (!stopped) {
+        if (at == ahead.size()) {
+            Job* const j = QueuePop();
+            if (j == nullptr) {
+                return;
+            }
+            ahead.push_back(j);
+        }
+        Job* const j = ahead[at];
+        if (j == nullptr) {
+            ++at;
+            continue;
+        }
+        if (run.keep_order.load(std::memory_order_relaxed)) {
+            return stop(2);
+        }
+        bool take = false;
+        if (j->splice) { // picture work made elsewhere: it stays behind, unless it has some of the question in it
+            if (static_cast<Splice*>(j)->keep_order.load(std::memory_order_relaxed)) {
+                return stop(2);
+            }
+        } else if (j->past_runners) { // the go (question_ways 512): only when all of the question is in the parcel
+            if (!express_open || held_question != 0 || !j->transitions.empty()) {
+                return stop(1);
+            }
+            take = true;
+            c_runs_passed_goes.fetch_add(1, std::memory_order_relaxed);
+        } else if (j->queue == QuestionQueue && (j->locked || j->mark != 0)) {
+            if (j->mark == MarkSignal && express_open) {
+                take = true; // (held with the parcel: Hold)
+            } else if (j->mark == 0 && RightKind(*j) &&
+                       (express_open ? held_question == 0 && uploads_made.load(std::memory_order_relaxed) == uploads_sent.load(std::memory_order_acquire) &&
+                                           question_after_wait <= last_value.load(std::memory_order_acquire)
+                                     : (Core::TestDelay::QuestionWays() & Core::TestDelay::QuestionEarly) != 0 && held_count[QuestionQueue] == 0 && MayOpen() == First::Went &&
+                                           question_shy.load(std::memory_order_relaxed) == 0)) {
+                take = true;
+                c_runs_passed_jobs.fetch_add(1, std::memory_order_relaxed);
+            } else {
+                return stop(1);
+            }
+        } else if (!j->locked && j->mark == 0) {
+            // a delete, the objects tick, a submit of the picture: the question passes it, as its go passes what is being prepared (512). What it frees is freed later
+            c_runs_passed_unlocked.fetch_add(1, std::memory_order_relaxed);
+        } else if (j->mark == 0 && !Holds(*j)) {
+            // a copy of no queue: the question passes it where it goes to memory physics work does not use (the parcel is in front of the unsent copy either way)
+            const u32 bit = j->writes != 0 ? QuestionBit(j->writes) : 0;
+            const bool used = j->writes != 0 && (question_buffers[bit >> 6].load(std::memory_order_relaxed) & (1ull << (bit & 63))) != 0;
+            if (j->writes == 0 || used) {
+                c_runs_stop_kinds[std::min<u32>(static_cast<u32>(j->work), static_cast<u32>(Work::Count) - 1)].fetch_add(1, std::memory_order_relaxed);
+                c_runs_stop_used.fetch_add(used ? 1 : 0, std::memory_order_relaxed);
+                return stop(0);
+            }
+            c_runs_passed_copies.fetch_add(1, std::memory_order_relaxed);
+        } // (else: a game queue's work or mark, held or in line: the parcel is in front of it anyway)
+        if (!take) {
+            ++at;
+            continue;
+        }
+        ahead.erase(ahead.begin() + static_cast<std::ptrdiff_t>(at));
+        queue_size.fetch_sub(1, std::memory_order_seq_cst);
+        const bool go = j->past_runners;
+        going_past = go, went_past = false;
+        Resolve(std::unique_ptr<Job>{j});
+        going_past = false;
+        if (std::exchange(went_past, false)) { // what was left behind the run is in front of the go: its end is marked here
+            ahead.insert(ahead.begin() + static_cast<std::ptrdiff_t>(at), nullptr);
+            ++at;
+        }
+        stopped = go; // (behind the go nothing of this question is left)
+    }
+}
+/// (the resolver now and then, and the parcel's own thread) The game stopped in the middle of its question: the picture does not wait for it for ever
+void EarlyTooLong() {
+    u64 opened = express_opened_ns.load(std::memory_order_relaxed);
+    if (express_cover.load(std::memory_order_acquire) != 0 && RecNs() - opened > 100'000'000 && opened != ~0ull >> 1 && express_opened_ns.compare_exchange_strong(opened, ~0ull >> 1)) { // (one of them)
+        express_cover.store(0, std::memory_order_release);
+        express_cover.notify_all();
+        if (c_early_given_up.fetch_add(1, std::memory_order_relaxed) == 0) {
+            LOG_WARNING(Render_Vulkan, "vkb: the game has not sent its physics question 0.1 s after it began it: the picture goes on");
+        }
+    }
+}
+} // namespace
+bool AskGo(u32 queue, const std::function<void()>& told, void* asked) {
+    if (queue != QuestionQueue || !express_open || held_question != 0) {
+        return false;
+    }
+    express_open = false;
+    Go(told, asked);
+    c_early_whole.fetch_add(1, std::memory_order_relaxed), c_first[static_cast<size_t>(First::Went)].fetch_add(1, std::memory_order_relaxed);
+    return true;
+}
+u64 QueuedJobs() {
+    return queue_size.load(std::memory_order_relaxed);
+}
+bool AskFirst(u32 queue, std::function<void()> told, void* asked) {
+    if (queue != QuestionQueue) {
+        return false;
+    }
+    if (express_open) { // its jobs are in the parcel already, all or the first ones
+        const bool whole = held_question == 0;
+        express_open = false, held_question = 0;
+        Go(whole ? std::move(told) : nullptr, asked);
+        (whole ? c_early_whole : c_early_rest).fetch_add(1, std::memory_order_relaxed);
+        if (!whole) {
+            return Refused(First::OtherKind);
+        }
+        c_first[static_cast<size_t>(First::Went)].fetch_add(1, std::memory_order_relaxed);
+        return true;
+    }
+    if (const First may = MayOpen(); may != First::Went) {
+        return Refused(may);
+    }
+    if (Shy()) {
+        return Refused(First::Shy);
+    }
+    size_t jobs = 0;
+    bool unmarked = false; // work of no game queue behind the question's first job: whose it is nobody says
+    for (const Held& h : held) {
+        if (h.job->queue != QuestionQueue) {
+            unmarked |= h.job->queue > 64 && h.job->locked;
+            continue;
+        }
+        if (h.job->mark == MarkWait) {
+            return Refused(First::WaitMark);
+        }
+        if (h.job->mark != 0) {
+            continue;
+        }
+        if (h.seq != 0 || !RightKind(*h.job)) {
+            return Refused(First::OtherKind);
+        }
+        if (unmarked) {
+            return Refused(First::Unmarked);
+        }
+        ++jobs;
+    }
+    if (jobs == 0) {
+        return Refused(First::Nothing);
+    }
+    OpenExpress();
+    std::deque<Held> keep;
+    for (Held& h : held) {
+        if (h.job->queue == QuestionQueue && h.job->mark == 0) {
+            Forget(*h.job);
+            Come(std::move(h.job));
+        } else {
+            keep.push_back(std::move(h));
+        }
+    }
+    held.swap(keep);
+    c_released.fetch_add(jobs, std::memory_order_relaxed);
+    Go(std::move(told), asked);
+    c_first[static_cast<size_t>(First::Went)].fetch_add(1, std::memory_order_relaxed);
+    return true;
+}
+u64 AnswerCopy(bool counter, vk::Buffer from, u64 from_offset, vk::Buffer to, u64 to_offset, u64 bytes, u64 host) {
+    if (!t_rec->express || t_rec->second_run) {
+        return bytes;
+    }
+    const u64 count_at = counter ? 0 : std::exchange(t_rec->last_counter, 0);
+    if (counter) {
+        t_rec->last_counter = bytes == 4 ? host : 0;
+    }
+    const u64 stride = count_at != 0 && host != 0 ? HitBytes(bytes) : 0;
+    u64 now = bytes;
+    if (count_at != 0 && stride == 0) {
+        c_list_unknown.fetch_add(1, std::memory_order_relaxed);
+        list_sizes[bytes] += 1;
+    }
+    if (stride != 0 && (Core::TestDelay::QuestionWays() & Core::TestDelay::QuestionShort) != 0) {
+        now = std::min(bytes, stride * std::max(256u, 2 * list_keep[host].peak));
+        c_short.fetch_add(1, std::memory_order_relaxed), c_short_bytes.fetch_add(now, std::memory_order_relaxed), c_short_whole_bytes.fetch_add(bytes, std::memory_order_relaxed);
+    }
+    t_rec->answer_parts.push_back({from, to, from_offset, to_offset, bytes, now, host, count_at, stride, counter});
+    return now;
+}
+void QuestionSoon() {
+    if ((Core::TestDelay::QuestionWays() & Core::TestDelay::QuestionWake) == 0 || !express_thread_started.load(std::memory_order_acquire) || !Core::TestDelay::QuestionFirst() ||
+        express_cover.load(std::memory_order_acquire) != 0) {
+        return;
+    }
+    express_soon.store(true);
+    c_woken_early.fetch_add(1, std::memory_order_relaxed);
+    ExpressNews();
+}
+void LetQuestionGo() {
+    if (express_cover.load(std::memory_order_acquire) == 0 || (Core::TestDelay::QuestionWays() & Core::TestDelay::PresentGivesWay) == 0) {
+        return;
+    }
+    const u64 until = RecNs() + 300'000;
+    while (express_cover.load(std::memory_order_acquire) != 0) {
+        if (RecNs() > until) {
+            c_present_gave_up.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+        _mm_pause();
+    }
+    c_present_gave_way.fetch_add(1, std::memory_order_relaxed);
+}
+nlohmann::json QuestionReport() {
+    constexpr const char* Names[] = {"went_first", "switch_off", "one_before_still_open", "physics_work_ahead", "first_upload_ahead", "wait_mark", "other_kind_of_work", "no_physics_work", "after_a_shared_write", "work_without_a_queue_between"};
+    nlohmann::json j = nlohmann::json::object();
+    for (size_t i = 0; i < c_first.size(); ++i) {
+        j[Names[i]] = c_first[i].load();
+    }
+    j["short_copies"] = {{"lists", c_short.load()}, {"bytes", c_short_bytes.load()}, {"whole", c_short_whole_bytes.load()}, {"had_to_fetch_more", c_short_more.load()}, {"lists_of_unknown_size", c_list_unknown.load()}, {"most_hits", c_hits_most.load()}};
+    for (const auto& [bytes, n] : std::map<u64, u64>(list_sizes)) { // (a debug look at another thread's list: it stops growing after the first questions)
+        j["short_copies"]["unknown"][std::to_string(bytes)] = n;
+    }
+    j["check"] = {{"questions", c_check_questions.load()}, {"lists", c_check_lists.load()}, {"hits", c_check_hits.load()}, {"other_order", c_check_other_order.load()}, {"wrong", c_check_wrong.load()}};
+    j["ran_together"] = c_together.load(), j["present_gave_way"] = c_present_gave_way.load(), j["present_gave_up"] = c_present_gave_up.load();
+    j["over_its_own_queue"] = c_lane.load(), j["woken_early"] = c_woken_early.load(), j["late_copies"] = {{"held", c_late_held.load()}, {"beside_a_group", c_late_beside.load()}, {"forced", c_late_forced.load()}}, j["opened_ahead"] = c_ready_used.load();
+    j["early"] = {{"jobs", c_early_jobs.load()}, {"whole_questions", c_early_whole.load()}, {"part_of_a_question", c_early_rest.load()}, {"waits_inside", c_early_waits.load()}, {"given_up", c_early_given_up.load()}, {"watched", c_watched.load()}, {"slept", c_slept.load()}};
+    j["past_runs"] = {{"jobs", c_runs_passed_jobs.load()}, {"goes", c_runs_passed_goes.load()}, {"unlocked_passed", c_runs_passed_unlocked.load()}, {"copies_passed", c_runs_passed_copies.load()},
+                      {"stopped_at_copy_or_no_queue", c_runs_stops[0].load()}, {"of_them_physics_uses_it", c_runs_stop_used.load()},
+                      {"stopped_at_question_work", c_runs_stops[1].load()}, {"stopped_at_a_run_to_keep", c_runs_stops[2].load()}};
+    for (size_t k = 0; k < WorkKinds; ++k) {
+        if (const u64 n = c_runs_stop_kinds[k].load(); n != 0) {
+            j["past_runs"]["stopped_at"][WorkNames[k]] = n;
+        }
+    }
+    j["jobs"] = c_first_jobs.load(), j["submissions_passed_and_checked"] = c_overtaken.load(), j["shared_memory_found"] = c_watched_hits.load(), j["submissions_not_checked"] = c_unchecked.load(), j["uses_compared"] = c_passed_uses[0].load(), j["in_the_same_buffer"] = c_passed_uses[1].load(), j["uses_behind_the_question"] = c_passed_uses[2].load(), j["first_uploads"] = {uploads_made.load(), uploads_sent.load()};
+    return j;
+}
 namespace {
 struct PendingDone {
     u32 queue;
@@ -2755,6 +5383,9 @@ void SubmitQueue(u32 queue, std::function<void(u64)> done) {
         return;
     }
     Snapshot snap{};
+    if (Recorders() > 1 && open_worker != nullptr) {
+        WantValue(open_value); // (the game hears of its end)
+    }
     const u64 value = SubmitImpl(queue, &snap);
     std::vector<std::function<void(u64)>> ready;
     {
@@ -2793,17 +5424,126 @@ void NoteMark(u32 queue, u64 label, u8 mark) {
     Enqueue(std::move(job));
 }
 } // namespace
+std::pair<double, double> StepClock();
+nlohmann::json StepList(u32 ms, bool every) {
+    {
+        const std::scoped_lock lock{StepTrace::m};
+        StepTrace::parts.clear();
+    }
+    StepTrace::every.store(every, std::memory_order_relaxed);
+    StepTrace::on.store(true, std::memory_order_release);
+    std::this_thread::sleep_for(std::chrono::milliseconds(std::clamp(ms, 10u, 500u)));
+    StepTrace::on.store(false, std::memory_order_release);
+    std::this_thread::sleep_for(std::chrono::milliseconds(400)); // (open command buffers end, the card is done)
+    const std::pair<double, double> clock = StepClock(); // (the card's and the processor's clock at one moment, us)
+    const std::scoped_lock lock{StepTrace::m};
+    nlohmann::json out = nlohmann::json::array();
+    std::set<u64> handles;
+    for (StepTrace::Part& p : StepTrace::parts) {
+        std::vector<u64> t(p.marks);
+        const bool read = p.marks == 0 || instance->GetDevice().getQueryPoolResults(p.pool, 0, p.marks, t.size() * 8, t.data(), 8, vk::QueryResultFlagBits::e64) == vk::Result::eSuccess;
+        const auto at = [&](u32 i) { return read && i < t.size() ? static_cast<double>(t[i]) * stamp_period_ns / 1000.0 : -1.0; };
+        nlohmann::json steps = nlohmann::json::array();
+        for (const StepTrace::Step& s : p.steps) {
+            nlohmann::json uses = nlohmann::json::array();
+            for (const Use& u : s.uses) {
+                if (u.handle != 0) {
+                    uses.push_back({u.handle, u.begin, u.end == ~0ull ? 0ull : u.end, u.write});
+                    handles.insert(u.handle);
+                }
+            }
+            steps.push_back({s.work, s.queue, s.waits, fmt::format("{:x}", s.tag), s.weight, s.flags, s.pass, s.width, s.height, s.colors, s.depth, at(s.first), at(s.free), at(s.last), uses});
+        }
+        out.push_back({{"value", p.value}, {"lane", p.lane}, {"read", read}, {"sent", clock.first + static_cast<double>(p.sent) / 1000.0 - clock.second}, {"after", p.after}, {"side", p.side}, {"steps", std::move(steps)}});
+        instance->GetDevice().destroyQueryPool(p.pool);
+    }
+    StepTrace::parts.clear();
+    nlohmann::json names = nlohmann::json::object();
+    for (const u64 h : handles) {
+        names[fmt::format("{}", h)] = h == reinterpret_cast<u64>(ring_buffer.buffer)   ? std::string("upload ring")
+                                      : h == reinterpret_cast<u64>(gds_buffer.buffer)  ? std::string("counters (GDS)")
+                                      : h == reinterpret_cast<u64>(null_buffer.buffer) ? std::string("nothing (null)")
+                                                                                        : Core::Vkb::DescribeHandle(h);
+    }
+    return {{"step", "work queue waits shader weight flags pass width height colors depth first free last uses[handle begin end write]"}, {"parts", std::move(out)}, {"names", std::move(names)}};
+}
 void NoteSignal(u32 queue, u64 label) {
     NoteMark(queue, label, MarkSignal);
 }
 void NoteWait(u32 queue, u64 label) {
     NoteMark(queue, label, MarkWait);
 }
+namespace {
+void AsideNote(u8 mark, u64 label) {
+    auto job = std::make_unique<MarkJob>();
+    job->locked = false;
+    job->queue = Core::Vkb::NoQueue;
+    job->mark = mark;
+    job->label = label & 0xfffffffffffcull;
+    Enqueue(std::move(job));
+}
+} // namespace
+bool EffectsBegin() {
+    if (!Core::TestDelay::PostQueue() || !Ready() || !instance->HasEffectsQueue() || Recorders() <= 1 || !CallOrder() || Core::Vkb::Aa::On() || Core::Vkb::Aa::FgInputsWanted() || Core::Vkb::Aa::SwitchDue()) {
+        return false; // (the anti-aliasing and the upscalers run in the middle of this stage, on the graphics queue)
+    }
+    AsideNote(MarkAsideBegin, 0);
+    return true;
+}
+void EffectsEnd() {
+    AsideNote(MarkAsideEnd, 0);
+}
+void EffectsWait(u64 label) {
+    if (SideUsed() || Core::TestDelay::PostQueue()) {
+        AsideNote(MarkAsideWait, label);
+    }
+}
+nlohmann::json EffectsReport() {
+    return {{"on", Core::TestDelay::PostQueue()}, {"queue", instance != nullptr && instance->HasEffectsQueue()}, {"stages", c_aside_stages.load()}, {"jobs", c_aside_jobs.load()}, {"parcels", c_aside_parcels.load()},
+            {"waits", c_aside_waits.load()}, {"breaks", c_aside_breaks.load()}, {"break_kinds", [] { nlohmann::json j = nlohmann::json::array(); for (const auto& n : c_aside_break_kinds) { j.push_back(n.load()); } return j; }()},
+            {"last_break_jobs_before_queue_layouts_recorded_writes", {aside_last_break.load() >> 32, aside_last_break.load() >> 16 & 0xffff, aside_last_break.load() >> 8 & 0xff, aside_last_break.load() & 0xff, aside_last_break_writes.load()}}, {"refused", {{"upload_on_its_way", c_aside_refused_upload.load()}, {"held_work_in_front", c_aside_refused_held.load()}}},
+            {"nobody_waited", c_aside_late_waits.load()}, {"card_ms", static_cast<double>(sides[0].gpu_ns.load()) / 1e6}, {"card_timed_parcels", sides[0].gpu_timed.load()},
+            {"recorder_waited_ms", static_cast<double>(c_aside_cpu_wait_ns.load()) / 1e6}, {"check", {{"on", Core::TestDelay::PostQueueCheck()}, {"pairs", c_aside_checked.load()}, {"meet", c_aside_conflicts.load()}}}};
+}
+
+nlohmann::json LanesReport(bool full) {
+    const auto list = [](const auto& a) {
+        nlohmann::json j = nlohmann::json::array();
+        for (const auto& n : a) {
+            j.push_back(n.load());
+        }
+        return j;
+    };
+    nlohmann::json out{{"on", Lanes::On()}, {"choice", Core::TestDelay::CardAutoJson()}, {"side", list(Lanes::c_side)}, {"main", list(Lanes::c_main)}, {"parcels", c_aside_parcels.load()}, {"waits_main", c_aside_waits.load()},
+                       {"cuts_main", Lanes::c_cuts_main.load()}, {"cuts_side", Lanes::c_cuts_side.load()}, {"unsaid", Lanes::c_unsaid.load()}, {"kept_for_uploads", Lanes::c_uploads.load()},
+                       {"passes_wait", Lanes::c_passes_wait.load()}, {"looked", Lanes::c_looked.load()}, {"late_wait", Lanes::c_late_wait.load()}, {"new_kind", Lanes::c_new_kind.load()}, {"saved_wait", Lanes::c_saved_wait.load()}, {"together", c_one_go.load()}, {"wave_checked", c_wave_checked.load()}, {"wave_missing", c_wave_missing.load()}, {"planner_ms", static_cast<double>(Lanes::c_ns.load()) / 1e6}, {"side_card_ms", static_cast<double>(sides[0].gpu_ns.load() + sides[1].gpu_ns.load()) / 1e6}, {"parcels_1", sides[0].parcels.load()}, {"parcels_2", sides[1].parcels.load()}, {"waves", c_waves.load()}, {"card_ms_1", static_cast<double>(sides[0].gpu_ns.load()) / 1e6}, {"card_ms_2", static_cast<double>(sides[1].gpu_ns.load()) / 1e6},
+                       {"side_card_parcels", sides[0].gpu_timed.load() + sides[1].gpu_timed.load()}, {"submissions", c_r4a_submissions.load()},
+                       {"recorder_waited_ms", static_cast<double>(c_aside_cpu_wait_ns.load()) / 1e6}, {"check", {{"on", Core::TestDelay::PostQueueCheck()}, {"pairs", c_aside_checked.load()}, {"meet", c_aside_conflicts.load()}}}};
+    if (full) {
+        nlohmann::json rows = nlohmann::json::array();
+        std::vector<std::pair<u64, std::tuple<u32, u64, u64>>> top;
+        {
+            std::scoped_lock lock{Lanes::why_mutex};
+            for (const auto& [k, n] : Lanes::why) {
+                top.push_back({n, k});
+            }
+            Lanes::why.clear();
+        }
+        std::ranges::sort(top, std::greater{});
+        for (size_t i = 0; i < std::min<size_t>(top.size(), 60); ++i) {
+            const auto& [what, program, handle] = top[i].second;
+            rows.push_back({top[i].first, what == 0 ? "main waits for side" : what == 1 ? "side waits for main" : "side waits for the other side", fmt::format("{:x}", program), Core::Vkb::DescribeHandle(handle)});
+        }
+        out["why"] = std::move(rows);
+    }
+    return out;
+}
 
 void Drain() {
     if (!RecorderOn() || on_recorder) {
         return;
     }
+    RunBeforeNextJob();
     const auto t0 = std::chrono::steady_clock::now();
     for (;;) {
         const u64 gen = recorder_idle_gen.load(std::memory_order_seq_cst);
@@ -2820,9 +5560,18 @@ void Drain() {
         for (u64 last = last_value.load(std::memory_order_acquire); last < target; last = last_value.load(std::memory_order_acquire)) {
             last_value.wait(last, std::memory_order_acquire);
         }
+        for (u32 l = 0; l < SideLanes; ++l) {
+            AwaitSideSent(l, sides[l].closed.load(std::memory_order_acquire));
+        }
+        std::scoped_lock queue_lock{VkbVulkan::Scheduler::submit_mutex};
+        SendHeldLocked();
     }
     c_drains.fetch_add(1, std::memory_order_relaxed);
     c_drain_us.fetch_add(static_cast<u64>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count()), std::memory_order_relaxed);
+}
+
+void SendHeld() {
+    SendHeldLocked();
 }
 
 void Wait(u64 value) {
@@ -2836,6 +5585,16 @@ void Wait(u64 value) {
         if (device.waitSemaphores(wait, 100'000'000ull) == vk::Result::eErrorDeviceLost) {
             LOG_ERROR(Render_Vulkan, "vkb: device lost while waiting for the frame stream");
             return;
+        }
+    }
+    for (SideQueue& q : sides) {
+        const u64 parcel = q.needs[value % AsideRing].load(std::memory_order_acquire);
+        while (parcel != 0 && q.closed.load(std::memory_order_acquire) >= parcel && device.getSemaphoreCounterValue(q.timeline).value < parcel) { // (the parcels that count as part of it)
+            const vk::SemaphoreWaitInfo wait{.semaphoreCount = 1, .pSemaphores = &q.timeline, .pValues = &parcel};
+            if (device.waitSemaphores(wait, 100'000'000ull) == vk::Result::eErrorDeviceLost) {
+                LOG_ERROR(Render_Vulkan, "vkb: device lost while waiting for a side lane");
+                return;
+            }
         }
     }
     const u64 us = static_cast<u64>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count());
@@ -2870,6 +5629,9 @@ Slice HostRing(u64 size, u64 alignment) {
     return {vk::Buffer{ring_buffer.buffer}, at, static_cast<u8*>(ring_buffer.mapped) + at};
 }
 
+const u8* HostRingAt(u64 offset) {
+    return static_cast<const u8*>(ring_buffer.mapped) + offset;
+}
 vk::Buffer HostRingBuffer() {
     return vk::Buffer{ring_buffer.buffer};
 }
@@ -2900,6 +5662,23 @@ void TestTickCopy() {
     job->work = Work::CopyBuffer;
     Enqueue(std::move(job));
     c_tick_copies.fetch_add(1, std::memory_order_relaxed);
+}
+/// Issue 91: the scratch the normals of one body are summed up in. The game has one for all bodies, so they stand in line for it; here each body in turn gets one of these
+vk::Buffer NormalsScratch(u32 body, u64 size) {
+    static std::mutex m;
+    static std::array<OwnedBuffer, NormalsScratches> own{};
+    static u64 made = 0;
+    std::scoped_lock lock{m};
+    if (made == 0) {
+        made = size;
+        for (OwnedBuffer& b : own) {
+            if (!MakeBuffer(size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, false, b)) {
+                made = ~0ull;
+                break;
+            }
+        }
+    }
+    return made == size ? vk::Buffer{own[body % NormalsScratches].buffer} : vk::Buffer{};
 }
 vk::Buffer NullBuffer() {
     return vk::Buffer{null_buffer.buffer};
@@ -2945,6 +5724,7 @@ void NoteInPlaceWrite(vk::Buffer buffer, u64 offset, u64 size) {
 }
 
 void NewFrame() {
+    Lanes::pass_place = 0;
     OverlapCensus::frame_now.fetch_add(1, std::memory_order_relaxed);
     std::scoped_lock lock{mutex};
     t_rec->stage_map.clear();
@@ -3064,6 +5844,9 @@ void PollQueries() {
 }
 
 bool StageRead(vk::Buffer& buffer, u64& offset, u64 size) {
+    if (t_rec->second_run) {
+        return false; // (check: the job has its copy from the first run)
+    }
     if (!StageOn() || !stage_buffer.buffer || size == 0) {
         return false;
     }
@@ -3184,7 +5967,9 @@ void EnsureStageCmd() {
         const vk::MemoryBarrier2 barrier{.srcStageMask = vk::PipelineStageFlagBits2::eAllCommands, .srcAccessMask = vk::AccessFlagBits2::eMemoryWrite,
                                          .dstStageMask = vk::PipelineStageFlagBits2::eAllTransfer,
                                          .dstAccessMask = vk::AccessFlagBits2::eTransferRead | vk::AccessFlagBits2::eTransferWrite};
-        t_rec->stage_cmd.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &barrier});
+        if (!t_rec->quiet_front) {
+            t_rec->stage_cmd.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &barrier});
+        }
         t_rec->stage_stamp_open = ~0u;
         bool stamp = false;
         {
@@ -3431,6 +6216,11 @@ void TimelineSubmissionLocked(const Submitted& s, const std::vector<u64>& ns) {
 }
 } // namespace
 
+std::pair<double, double> StepClock() {
+    std::scoped_lock lock{mutex};
+    CalibrateGpuClockLocked();
+    return {static_cast<double>(gpu_clock.gpu_ns) / 1000.0, static_cast<double>(gpu_clock.cpu_ns) / 1000.0};
+}
 void SetFrameCapture(bool on) {
     if (on) {
         std::scoped_lock lock{capture_mutex};
@@ -3563,7 +6353,7 @@ std::vector<Stamps> FinishedStamps() {
     if (instance == nullptr) {
         return out;
     }
-    const u64 done = instance->GetDevice().getSemaphoreCounterValue(timeline).value;
+    const u64 done = CompletedValue();
     const bool capture = FrameTimeline::capture_active.load(std::memory_order_relaxed);
     if (capture) {
         CalibrateGpuClockLocked();
@@ -3581,6 +6371,9 @@ std::vector<Stamps> FinishedStamps() {
                                 stage_stamped.front().value);
             }
         }
+        if (Core::AnswerTrace::On()) [[unlikely]] {
+            Core::AnswerTrace::NoteStage(stage_stamped.front().value, static_cast<u64>(static_cast<double>(t[0]) * stamp_period_ns), static_cast<u64>(static_cast<double>(t[1]) * stamp_period_ns));
+        }
         stage_stamped.pop_front();
     }
     stage_lock.unlock();
@@ -3596,6 +6389,24 @@ std::vector<Stamps> FinishedStamps() {
         }
         if (capture) {
             TimelineSubmissionLocked(s, r.ns);
+        }
+        if (s.asked != nullptr && !s.segments.empty() && s.count != 0) [[unlikely]] {
+            s.asked->card_first.store(r.ns[s.segments.front().stamp]), s.asked->card_unit.store(s.unit < s.count ? r.ns[s.unit] : 0), s.asked->jobs.store(s.jobs), s.asked->card_end.store(r.ns[s.count - 1]);
+        } else if (Core::AnswerTrace::On() && !s.segments.empty() && s.count != 0) [[unlikely]] {
+            Core::AnswerTrace::NoteCard(s.value, r.ns[s.segments.front().stamp], s.unit < s.count ? r.ns[s.unit] : 0, r.ns[s.count - 1], s.jobs, s.jobs_before_unit);
+        }
+        if (!s.job_notes.empty()) [[unlikely]] {
+            const std::scoped_lock jobs_lock{Core::AnswerTrace::jobs_mutex};
+            auto& all = Core::AnswerTrace::card_jobs;
+            for (size_t i = 0; i < s.job_notes.size() && i < 256; ++i) {
+                const Core::AnswerTrace::JobNote& n = s.job_notes[i];
+                if (const u32 end = i + 1 < s.job_notes.size() ? s.job_notes[i + 1].stamp : s.count - 1; n.stamp < s.count && end < s.count) {
+                    if (all.size() <= i) {
+                        all.resize(i + 1);
+                    }
+                    all[i].tag = n.tag, all[i].work = n.work, all[i].waits += n.waits, all[i].ns += r.ns[end] - r.ns[n.stamp], ++all[i].seen;
+                }
+            }
         }
         NoteGpuPassesLocked(s, r.ns);
         static const bool dump = [] { const char* e = std::getenv("TLG_VKB_PASS_DUMP"); return e != nullptr && e[0] == '1'; }();
@@ -3777,7 +6588,7 @@ nlohmann::json Report() {
                                return t;
                            }()}, {"most_queued", c_jobs_most.load()}, {"producer_waits_queue_full", c_job_waits_full.load()},
                           {"overlap_census", OverlapCensus::On() ? OverlapCensus::Report() : nlohmann::json{}}, {"hoisted_uploads", {{"on", HoistOn()}, {"hoisted", c_hoisted.load()}, {"mb", c_hoisted_bytes.load() >> 20}, {"in_place", c_hoist_in_place.load()}}}, {"drains", c_drains.load()}, {"splices", c_splices.load()}, {"splice_jobs", c_splice_jobs.load()}, {"splice_waits", c_splice_waits.load()}, {"splice_wait_us", c_splice_wait_us.load()}, {"ahead", {{"on", Core::TestDelay::SpliceAhead()}, {"splices", c_ahead_splices.load()}, {"no_runner", c_ahead_no_runner.load()}, {"query_open", c_ahead_query_open.load()}, {"held_work", c_ahead_held_work.load()}, {"held_jobs", c_ahead_held_jobs.load()}, {"held_us", c_ahead_held_us.load()}, {"runner_wait_us", c_ahead_runner_wait_us.load()}, {"jobs", c_ahead_jobs.load()}, {"unlocked", c_ahead_unlocked.load()}}}, {"splice_wait_us_by_label", [] { nlohmann::json j = nlohmann::json::array(); for (u32 i = 0; i < 16; ++i) { j.push_back({c_splice_by[i].load(), c_splice_wait_us_by[i].load()}); } return j; }()}, {"split_submits", c_splits.load()},
-                          {"release_at_submit", ReleaseReport()},
+                          {"release_at_submit", ReleaseReport()}, {"effects_queue", EffectsReport()}, {"card_lanes", LanesReport(false)},
                           {"r4a_recorders_submissions_jobs_transition_jobs_worker_waits_batches", {Recorders(), c_r4a_submissions.load(), c_r4a_jobs.load(), c_r4a_transition_jobs.load(), c_r4a_worker_waits.load(), c_r4a_batches.load()}},
                           {"stage_own_overlap", c_stage_own_overlap.load()},
                           {"drain_wait_ms_mean", c_drains.load() ? static_cast<double>(c_drain_us.load()) / 1e3 / static_cast<double>(c_drains.load()) : 0.0}}},

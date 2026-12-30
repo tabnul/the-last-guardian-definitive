@@ -1225,6 +1225,11 @@ struct DrawJob final : Stream::Job {
     boost::container::small_vector<Stream::Use, 9> attachment_uses;
     Stream::Pass pass{};
     Bound b;
+    bool Says(std::vector<Stream::Use>& out) const override {
+        out.insert(out.end(), uses.begin(), uses.end());
+        out.insert(out.end(), attachment_uses.begin(), attachment_uses.end());
+        return true;
+    }
     Ranges ranges;
     boost::container::small_vector<vk::DescriptorType, 32> image_types;
     vk::Pipeline pipeline{};
@@ -2951,6 +2956,11 @@ struct BatchJob final : Stream::Job {
     boost::container::small_vector<Stream::Use, 9> attachment_uses;
     std::vector<Stream::Use> uses;
     std::vector<BatchDraw> draws;
+    bool Says(std::vector<Stream::Use>& out) const override {
+        out.insert(out.end(), uses.begin(), uses.end());
+        out.insert(out.end(), attachment_uses.begin(), attachment_uses.end());
+        return true;
+    }
     void Run(vk::CommandBuffer cmd) override {
         for (BatchDraw& d : draws) { // V4h: an index buffer read in place gets its copy in front of the submission
             if (d.index_size != 0) {

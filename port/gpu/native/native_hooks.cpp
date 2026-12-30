@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <thread>
+#include <chrono>
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
@@ -22,6 +24,7 @@
 #include "common/decoder.h"
 #include "common/logging/log.h"
 #include "common/memory_patcher.h"
+#include "native/native_sort_swaps.h"
 #include "native/native_builtin_data.h"
 #include "common/path_util.h"
 #include "native/shadps4/core/cpu_patches.h"
@@ -30,6 +33,7 @@
 #include "native/native_timeline.h"
 #include "native/native_prof.h"
 #include "native/native_hooks.h"
+#include "native/new_engine/engine.h"
 #include "native/native_draw.h"
 #include "native/native_test_delay.h"
 #include "core/memory.h"
@@ -50,7 +54,7 @@ constexpr u64 RingEntrySize = 64;
 constexpr size_t MinDisplacedBytes = 5; // size of a near jump
 constexpr size_t MaxDisplacedBytes = 15;
 
-enum class Mode { Count, Args, Snap, Call, Mid };
+enum class Mode { Count, Args, Snap, Call, Mid, Replace }; ///< Replace: a jump to our function of the same shape, no register kept; it calls OriginalEntry itself if it wants the game's
 
 struct Deref {
     u32 reg{};  // index into rdi, rsi, rdx, rcx, r8, r9
@@ -69,6 +73,7 @@ struct Hook {
     std::unique_ptr<Core::Prof::Site> prof_site;
     u64 offset{};
     Mode mode{Mode::Count};
+    bool dead_vectors{}; ///< Mode Mid: no vector register of the interrupted code is used after this point ("dead_vectors": true): none is saved
     u8* entry{};
 
     // header (64 bytes): u64 index, then for "args" hooks the ring of 64-byte entries:
@@ -403,8 +408,10 @@ bool EmitMidStub(Xbyak::CodeGenerator& c, Hook& hook, const u8* original, size_t
         c.push(r14);
         c.push(r15);
         c.sub(rsp, Fields + YmmBytes);
-        for (int i = 0; i < 16; ++i) {
-            c.vmovups(ptr[rsp + 32 * i], Xbyak::Ymm(i));
+        if (!hook.dead_vectors) {
+            for (int i = 0; i < 16; ++i) {
+                c.vmovups(ptr[rsp + 32 * i], Xbyak::Ymm(i));
+            }
         }
         c.mov(rax, reinterpret_cast<u64>(hook.entry));
         c.mov(ptr[rsp + YmmBytes], rax);
@@ -412,8 +419,12 @@ bool EmitMidStub(Xbyak::CodeGenerator& c, Hook& hook, const u8* original, size_t
         c.mov(ptr[rsp + YmmBytes + 8], rax);
     };
     const auto restore = [&] {
-        for (int i = 0; i < 16; ++i) {
-            c.vmovups(Xbyak::Ymm(i), ptr[rsp + 32 * i]);
+        if (hook.dead_vectors) {
+            c.vzeroupper();
+        } else {
+            for (int i = 0; i < 16; ++i) {
+                c.vmovups(Xbyak::Ymm(i), ptr[rsp + 32 * i]);
+            }
         }
         c.add(rsp, Fields + YmmBytes);
         c.pop(r15);
@@ -499,6 +510,16 @@ bool InstallHook(Hook& hook, u8* image_base, u64 image_size) {
             fits = EmitCallStub(c, hook, original, displaced, fixes, resume);
             return fits;
         }
+        if (hook.mode == Mode::Replace) {
+            Xbyak::Label ours;
+            c.jmp(ptr[c.rip + ours]);
+            c.L(ours);
+            c.dq(hook.handler);
+            hook.original_call = c.getCurr<u64>();
+            fits = EmitDisplaced(c, resume - displaced, original, displaced, fixes);
+            c.jmp(resume, Xbyak::CodeGenerator::T_NEAR);
+            return fits;
+        }
         if (hook.mode == Mode::Mid) {
             hook.entry = entry;
             fits = EmitMidStub(c, hook, original, displaced, fixes, resume);
@@ -540,9 +561,14 @@ bool InstallHook(Hook& hook, u8* image_base, u64 image_size) {
 #endif
     hook.entry = entry;
     stub_at_offset[hook.offset] = stub;
+    if (static const char* map = std::getenv("TLG_HOOK_MAP"); map != nullptr && *map == '1') { // for profiles: which bridge an address belongs to (Ghidra addresses)
+        static std::ofstream out{Common::FS::GetUserPath(Common::FS::PathType::LogDir) / "hook_map.txt"};
+        out << fmt::format("{:08x} {} {:08x} {}\n", static_cast<u64>(stub - image_base) + 0x1000000, static_cast<u32>(hook.mode), hook.offset + 0x1000000, hook.name) << std::flush;
+    }
     LOG_INFO(Core, "guest hook '{}' installed at {:#x} ({} bytes displaced, mode {})", hook.name,
              reinterpret_cast<u64>(entry), displaced, hook.mode == Mode::Call   ? "call"
                  : hook.mode == Mode::Mid  ? "mid"
+                 : hook.mode == Mode::Replace ? "replace"
                  : hook.mode == Mode::Snap ? "snap"
                  : hook.mode == Mode::Args ? "args"
                                            : "count");
@@ -739,6 +765,7 @@ bool InstallForEboot(VAddr base, u64 image_size, bool game_only) {
     } ready_at_exit;
     NativeDraw::SetImageBase(base);
     stub_area_base = base;
+    SortSwaps::Install(base);
     if (!game_only) {
         InstallSpans(base, image_size);
     }
@@ -759,6 +786,13 @@ bool InstallForEboot(VAddr base, u64 image_size, bool game_only) {
     TLG_LOG(HOOK, Info, "guest hooks: {}", source);
 
     try {
+        // The new engine for the game step: a hook costs time at every call also when its handler does nothing, so its hooks are only made with TLG_NEW_ENGINE=1
+        if (!NewEngine::Asked() && config.contains("hooks")) {
+            auto& list = config.at("hooks");
+            list.erase(std::remove_if(list.begin(), list.end(), [](const auto& h) {
+                return h.value("handler", std::string()).starts_with("new_engine_") && !(NewEngine::TimesSteps() && h.value("name", std::string()) == "GraphRunNew"); // (only its clock)
+            }), list.end());
+        }
         const u64 ghidra_base = config.contains("ghidra_image_base")
                                     ? ParseHex(config.at("ghidra_image_base"))
                                     : 0x1000000;
@@ -803,7 +837,7 @@ bool InstallForEboot(VAddr base, u64 image_size, bool game_only) {
         for (const auto& item : config.at("hooks")) {
             {
                 const auto mode_name = item.value("mode", std::string("count"));
-                const bool acting = mode_name == "call" || mode_name == "mid";
+                const bool acting = mode_name == "call" || mode_name == "mid" || mode_name == "replace";
                 if (acting != (pass == 0)) {
                     continue;
                 }
@@ -828,11 +862,13 @@ bool InstallForEboot(VAddr base, u64 image_size, bool game_only) {
                 const auto mode_name = item.value("mode", std::string("count"));
                 hook->mode = mode_name == "call"   ? Mode::Call
                              : mode_name == "mid"  ? Mode::Mid
+                             : mode_name == "replace" ? Mode::Replace
                              : mode_name == "snap" ? Mode::Snap
                              : mode_name == "args" ? Mode::Args
                                                    : Mode::Count;
+                hook->dead_vectors = hook->mode == Mode::Mid && item.value("dead_vectors", false);
             }
-            if (hook->mode == Mode::Call || hook->mode == Mode::Mid) {
+            if (hook->mode == Mode::Call || hook->mode == Mode::Mid || hook->mode == Mode::Replace) {
                 hook->handler = NativeDraw::FindHandler(item.value("handler", std::string()));
                 if (hook->handler == 0) {
                     TLG_LOG(HOOK, Error, "guest hook '{}': unknown handler '{}'", hook->name,
@@ -993,6 +1029,12 @@ bool IsActive() {
     return !hooks.empty();
 }
 
+namespace {
+std::atomic<u32> calls_wanted{0}; ///< pictures still to look at for /stats
+std::mutex calls_mutex;
+nlohmann::json calls_made = nlohmann::json::object();
+} // namespace
+
 void OnFrame() {
     if (!hooks_ready.load(std::memory_order_acquire) || hooks.empty()) {
         return;
@@ -1026,11 +1068,20 @@ void OnFrame() {
         }
         fault_tail = head;
     }
+    // The calls of every hook are only looked at when somebody wants them: a file of the capture, or /stats (two pictures: the first sets the mark, the second counts from it).
+    // Made into text for every picture they cost 0.67 ms of this thread (RTX 4090, 230 pictures a second).
+    const u32 wanted = calls_wanted.load(std::memory_order_acquire);
+    const bool look = wanted != 0 || frame <= 1 || counts_file.is_open() || args_file.is_open() || snap_file.is_open() || deref_file.is_open();
     nlohmann::json published_calls = nlohmann::json::object();
     for (auto& hook : hooks) {
+        if (!look) {
+            break;
+        }
         const u64 total = hook->counter()->load(std::memory_order_relaxed);
         const u64 delta = total - hook->last_count;
-        published_calls[hook->name] = {{"calls_last_frame", delta}, {"total", total}};
+        if (wanted == 1) {
+            published_calls[hook->name] = {{"calls_last_frame", delta}, {"total", total}};
+        }
         if (delta != 0 && counts_file.is_open()) {
             counts_file << frame << ',' << hook->name << ',' << delta << ',' << total << '\n';
         }
@@ -1092,7 +1143,23 @@ void OnFrame() {
         }
         hook->last_count = total;
     }
-    DebugServer::Publish("hooks", std::move(published_calls));
+    if (wanted == 1) {
+        std::scoped_lock lock{calls_mutex};
+        calls_made = std::move(published_calls);
+    }
+    if (wanted != 0) {
+        calls_wanted.store(wanted - 1, std::memory_order_release);
+    }
+    if (frame == 1) {
+        DebugServer::Provide("hooks", [] {
+            calls_wanted.store(2, std::memory_order_release);
+            for (int i = 0; i < 400 && calls_wanted.load(std::memory_order_acquire) != 0; ++i) { // (no picture for so long: the last ones)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            std::scoped_lock lock{calls_mutex};
+            return calls_made;
+        });
+    }
     if (frame == 600) {
         for (const auto& hook : hooks) {
             LOG_INFO(Core, "guest hooks, total calls after 600 frames: {} = {}", hook->name,
