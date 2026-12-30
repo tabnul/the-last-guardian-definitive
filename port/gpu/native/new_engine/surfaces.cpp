@@ -23,6 +23,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -84,6 +85,61 @@ float Dot(__m128 a, __m128 b) {
 struct Box {
     __m128 lo, hi;
 };
+
+/// The pieces of the list that a job waits for right now: it takes some of them itself instead of standing (Help). One list at a time, the errand's; the others are only shared with the
+/// workers. `word`: which round | next piece | how many
+struct Round {
+    alignas(64) std::atomic<u64> word{0};
+    std::atomic<void (*)(void*, u32)> run{nullptr};
+    std::atomic<void*> with{nullptr};
+    alignas(64) std::atomic<u32> done{0};
+
+    /// One piece, if there is one left
+    bool Take() {
+        u64 w = word.load(std::memory_order_acquire);
+        for (;;) {
+            const u32 next = static_cast<u32>(w >> 16 & 0xffff);
+            if (next >= (w & 0xffff)) {
+                return false;
+            }
+            auto* const what = run.load(std::memory_order_relaxed);
+            void* const context = with.load(std::memory_order_relaxed);
+            if (word.compare_exchange_weak(w, w + 0x10000, std::memory_order_acq_rel, std::memory_order_acquire)) {
+                what(context, next); // (still the same round: what we read belongs to it, and it does not end before we are done)
+                done.fetch_add(1, std::memory_order_release);
+                return true;
+            }
+        }
+    }
+} errands_round;
+std::atomic<u64> helped{0};
+thread_local bool t_errand = false; ///< this thread does the errand now
+
+/// f(0) to f(count - 1) by this thread, up to Helpers workers and, for the errand, the job that waits for it
+template <class F>
+void Share(u32 count, F&& f, bool shared) {
+    if (!shared || count < 2 || count > 0xffff || !t_errand) {
+        Workers::Each(count, f, shared ? Helpers : 0);
+        return;
+    }
+    Round& round = errands_round;
+    round.done.store(0, std::memory_order_relaxed);
+    round.run.store([](void* with, u32 i) { (*static_cast<std::remove_reference_t<F>*>(with))(i); }, std::memory_order_relaxed);
+    round.with.store(const_cast<void*>(static_cast<const void*>(&f)), std::memory_order_relaxed);
+    const u64 number = (round.word.load(std::memory_order_relaxed) >> 32) + 1;
+    round.word.store(number << 32 | count, std::memory_order_release);
+    Workers::Each(Helpers + 1, [&round](u32) {
+        while (round.Take()) {
+        }
+    }, Helpers);
+    for (u32 tries = 0; round.done.load(std::memory_order_acquire) != count; ++tries) { // (the job may still be in the middle of one)
+        if (tries < 4000) {
+            _mm_pause();
+        } else {
+            Workers::Yield();
+        }
+    }
+}
 
 /// The triangles of one mesh that a thing gave
 struct Piece {
@@ -520,7 +576,7 @@ bool LookAll(u64 q, Ask& ask, List& list) {
             t.triangles.clear(), t.pieces.clear(); // (it may have stopped in the middle)
         }
     };
-    Workers::Each(list.count, look, list.shared ? Helpers : 0);
+    Share(list.count, look, list.shared);
     for (u32 i = 0; i < list.count; ++i) {
         list.seen += list.things[i].seen;
     }
@@ -565,7 +621,7 @@ void Fill(const List& list, u64 record, u64 box) {
         const Job& j = all[i];
         Write(*j.thing, *j.piece, j.first, j.count, record + u64{j.at} * RecordSize, box != 0 ? box + u64{j.at} * BoxSize : 0);
     };
-    Workers::Each(static_cast<u32>(jobs.size()), write, list.shared ? Helpers : 0);
+    Share(static_cast<u32>(jobs.size()), write, list.shared);
 }
 
 using CollectFn = void(PS4_SYSV_ABI*)(u64, u64);
@@ -755,11 +811,25 @@ void PS4_SYSV_ABI Around(u64 errand) {
     W<u32>(q + 0x38, 1);
     ArrayReleaseAll(q + 0x20);
     CallA(0x01a1c340, q, u64{0}); // the things in the box
+    static std::atomic<bool> one{false}; // (there is only one errand at a time; if that ever changes, the second one goes without the job's help)
+    t_errand = !one.exchange(true, std::memory_order_acquire);
+    const bool mine = t_errand;
     CollectAll(q, 0, true);
+    t_errand = false;
+    if (mine) {
+        one.store(false, std::memory_order_release);
+    }
     CallA(0x01a1d090, q); // (nothing left to do, but for what went the game's way)
 }
 } // namespace
 
+bool Help() {
+    if (!errands_round.Take()) {
+        return false;
+    }
+    helped.fetch_add(1, std::memory_order_relaxed);
+    return true;
+}
 void Switch(bool on, bool check) {
     if (switches.on.load(std::memory_order_relaxed) != on) { // (no write when nothing changes)
         switches.on.store(on, std::memory_order_release);
@@ -785,7 +855,7 @@ nlohmann::json Report() {
         }
     }
     const double lists = static_cast<double>(std::max<u64>(1, counters.lists.load()));
-    return {{"on", switches.on.load()}, {"lists", counters.lists.load()}, {"shared", counters.shared.load()}, {"things_each", static_cast<double>(counters.things.load()) / lists},
+    return {{"on", switches.on.load()}, {"lists", counters.lists.load()}, {"shared", counters.shared.load()}, {"pieces_done_by_the_waiting_job", helped.load()}, {"things_each", static_cast<double>(counters.things.load()) / lists},
             {"triangles_asked_each", static_cast<double>(counters.seen.load()) / lists}, {"records_each", static_cast<double>(counters.records.load()) / lists}, {"us_each", static_cast<double>(counters.ns.load()) / 1000. / lists},
             {"left_to_the_game", counters.left.load()}, {"left_why", why}, {"checked", counters.checked.load()}, {"boxes_checked", counters.boxes_checked.load()}, {"different", counters.different.load()},
             {"first_different", {first_different[0].load(), first_different[1].load(), first_different[2].load(), first_different[3].load()}}};
