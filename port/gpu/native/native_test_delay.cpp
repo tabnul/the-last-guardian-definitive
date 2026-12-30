@@ -116,6 +116,7 @@ std::atomic<int> par_replay{-1}, par_replay_passes{-1}, par_replay_min{-1}, par_
 std::atomic<bool> skip_list{true};
 std::atomic<bool> post_queue{[] { const char* e = std::getenv("TLG_VKB_POST_QUEUE"); return e != nullptr && e[0] == '1'; }()};
 std::atomic<bool> post_queue_no_labels{false};
+std::atomic<bool> card_lanes{[] { const char* e = std::getenv("TLG_CARD_LANES"); return e != nullptr && e[0] == '1'; }()};
 std::atomic<bool> post_queue_check{[] { const char* e = std::getenv("TLG_VKB_POST_QUEUE_CHECK"); return e != nullptr && e[0] == '1'; }()};
 std::atomic<int> compute_thread{-1};
 // how long (pause instructions) a thread of ours looks for work before it sleeps
@@ -755,6 +756,9 @@ nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
     if (const auto it = p.find("post_queue"); it != p.end()) {
         post_queue.store(it->second == "1", std::memory_order_relaxed);
     }
+    if (const auto it = p.find("card_lanes"); it != p.end()) {
+        card_lanes.store(it->second == "1", std::memory_order_relaxed);
+    }
     if (const auto it = p.find("post_queue_no_labels"); it != p.end()) {
         post_queue_no_labels.store(it->second == "1", std::memory_order_relaxed);
     }
@@ -1225,6 +1229,7 @@ void RegisterEndpoint() {
             const auto it = p.find("ms");
             return Stream::StepList(it != p.end() ? static_cast<u32>(std::atoi(it->second.c_str())) : 60u, p.contains("every"));
         });
+        Core::DebugServer::Register("/card_lanes", "two lanes on the card (issue 91): what went where, and what one lane waited for (the list starts over)", [](const Core::DebugServer::Params&) -> nlohmann::json { return Stream::LanesReport(true); });
         Core::DebugServer::Register("/answer_trace", "?on=0|1: times of the game's physics questions (native_answer_trace.h); without arguments the last ones", [](const Core::DebugServer::Params& p) -> nlohmann::json {
             namespace T = Core::AnswerTrace;
             if (const auto it = p.find("on"); it != p.end()) {
@@ -1331,7 +1336,7 @@ void AtGraphicsSubmit() {
         return;
     }
     if (const u64 us = d_resolver.load(std::memory_order_relaxed); us != 0) {
-        Stream::DeferPrepared(Stream::Work::Other,
+        Stream::DeferPrepared(Stream::Work::Other, {},
                               [us] {
                                   BusyWaitUs(us);
                                   c_resolver.fetch_add(1, std::memory_order_relaxed);
@@ -1691,6 +1696,9 @@ u32 QuestionSpin() {
 }
 bool PostQueue() {
     return post_queue.load(std::memory_order_relaxed);
+}
+bool CardLanes() {
+    return card_lanes.load(std::memory_order_relaxed);
 }
 bool PostQueueNoLabels() {
     return post_queue_no_labels.load(std::memory_order_relaxed);

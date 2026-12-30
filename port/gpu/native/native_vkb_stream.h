@@ -47,6 +47,18 @@ struct Transition {
 };
 void PendTransition(vk::Image image, vk::ImageLayout old_layout, vk::ImageAspectFlags aspect);
 
+/// V4d: what a command reads or writes, for the barriers: a range of a buffer, or a whole image (by handle)
+struct Use {
+    u64 handle{};
+    u64 begin{}, end{};
+    bool write{};
+};
+[[nodiscard]] inline Use BufferUse(vk::Buffer buffer, u64 offset, u64 size, bool write) {
+    return {reinterpret_cast<u64>(static_cast<VkBuffer>(buffer)), offset, size == VK_WHOLE_SIZE ? ~0ull : offset + size, write};
+}
+[[nodiscard]] inline Use ImageUse(vk::Image image, bool write) {
+    return {reinterpret_cast<u64>(static_cast<VkImage>(image)), 0, ~0ull, write};
+}
 /// V4g: the recording thread. An engine call is resolved where it is made (its engine state read, our objects found) into a job; the job's Vulkan commands are recorded on
 /// our recording thread, in the order the jobs were made (the stream lock held, the command buffer begun; a job that is not a draw ends an open pass). An unlocked job (a submit)
 /// runs without the lock and gets no command buffer. `TLG_VKB_RECORDER=0` (or `TLG_VKB_OVERLAP=0`) runs every job at once on the calling thread.
@@ -76,6 +88,18 @@ struct Job {
         u64 bytes{};
     };
     std::vector<Copy> copies_first;
+    /// issue 91 (two lanes): what its commands read and write, in the state after its Prepare. False: it does not say, so it counts as touching everything
+    virtual bool Says(std::vector<Use>& out) const {
+        out.insert(out.end(), said.begin(), said.end());
+        return says;
+    }
+    /// The hash of the compute program it runs (0: none, or several)
+    [[nodiscard]] virtual u64 Program() const {
+        return 0;
+    }
+    std::vector<Use> said; ///< (a job made with DeferSaid)
+    bool says{false};
+    bool graphics_only{false}; ///< a command no compute queue can run (a copy of depth)
     u64 writes{}; ///< a copy of CPU-written data: the one buffer or image it writes (question_ways 16384 passes it when physics work does not use that); 0: not said
     std::atomic<Job*> queue_next{nullptr}; ///< note 60: the lock-free hand-over queue's link
     u64 census_tag{0}, census_program{0}; ///< decoupling stage 2 owner-2 census (/test_delay?own=1): generation | scene, program
@@ -199,11 +223,18 @@ void Defer(Work work, F&& f) {
     job->work = work;
     Enqueue(std::move(job));
 }
+/// As Defer, and says what it reads and writes (issue 91)
+template <class F>
+void DeferSaid(Work work, std::vector<Use> uses, F&& f, bool graphics_only = false) {
+    auto job = std::make_unique<FnJob<std::decay_t<F>>>(std::decay_t<F>(std::forward<F>(f)));
+    job->work = work, job->said = std::move(uses), job->says = true, job->graphics_only = graphics_only;
+    Enqueue(std::move(job));
+}
 /// As Defer, for a copy that writes one buffer or image and says which (Job::writes)
 template <class F>
-void DeferCopy(Work work, u64 writes, F&& f) {
+void DeferCopy(Work work, u64 writes, std::vector<Use> uses, F&& f) {
     auto job = std::make_unique<FnJob<std::decay_t<F>>>(std::decay_t<F>(std::forward<F>(f)));
-    job->work = work, job->writes = writes;
+    job->work = work, job->writes = writes, job->said = std::move(uses), job->says = true;
     Enqueue(std::move(job));
 }
 /// Issue 111: a job with its own Prepare (run in stream order on the resolver, R4a; not run with the single recorder or without the recording thread)
@@ -226,9 +257,9 @@ struct FnPrepJob final : Job {
     F f;
 };
 template <class P, class F>
-void DeferPrepared(Work work, P&& prepare, F&& f) {
+void DeferPrepared(Work work, std::vector<Use> uses, P&& prepare, F&& f) {
     auto job = std::make_unique<FnPrepJob<std::decay_t<P>, std::decay_t<F>>>(std::decay_t<P>(std::forward<P>(prepare)), std::decay_t<F>(std::forward<F>(f)));
-    job->work = work;
+    job->work = work, job->says = !uses.empty(), job->said = std::move(uses);
     Enqueue(std::move(job));
 }
 /// R4a: a job that begins (+1) or ends (-1) an occlusion query
@@ -236,7 +267,7 @@ template <class F>
 void DeferQuery(s8 query, u64 address, F&& f) {
     auto job = std::make_unique<FnJob<std::decay_t<F>>>(std::decay_t<F>(std::forward<F>(f)));
     job->work = Work::Other;
-    job->query = query;
+    job->query = query, job->says = true;
     job->query_address = address;
     Enqueue(std::move(job));
 }
@@ -298,18 +329,6 @@ struct Recording {
 /// V4: the same for a draw: an open render pass stays open (Record ends it: every other command runs outside a pass)
 [[nodiscard]] Recording RecordDraw();
 
-/// V4d: what a command reads or writes, for the barriers: a range of a buffer, or a whole image (by handle)
-struct Use {
-    u64 handle{};
-    u64 begin{}, end{};
-    bool write{};
-};
-[[nodiscard]] inline Use BufferUse(vk::Buffer buffer, u64 offset, u64 size, bool write) {
-    return {reinterpret_cast<u64>(static_cast<VkBuffer>(buffer)), offset, size == VK_WHOLE_SIZE ? ~0ull : offset + size, write};
-}
-[[nodiscard]] inline Use ImageUse(vk::Image image, bool write) {
-    return {reinterpret_cast<u64>(static_cast<VkImage>(image)), 0, ~0ull, write};
-}
 /// V4d: before a command is recorded (lock held: the recording's): one full memory barrier when the command touches a range an earlier command wrote since the last barrier,
 /// or writes a range one read since then (an open pass ends first); then the command's uses are noted. True: a barrier was recorded.
 /// `TLG_LEGACY_VKB_BARRIERS=1` brings back the old rule (a barrier before every command but a draw, and at every pass change).
@@ -378,6 +397,8 @@ void NoteWait(u32 queue, u64 label);
 [[nodiscard]] bool EffectsBegin();
 void EffectsEnd();
 void EffectsWait(u64 label);
+/// Two lanes on the card (issue 91, TLG_CARD_LANES=1): what went where, and why one lane waited for the other
+[[nodiscard]] nlohmann::json LanesReport(bool full);
 /// The game's physics question (compute queue 1) in a parcel of its own, on the card in front of the picture work that is not sent yet (TLG_VKB_QUESTION_FIRST, /test_delay?question_first=):
 /// see "the physics question goes first" in native_vkb_stream.cpp. On the resolver, in the game's submit of that queue: true: its jobs are taken, `told` runs once the card has done them (on
 /// the question's own thread); SubmitQueue follows as always, for the work behind it. False: nothing was done, the usual way.

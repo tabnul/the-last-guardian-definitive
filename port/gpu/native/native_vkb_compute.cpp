@@ -1143,7 +1143,11 @@ void KeepCounterInits(u64 jcc, u64 shader) {
     CounterInits list;
     CollectCounterInits(jcc, shader, true, list);
     if (!list.empty()) {
-        Stream::Defer(Stream::Work::Dispatch, [list = std::move(list)](vk::CommandBuffer cmd) { WriteCounterInits(cmd, list); });
+        std::vector<Stream::Use> uses;
+        for (const auto& [offset, init] : list) {
+            uses.push_back(Stream::BufferUse(Stream::GdsBuffer(), offset, 4, true));
+        }
+        Stream::DeferSaid(Stream::Work::Dispatch, std::move(uses), [list = std::move(list)](vk::CommandBuffer cmd) { WriteCounterInits(cmd, list); });
     }
 }
 std::atomic<u64> c_flat_direct{0}, c_flat_checked{0}, c_flat_different{0}, c_batch_kept{0}, c_batch_read{0}, c_batch_different{0};
@@ -1326,6 +1330,16 @@ struct DispatchJob final : Stream::Job {
     boost::container::small_vector<vk::DescriptorType, 16> image_types;
     boost::container::small_vector<u8, 16> stageable;
     boost::container::small_vector<Stream::Use, 32> uses;
+    bool Says(std::vector<Stream::Use>& out) const override {
+        for (const auto& [offset, init] : gds_inits) {
+            out.push_back(Stream::BufferUse(Stream::GdsBuffer(), offset, 4, true));
+        }
+        out.insert(out.end(), uses.begin(), uses.end());
+        return true;
+    }
+    [[nodiscard]] u64 Program() const override {
+        return hash;
+    }
     void Run(vk::CommandBuffer cmd) override {
         // the async context's append / consume counters that start at a value: our GDS gets it in front of the dispatch (the engine's DMA packet on the console)
         WriteCounterInits(cmd, gds_inits);
