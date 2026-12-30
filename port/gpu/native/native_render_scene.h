@@ -52,6 +52,8 @@ u64 PS4_SYSV_ABI AsyncLabel(GuestHooks::MidContext* context);
 /// S10, the GPU particles on the async context (setup, emitter uploads, the per-group simulation dispatches with the compute variant cache): mid hook at 0x01c5fde0
 /// (S9's end), continues at 0x01c60c79.
 u64 PS4_SYSV_ABI ParticleSetup(GuestHooks::MidContext* context);
+/// (TLG_TRIMS 2048 / 4096) UpdateSubresource of a whole plain dynamic constant buffer, done by us. False: not such a buffer or context, the engine has to.
+bool PlainConstantsWrite(std::uint64_t ctx, std::uint64_t buffer, std::uint64_t source);
 
 /// S11, the async wait, the cascade shadow mask and the spot shadow boxes: mid hook at 0x01c60c79 (S10's end), continues at 0x01c60de3.
 u64 PS4_SYSV_ABI ShadowMasks(GuestHooks::MidContext* context);

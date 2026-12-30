@@ -13256,6 +13256,10 @@ u64 PS4_SYSV_ABI ComputeUpdateSubresource(u64 context, u64 resource, u64 subreso
         }
         return 0;
     }
+    // (TLG_TRIMS 4096) a plain constant buffer is written by our code, in an order that waits for nothing (native_render_scene.cpp). Every caller of the engine's function comes here.
+    if (Core::Trims::On(Core::Trims::Copies) && subresource == 0 && NativeRenderScene::PlainConstantsWrite(context, resource, data)) {
+        return 1ull << 63;
+    }
     return 0; // a constant buffer: the engine's function runs
 }
 
