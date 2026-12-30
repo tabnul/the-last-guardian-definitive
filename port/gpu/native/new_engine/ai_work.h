@@ -14,6 +14,7 @@ void Switch(bool on);
 void SetCheck(bool on);
 /// /new_engine?ai_work=bits, live: 1 names, 2 the clean-up rests, 4 repeated path mesh questions, 16 script strings, 32 object nodes in script tables (on by default but 32)
 void SetWork(u32 bits);
+void SetGcRest(s32 kb);
 /// The scripts' garbage collector (native_scripts.cpp ScriptGc): true = not this frame, a whole round ended lately and the heap has not grown
 [[nodiscard]] bool GcRests(s32 heap_kb);
 /// The collector ran: `finished` = the round ended, with `heap_kb` left

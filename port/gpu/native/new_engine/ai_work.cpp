@@ -3,7 +3,7 @@
 // with the check on, both run on the same input and the results are compared. One bit each (/new_engine?ai_work=bits):
 //   1  a name asked for before is found again without its list (0x01e45240). The game takes a lock and walks a chain of names with a text compare at each; we keep
 //      hash -> id, take a reference only on a name that is alive, and then compare hash, length and every byte. Anything else goes the game's way.
-//   2  the scripts' garbage collector (0x01d12950) rests after a whole round until the heap is 4 MB larger or 5 s have passed. The game goes round without end.
+//   2  the scripts' garbage collector (0x01d12950) rests after a whole round until the heap is a quarter (at least 4 MB) larger or 5 s have passed. The game goes round without end.
 //      Nothing to compare: what is freed is freed later.
 //   4  "the nearest polygon of the path mesh to this point" (0x019a1e20) asked again with the same point, box, smallest area and filter on an unchanged mesh is
 //      answered from the last time (83 % of the questions on the heaviest scene). Unchanged = the tiles of the box's grid cells (and one cell around) are the same
@@ -18,6 +18,7 @@
 
 #include "native/new_engine/ai_work.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -303,6 +304,7 @@ u64 PS4_SYSV_ABI FindNode(u64 table, u64 key) {
 
 // ---- the scripts' clean-up (called under the scripts' lock) ----
 s32 rest_until_kb = 0;
+std::atomic<s32> gc_rest_kb{0}; ///< (test) /new_engine?gc_rest_kb=; 0: a quarter of the scripts' memory, at least 4 MB
 std::chrono::steady_clock::time_point rested_since{};
 std::atomic<u64> c_gc_rests{0}, c_gc_rounds{0};
 } // namespace
@@ -315,11 +317,15 @@ bool GcRests(s32 heap_kb) {
     return true;
 }
 void GcRan(bool finished, s32 heap_kb) {
-    rest_until_kb = finished ? heap_kb + 4096 : 0;
+    const s32 set = gc_rest_kb.load(std::memory_order_relaxed);
+    rest_until_kb = finished ? heap_kb + (set != 0 ? set : std::max(4096, heap_kb / 4)) : 0; // (a quarter more; Lua itself lets the memory double)
     if (finished) {
         rested_since = std::chrono::steady_clock::now();
         c_gc_rounds.fetch_add(1, std::memory_order_relaxed);
     }
+}
+void SetGcRest(s32 kb) {
+    gc_rest_kb.store(kb, std::memory_order_relaxed);
 }
 void Switch(bool wanted) {
     on.store(wanted, std::memory_order_release);

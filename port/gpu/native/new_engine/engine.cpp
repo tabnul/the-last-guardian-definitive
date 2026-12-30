@@ -143,6 +143,9 @@ bool On() {
                 if (const auto it = p.find("rounds"); it != p.end()) {
                     Bodies::SetRounds(static_cast<u32>(std::strtoul(it->second.c_str(), nullptr, 0)));
                 }
+                if (const auto it = p.find("gc_rest_kb"); it != p.end()) {
+                    AiWork::SetGcRest(std::atoi(it->second.c_str()));
+                }
                 if (p.contains("bodies")) {
                     return Bodies::Places();
                 }
