@@ -658,6 +658,13 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "HksExecute",
+      "ghidra": "0x24a8e80",
+      "mode": "replace",
+      "handler": "new_engine_script_machine",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "ScriptWriteField",
       "ghidra": "0x1f5fff0",
       "mode": "replace",

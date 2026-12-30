@@ -35,6 +35,7 @@
 #include "native/new_engine/node_walks.h"
 #include "native/new_engine/plan.h"
 #include "native/new_engine/positions.h"
+#include "native/new_engine/script_machine.h"
 #include "native/new_engine/scripts.h"
 #include "native/new_engine/trico_modules.h"
 #include "native/new_engine/workers.h"
@@ -94,6 +95,7 @@ u64 PS4_SYSV_ABI RunGraph(u64 system, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u6
     }
     parts.store(wanted_parts.load(std::memory_order_relaxed), std::memory_order_release);
     Scripts::Switch(Has(Part::Scripts));
+    Machine::Switch(Has(Part::Machine));
     AiWork::Switch(Has(Part::Ai));
     AnimWork::Switch(Has(Part::Anim));
     Waits::Switch(Has(Part::Waits));
@@ -143,7 +145,7 @@ bool On() {
             LOG_WARNING(Core, "NEW ENGINE: our scheduler and our plan run the game step (TLG_NEW_ENGINE=1; an experiment, expect mistakes)");
         }
         if (std::getenv("TLG_NEW_ENGINE") != nullptr) { // (also with 0: the page's picture command, to compare with the game's way)
-            DebugServer::Register("/new_engine", "the new engine for the game step: report; ?order=game|safe|new, ?parts=bits (1 places, 4 slices, 8 main thread works, 16 deciding part of the animation (?decide_check=1: compare it with the game's), 32 bodies around the physics, 64 scripts, 128 the draw batches of SceneDraw), ?spin=us, ?main_spin=us (the main thread's seat alone), ?lengths=1 (how long the last 512 steps took; 0: and forget them), ?scene=1 (the counts of SceneDraw), ?step=1 (the tasks of the last step with their times), ?open=1 (every task with something open), ?check=1 (compare objects at rest; 2: ask the game for every animation answer as well), ?scene_check=1 (make the draw batches both ways and compare them), ?script_check=1 (compare every read of the scripts with the game's own), ?havok=1 (the rows of part 262144; 0: collect again), ?shot=path (the next picture)", [](const DebugServer::Params& p) {
+            DebugServer::Register("/new_engine", "the new engine for the game step: report; ?order=game|safe|new, ?parts=bits (1 places, 4 slices, 8 main thread works, 16 deciding part of the animation (?decide_check=1: compare it with the game's), 32 bodies around the physics, 64 scripts, 128 the draw batches of SceneDraw), ?spin=us, ?main_spin=us (the main thread's seat alone), ?lengths=1 (how long the last 512 steps took; 0: and forget them), ?scene=1 (the counts of SceneDraw), ?step=1 (the tasks of the last step with their times), ?open=1 (every task with something open), ?check=1 (compare objects at rest; 2: ask the game for every animation answer as well), ?scene_check=1 (make the draw batches both ways and compare them), ?script_check=1 (compare every read of the scripts with the game's own), ?machine_count=1 (part 1048576: count the scripts' commands), ?machine_check=1 (every command of our loop, then the game's on the same input), ?havok=1 (the rows of part 262144; 0: collect again), ?shot=path (the next picture)", [](const DebugServer::Params& p) {
                 if (const auto it = p.find("order"); it != p.end()) {
                     wanted_order.store(OrderFrom(it->second));
                 }
@@ -185,6 +187,12 @@ bool On() {
                 }
                 if (const auto it = p.find("script_check"); it != p.end()) {
                     Scripts::SetCheck(it->second == "1");
+                }
+                if (const auto it = p.find("machine_count"); it != p.end()) {
+                    Machine::SetCount(it->second == "1");
+                }
+                if (const auto it = p.find("machine_check"); it != p.end()) {
+                    Machine::SetCheck(it->second == "1");
                 }
                 if (const auto it = p.find("ai_check"); it != p.end()) {
                     AiWork::SetCheck(it->second == "1");
@@ -289,6 +297,9 @@ u64 FindHandler(const char* name) {
     if (const u64 h = Scripts::FindHandler(name); h != 0) {
         return h;
     }
+    if (const u64 h = Machine::FindHandler(name); h != 0) {
+        return h;
+    }
     if (const u64 h = AiWork::FindHandler(name); h != 0) {
         return h;
     }
@@ -324,7 +335,7 @@ nlohmann::json Report() {
     const Order o = WantedOrder();
     j["order"] = o == Order::Game ? "game" : o == Order::Safe ? "safe" : "new";
     j["parts"] = parts.load(), j["parts_wanted"] = wanted_parts.load(), j["runs_left_to_the_game"] = c_game_runs.load();
-    j["plan"] = Plan::Report(), j["workers"] = Workers::Report(), j["positions"] = Positions::Report(), j["bodies"] = Bodies::Report(), j["scripts"] = Scripts::Report();
+    j["plan"] = Plan::Report(), j["workers"] = Workers::Report(), j["positions"] = Positions::Report(), j["bodies"] = Bodies::Report(), j["scripts"] = Scripts::Report(), j["machine"] = Machine::Report();
     j["waits"] = Waits::Report();
     j["ai"] = AiWork::Report();
     j["animation"] = AnimWork::Report();
