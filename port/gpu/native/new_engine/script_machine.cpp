@@ -90,13 +90,15 @@ using LoopFn = u64(PS4_SYSV_ABI*)(u64 state, const u32* pc, s32 depth);
 using FieldFn = Two(PS4_SYSV_ABI*)(u64 state, u64 type, u64 object, u64 key_type, u64 key, const u32* pc, u64 hops);
 using GameFn = s32(PS4_SYSV_ABI*)(u64 state);
 using LengthFn = u32(PS4_SYSV_ABI*)(u64 table);
+using NextFn = Two(PS4_SYSV_ABI*)(u64 table, Value* key); ///< the value behind `key`; `key` becomes its key
 
 std::atomic<OneFn> one{nullptr};
 LoopFn game_loop = nullptr;
 FieldFn field_of_class = nullptr, field_of_object = nullptr;
 std::atomic<FieldFn> asked_of_class{nullptr}, asked_of_object{nullptr}; ///< where the copy calls for them: the same two, or the check's way there
 LengthFn table_length = nullptr;
-u64 next_of_list = 0;
+NextFn table_next = nullptr;
+u64 next_of_list = 0, next_of_table = 0, references = 0;
 
 std::atomic<bool> on{false}, failed{false};
 std::atomic<u32> mode{0}; ///< 1 count, 2 check
@@ -323,10 +325,10 @@ template <How how>
 MACHINE __attribute__((noinline)) u64 Run(const u64 L, const u32* pc, s64 depth, Stop* stop) {
     static const void* const ways[Kinds] = {
         &&getfield, &&test, &&call_script, &&call_game, &&equal, &&equal, &&getglobal, &&move, &&self, &&leave, &&gettable_s, &&gettable_n, &&copy, &&loadbool, &&tforloop, &&setfield, // 0
-        &&settable_s, &&settable_s, &&copy, &&copy, &&copy, &&copy, &&copy, &&copy, &&copy, &&loadk, &&loadnil, &&copy, &&jump, &&copy, &&copy, &&copy, // 16
+        &&settable_s, &&settable_s, &&settable_n, &&settable_n, &&copy, &&copy, &&tailcall_script, &&copy, &&copy, &&loadk, &&loadnil, &&setglobal, &&jump, &&copy, &&copy, &&copy, // 16
         &&copy, &&copy, &&copy, &&copy, &&copy, &&copy, &&getupvalue, &&setupvalue, &&add, &&add, &&subtract, &&subtract, &&multiply, &&multiply, &&divide, &&divide, // 32
-        &&modulo, &&modulo, &&copy, &&copy, &&copy, &&copy, &&negate, &&length, &&less, &&less, &&less_equal, &&less_equal, &&copy, &&testset, &&forprep, &&forloop, // 48
-        &&copy, &&copy, &&copy, &&copy, &&copy, &&call_script, &&setupvalue, &&test, &&negate, &&getfield, &&setfield, &&copy, &&copy, &&copy, &&copy, &&copy, // 64
+        &&modulo, &&modulo, &&copy, &&copy, &&copy, &&minus, &&negate, &&length, &&less, &&less, &&less_equal, &&less_equal, &&copy, &&testset, &&forprep, &&forloop, // 48
+        &&copy, &&copy, &&copy, &&copy, &&tailcall_script, &&call_script, &&setupvalue, &&test, &&negate, &&getfield, &&setfield, &&copy, &&copy, &&copy, &&copy, &&copy, // 64
         &&copy, &&copy, &&copy, &&copy, &&copy, &&copy, &&copy, &&copy, &&copy, &&copy, &&copy, &&getglobal_mem, &&copy, &&copy, &&copy, &&copy, // 80
         &&copy, &&copy, &&copy, &&copy, &&copy, &&copy, &&copy, &&copy, &&copy, &&copy, &&copy, &&copy, &&copy, &&copy, &&copy, &&copy, // 96
         &&copy, &&copy, &&copy, &&copy, &&copy, &&copy, &&copy, &&copy, &&copy, &&copy, &&copy, &&copy, &&copy, &&copy, &&copy, &&copy, // 112
@@ -541,6 +543,33 @@ settable_s : { // the same with a key from a register
     SetEntry(in.v, at, what);
     NEXT;
 }
+setglobal : {
+    const u64 globals = R<u64>(function + 0x18);
+    if (!USUAL(R<u64>(globals + 0x10) == 0 && R<u32>(globals + 0x1c) != 0xffffffffu && R<u32>(G + 0xb8) != 1)) {
+        goto copy;
+    }
+    const u64 at = Find(globals, String, constants[WIDE(i)].v);
+    if (!USUAL(at != 0)) {
+        goto copy;
+    }
+    SetEntry(globals, at, base + A);
+    NEXT;
+}
+settable_n : { // a place inside the table's list (0x01e9f820; no new stamp). A list that starts with one certain text belongs to the game (its references): the game checks more there
+    const Value in = base[A];
+    const Value *const key = VALUE_B, *const what = VALUE_C;
+    if (!USUAL(Is(in.type) == Table && Is(key->type) == Number && R<u64>(in.v + 0x10) == 0 && R<u32>(G + 0xb8) != 1)) {
+        goto copy;
+    }
+    const float x = Float(key);
+    const u32 n = static_cast<u32>(_mm_cvttss_si32(_mm_set_ss(x)));
+    Value* const list = R<Value*>(in.v + 0x28);
+    if (!USUAL(static_cast<s32>(n) > 0 && static_cast<float>(static_cast<s32>(n)) == x && n - 1 < R<u32>(in.v + 0x30) && list->v != references)) {
+        goto copy;
+    }
+    Put(list + (n - 1), what->type, what->v);
+    NEXT;
+}
 setupvalue : {
     if (!USUAL(R<u32>(G + 0xb8) != 1)) {
         goto copy;
@@ -557,9 +586,23 @@ length : {
     PutNumber(base + A, static_cast<float>(static_cast<s64>(static_cast<u32>(table_length(v.v)))));
     NEXT;
 }
-tforloop : { // one step of ipairs inside the table's list (0x01ea13e0)
+tforloop : { // one step of ipairs inside the table's list (0x01ea13e0) or of pairs (0x01ea21f0)
     Value* const f = base + A;
-    if (!USUAL(C == 2 && Is(f->type) == GameFunction && R<u64>(f->v + 0x10) == next_of_list && Is(f[1].type) == Table)) {
+    if (!USUAL(C == 2 && Is(f->type) == GameFunction && Is(f[1].type) == Table)) {
+        goto copy;
+    }
+    const u64 step = R<u64>(f->v + 0x10);
+    if (step == next_of_table) {
+        const Two got = table_next(f[1].v, f + 2);
+        if (Is(static_cast<u32>(got.type)) == Nil) {
+            f[2].type = Nil;
+        }
+        Copy(f + 3, f + 2);
+        Put(f + 4, static_cast<u32>(got.type), got.v);
+        pc += Is(f[3].type) != Nil ? WIDE(*pc) - 0xfffe : 1;
+        NEXT;
+    }
+    if (!USUAL(step == next_of_list)) {
         goto copy;
     }
     const u32 n = static_cast<u32>(_mm_cvttss_si32(_mm_set_ss(Float(f + 2))));
@@ -592,6 +635,14 @@ test : {
     const Value v = base[A];
     const u32 yes = Is(v.type) != Nil && !(Is(v.type) == Bool && static_cast<u32>(v.v) == 0) ? 1 : 0;
     JUMP_IF(yes == C);
+    NEXT;
+}
+minus : {
+    const Value* const x = base + B;
+    if (!USUAL(Is(x->type) == Number)) {
+        goto copy;
+    }
+    PutNumber(base + A, std::bit_cast<float>(static_cast<u32>(x->v) ^ 0x80000000u));
     NEXT;
 }
 negate : {
@@ -710,6 +761,31 @@ call_script : {
     W<Value*>(L + 0x48, base + room);
     function = to, constants = R<const Value*>(to + 0x21), pc = R<const u32*>(to + 0x29);
     ++depth;
+    NEXT;
+}
+tailcall_script : { // the called function takes the place of the running one
+    const Value* from = base + A;
+    if (!USUAL(Is(from->type) == ScriptFunction && B != 0 && (R<u8>(function + 0x20) == 0 || R<u64>(L + 0x68) == 0))) {
+        goto copy;
+    }
+    const u64 to = from->v;
+    const u32 room = R<u16>(to + 0x31), wanted = R<u8>(to + 0x34);
+    Record* const r = R<Record*>(L + 0x28);
+    Value* const start = base - r->further;
+    Value* put = start - 1;
+    if (!USUAL((R<u8>(to + 0x33) & 2) == 0 && R<u64>(L + 0x58) >= reinterpret_cast<u64>(put + B + room + 1))) {
+        goto copy;
+    }
+    ++r->a, r->further = 0;
+    for (const Value* const last = from + B; from != last;) {
+        Copy(put++, from++);
+    }
+    base = start;
+    for (Value* const last = base + wanted; put < last; ++put) {
+        put->type = Nil;
+    }
+    W<Value*>(L + 0x50, base), W<Value*>(L + 0x48, base + room);
+    function = to, constants = R<const Value*>(to + 0x21), pc = R<const u32*>(to + 0x29);
     NEXT;
 }
 call_game : {
@@ -1038,6 +1114,20 @@ MACHINE __attribute__((noinline)) u64 RunChecked(u64 L, const u32* pc, s64 depth
         if (kind == 39 || kind == 70) {
             v.memory.Add(R<u64>(R<u64>(base[-1].v + 0x38 + 8ull * (command >> 17 & 0xff)) + 0x20), 0x10);
         }
+        if (kind == 27) {
+            const u64 globals = R<u64>(base[-1].v + 0x18);
+            v.memory.Add(globals, 0x40);
+            if (const u64 entry = Find(globals, String, R<const Value*>(base[-1].v + 0x21)[command >> 8 & 0x1ffff].v); entry != 0) {
+                v.memory.Add(entry, 0x20);
+            }
+        }
+        if ((kind == 18 || kind == 19) && Is(f.type) == Table) {
+            const Value* const from = kind == 18 ? base : R<const Value*>(base[-1].v + 0x21);
+            v.memory.Add(f.v, 0x40);
+            if (const u32 n = static_cast<u32>(_mm_cvttss_si32(_mm_set_ss(Float(from + (command >> 17 & 0xff))))) - 1; n < R<u32>(f.v + 0x30)) {
+                v.memory.Add(R<u64>(f.v + 0x28) + 16ull * n, 0x10);
+            }
+        }
         if (((kind >= 15 && kind <= 17) || kind == 74) && Is(f.type) == Table) {
             const Value* const from = kind == 16 ? base : R<const Value*>(base[-1].v + 0x21);
             const u64 table = f.v, key = from[command >> 17 & 0xff].v;
@@ -1144,6 +1234,7 @@ void Switch(bool wanted) {
         field_of_class = reinterpret_cast<FieldFn>(Global(FieldOfClass)), field_of_object = reinterpret_cast<FieldFn>(Global(FieldOfObject));
         Point();
         table_length = reinterpret_cast<LengthFn>(Global(0x01ea24e0)), next_of_list = Global(0x01ea13e0);
+        table_next = reinterpret_cast<NextFn>(Global(0x01e85ba0)), next_of_table = Global(0x01ea21f0), references = Global(0x069f4200);
         if (game_loop == nullptr || !MakeCopy()) {
             failed.store(true);
             return;
