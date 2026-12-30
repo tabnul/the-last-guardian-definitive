@@ -2942,22 +2942,35 @@ void GiveAside(Item item, u32 lane = 0) {
     }
 }
 std::atomic<u64> c_waves{0};
+/// The kept jobs of a side lane go to its thread, all at once: one lock and at most one wake-up
+void HandOver(u32 lane) {
+    AsideStage& a = asides[lane];
+    Worker& w = aside_workers[lane];
+    bool wake = false;
+    {
+        std::scoped_lock lock{w.m};
+        for (const AsideStage::Kept& k : a.kept) {
+            w.items.push_back(k.item);
+        }
+        wake = w.waiting;
+    }
+    a.kept.clear();
+    if (wake) {
+        w.cv.notify_one();
+    }
+}
 void CloseParcel(u32 lane = 0) {
     AsideStage& a = asides[lane];
     if (!a.parcel) {
         return;
     }
     a.parcel = false;
-    if (!a.kept.empty()) { // what does not need each other stands together: a wave of jobs, one wait, the next wave
+    if (a.waves && !a.kept.empty()) { // what does not need each other stands together: a wave of jobs, one wait, the next wave
         std::stable_sort(a.kept.begin(), a.kept.end(), [](const AsideStage::Kept& x, const AsideStage::Kept& y) { return std::tie(x.wave, x.kind, x.program) < std::tie(y.wave, y.kind, y.program); });
         c_waves.fetch_add(a.kept.back().wave + 1, std::memory_order_relaxed);
-        std::scoped_lock lock{aside_workers[lane].m};
-        for (const AsideStage::Kept& k : a.kept) {
-            aside_workers[lane].items.push_back(k.item);
-        }
-        a.kept.clear();
     }
-    GiveAside({nullptr, a.value, a.number, a.need, a.other}, lane);
+    a.kept.push_back({0, 0, 0, {nullptr, a.value, a.number, a.need, a.other}});
+    HandOver(lane);
     sides[lane].closed.store(a.number, std::memory_order_release);
     sides[lane].parcels.fetch_add(1, std::memory_order_relaxed);
     c_aside_parcels.fetch_add(1, std::memory_order_relaxed);
@@ -3090,8 +3103,75 @@ struct Touch {
     u32 wave = 0;       ///< (a side lane) which wave of that parcel
 };
 struct Memory {
-    boost::container::small_vector<Touch, 3> lane[1 + SideLanes]; ///< 0 main, 1 and 2 the side lanes
-    u64 seen = 0, main_used = 0, main_wrote = 0;                  ///< the newest submission then: used at all; by the main lane; written by it (kept for some hundred submissions)
+    std::array<u64, 1 + SideLanes> last{}, wrote{}; ///< the newest use and the newest write of each lane (0 main, 1 and 2 the side lanes): most questions end here
+    u64 handle = 0, seen = 0;                       ///< `seen`: the newest submission when it was used at all (0: never before)
+    boost::container::small_vector<Touch, 2> lane[1 + SideLanes];
+};
+/// Handle -> Memory: open addressing, the records stay where they are
+struct MemoryTable {
+    struct Slot {
+        u64 key;
+        Memory* memory;
+    };
+    std::vector<Slot> slots = std::vector<Slot>(1 << 14);
+    std::deque<Memory> store;
+    std::vector<Memory*> free;
+    size_t used = 0;
+    static size_t Hash(u64 key) {
+        return static_cast<size_t>((key >> 4 ^ key >> 36) * 0x9e3779b97f4a7c15ull >> 32);
+    }
+    Memory& operator[](u64 key) {
+        const size_t mask = slots.size() - 1;
+        size_t i = Hash(key) & mask;
+        for (; slots[i].key != 0; i = (i + 1) & mask) {
+            if (slots[i].key == key) {
+                return *slots[i].memory;
+            }
+        }
+        if (2 * (used + 1) > slots.size()) {
+            Rebuild(slots.size() * 2);
+            return (*this)[key];
+        }
+        Memory* m = nullptr;
+        if (!free.empty()) {
+            m = free.back(), free.pop_back();
+            *m = Memory{};
+        } else {
+            m = &store.emplace_back();
+        }
+        m->handle = key;
+        slots[i] = {key, m};
+        ++used;
+        return *m;
+    }
+    void Rebuild(size_t size) {
+        std::vector<Slot> old(size);
+        old.swap(slots);
+        const size_t mask = slots.size() - 1;
+        for (const Slot& s : old) {
+            if (s.key != 0) {
+                size_t i = Hash(s.key) & mask;
+                while (slots[i].key != 0) {
+                    i = (i + 1) & mask;
+                }
+                slots[i] = s;
+            }
+        }
+    }
+    template <class F>
+    void EraseIf(F&& gone) {
+        for (Slot& s : slots) {
+            if (s.key != 0 && gone(*s.memory)) {
+                free.push_back(s.memory);
+                s = {};
+                --used;
+            }
+        }
+        Rebuild(slots.size()); // (the rows of slots behind the erased ones close up)
+    }
+    void clear() {
+        EraseIf([](const Memory&) { return true; });
+    }
 };
 struct Placed { ///< a pass a runner records, whose memory is not known yet
     u64 value;
@@ -3102,7 +3182,7 @@ struct Finished {
     u32 label;
     std::vector<Use> uses;
 };
-std::unordered_map<u64, Memory> memory;
+MemoryTable memory;
 constexpr u64 Remembered = 800; ///< submissions (some hundred pictures) the main lane's uses count for a pass that is still being recorded
 std::vector<Placed> placed;
 std::mutex finished_mutex;
@@ -3121,6 +3201,10 @@ struct Why {
     u64 n = 0;
 };
 std::mutex why_mutex;
+/// (counters with one writer: no locked instruction)
+void Count(std::atomic<u64>& c, u64 n = 1) {
+    c.store(c.load(std::memory_order_relaxed) + n, std::memory_order_relaxed);
+}
 std::map<std::tuple<u32, u64, u64>, u64> why; ///< (what waited: 0 main for side, 1 side for main; the job's program or kind of work; the memory) -> times
 
 bool On() {
@@ -3132,15 +3216,9 @@ u32 LaneOf(u64 program) {
     const auto it = map.find(program);
     return it != map.end() ? it->second : 0u;
 }
-/// Memory the card never writes, or whose contents nobody means
-bool Ignored(u64 handle) {
-    return handle == 0 || handle == reinterpret_cast<u64>(static_cast<VkBuffer>(HostRingBuffer())) || handle == reinterpret_cast<u64>(static_cast<VkBuffer>(null_buffer.buffer));
-}
 void Note(Memory& known, u32 lane, const Use& u, u64 at, u32 wave = 0) {
     known.seen = lane == 0 ? std::max(known.seen, at) : std::max<u64>(next_value.load(std::memory_order_relaxed), 1);
-    if (lane == 0) {
-        known.main_used = std::max(known.main_used, at), known.main_wrote = u.write ? std::max(known.main_wrote, at) : known.main_wrote;
-    }
+    known.last[lane] = std::max(known.last[lane], at), known.wrote[lane] = u.write ? std::max(known.wrote[lane], at) : known.wrote[lane];
     auto& list = known.lane[lane];
     if (list.size() == 1 && list[0].begin == u.begin && list[0].end == u.end && list[0].write == u.write) { // (the usual case)
         list[0].wave = list[0].at == at ? std::max(list[0].wave, wave) : wave; // (reads of one parcel in several waves: a later write comes after the last)
@@ -3166,29 +3244,28 @@ void Note(Memory& known, u32 lane, const Use& u, u64 at, u32 wave = 0) {
     }
     list.push_back({u.begin, u.end, at, u.write, wave});
 }
-/// The newest use of `lane` that the job has to come after (0: none)
-u64 After(u32 lane, u64* by) {
-    u64 at = 0;
+/// The newest use of `lane` that the job has to come after, when that is newer than `floor` (what is waited for anyway); else `floor`
+u64 After(u32 lane, u64 floor, u64* by) {
+    u64 at = floor;
     for (size_t i = 0; i < uses.size(); ++i) {
+        const Memory* const m = where[i];
         const Use& u = uses[i];
-        if (where[i] == nullptr) {
-            continue;
-        }
-        for (const Touch& t : where[i]->lane[lane]) {
-            if (t.at > at && (u.write || t.write) && t.begin < u.end && u.begin < t.end) {
-                at = t.at, *by = u.handle;
+        if (m != nullptr && (u.write ? m->last[lane] : m->wrote[lane]) > at) {
+            for (const Touch& t : m->lane[lane]) {
+                if (t.at > at && (u.write || t.write) && t.begin < u.end && u.begin < t.end) {
+                    at = t.at, *by = u.handle;
+                }
             }
         }
-        if (lane == 0) {
-            for (const Placed& p : placed) {
-                if (p.value <= at) {
-                    continue;
-                }
-                // what it uses is not known yet: memory the main lane used in the last pictures counts, and memory nobody has used before
-                const Memory& m = *where[i];
-                if (m.seen == 0 || (m.main_used + Remembered > p.value && (u.write || m.main_wrote + Remembered > p.value))) {
-                    at = p.value, *by = u.handle;
-                }
+    }
+    if (lane != 0) {
+        return at;
+    }
+    for (const Placed& p : placed) { // what these use is not known yet: memory the main lane used in the last pictures counts, and memory nobody has used before
+        for (size_t i = 0; p.value > at && i < uses.size(); ++i) {
+            const Memory* const m = where[i];
+            if (m != nullptr && (m->seen == 0 || ((uses[i].write ? m->last[0] : m->wrote[0]) != 0 && (uses[i].write ? m->last[0] : m->wrote[0]) + Remembered > p.value))) {
+                at = p.value, *by = uses[i].handle;
             }
         }
     }
@@ -3198,7 +3275,7 @@ u64 After(u32 lane, u64* by) {
 u32 WaveOf(u32 lane, u64 number) {
     u32 wave = 0;
     for (size_t i = 0; i < uses.size(); ++i) {
-        if (where[i] == nullptr) {
+        if (where[i] == nullptr || where[i]->last[lane] != number) {
             continue;
         }
         for (const Touch& t : where[i]->lane[lane]) {
@@ -3243,14 +3320,14 @@ void Prune() {
             asides[l].pending = asides[l].waited = over[1 + l];
         }
     }
-    std::erase_if(memory, [&](auto& e) {
+    memory.EraseIf([&](Memory& e) {
         bool empty = true;
         for (u32 l = 0; l < over.size(); ++l) {
-            auto& list = e.second.lane[l];
+            auto& list = e.lane[l];
             list.erase(std::remove_if(list.begin(), list.end(), [&](const Touch& t) { return t.at <= over[l]; }), list.end());
             empty &= list.empty();
         }
-        return empty && e.second.seen + Remembered < done;
+        return empty && e.seen + Remembered < done;
     });
 }
 /// The main lane, or side lane `from`, comes after everything the side lanes have so far
@@ -3276,7 +3353,13 @@ bool Place(std::unique_ptr<Job>& job) {
         was_on = true, memory.clear(), placed.clear();
         wall = open_worker != nullptr ? open_value : next_value.load(std::memory_order_relaxed);
     }
-    const u64 t0 = SteadyNs();
+    static u32 timed = 0;
+    const u64 t0 = (++timed & 15) == 0 ? SteadyNs() : 0; // (one job in 16 is timed)
+    const auto took = [t0] {
+        if (t0 != 0) {
+            Count(c_ns, 16 * (SteadyNs() - t0));
+        }
+    };
     TakeFinished();
     static u32 since_prune = 0;
     if (++since_prune >= 8192 && open_worker == nullptr) { // (between two submissions of the main lane: the next one waits for what is forgotten)
@@ -3300,22 +3383,21 @@ bool Place(std::unique_ptr<Job>& job) {
         c_unsaid.fetch_add(1, std::memory_order_relaxed);
         AfterAllSides();
         wall_here = true;
-        c_main[kind].fetch_add(1, std::memory_order_relaxed);
-        c_ns.fetch_add(SteadyNs() - t0, std::memory_order_relaxed);
+        Count(c_main[kind]);
+        took();
         return false;
     }
     const u64 ring = reinterpret_cast<u64>(static_cast<VkBuffer>(ring_buffer.buffer)), nothing = reinterpret_cast<u64>(static_cast<VkBuffer>(null_buffer.buffer));
     for (const Use& u : uses) {
         where.push_back(u.handle == 0 || u.handle == ring || u.handle == nothing ? nullptr : &memory[u.handle]);
     }
-    const std::array<u64, 1 + SideLanes> after{After(0, &by_main), After(1, &by_side[0]), After(2, &by_side[1])};
     u32 lane = 0;
     if (job->locked && job->query == 0 && !job->graphics_only && job->queue != QuestionQueue) {
         if (w == Work::Dispatch) {
             lane = LaneOf(job->Program());
         } else if (w == Work::Copy || w == Work::CopyBuffer || w == Work::CopyGds || w == Work::Fill || w == Work::UploadCpuWritten) { // a copy goes where its memory is used
-            lane = after[1] != 0 ? 1 : after[2] != 0 ? 2 : 0;
-            if (open_worker != nullptr && after[0] == open_value) { // (its other end is in the open submission of the main lane: there)
+            lane = After(1, 0, &by_side[0]) != 0 ? 1 : After(2, 0, &by_side[1]) != 0 ? 2 : 0;
+            if (lane != 0 && open_worker != nullptr && After(0, 0, &by_main) == open_value) { // (its other end is in the open submission of the main lane: there)
                 lane = 0;
             }
         }
@@ -3327,7 +3409,7 @@ bool Place(std::unique_ptr<Job>& job) {
     if (lane != 0) {
         const u32 l = lane - 1, o = l ^ 1;
         AsideStage& a = asides[l];
-        const u64 after_main = std::max(after[0], wall), after_other = std::max(after[1 + o], over_side[o]);
+        const u64 after_main = After(0, std::max(a.need, wall), &by_main), after_other = After(1 + o, std::max(a.other, over_side[o]), &by_side[o]);
         if (after_main > a.need || after_other > a.other) {
             CloseParcel(l);
             if (after_other > a.other && asides[o].parcel && after_other == asides[o].number) {
@@ -3356,30 +3438,29 @@ bool Place(std::unique_ptr<Job>& job) {
             }
         }
         ++a.jobs;
-        c_side[kind].fetch_add(1, std::memory_order_relaxed);
+        Count(c_side[kind]);
         const u64 program = job->Program();
         const Item item{job.release(), a.value, a.number, a.need, a.other};
-        if (waves) {
-            a.kept.push_back({wave, kind, program, item});
-        } else {
-            GiveAside(item, l);
+        a.kept.push_back({wave, kind, program, item});
+        if (!waves && a.kept.size() >= 64) { // (their order is the calls': what is there can be recorded already)
+            HandOver(l);
         }
-        c_aside_jobs.fetch_add(1, std::memory_order_relaxed);
-        c_ns.fetch_add(SteadyNs() - t0, std::memory_order_relaxed);
+        Count(c_aside_jobs);
+        took();
         return true;
     }
     for (u32 l = 0; l < SideLanes; ++l) {
-        if (after[1 + l] > asides[l].waited) {
-            if (asides[l].parcel && after[1 + l] == asides[l].number) {
+        if (const u64 after_side = After(1 + l, asides[l].waited, &by_side[l]); after_side > asides[l].waited) {
+            if (asides[l].parcel && after_side == asides[l].number) {
                 CloseParcel(l);
             }
             Because(0, *job, by_side[l]);
-            AsideWaitFor(after[1 + l], l);
+            AsideWaitFor(after_side, l);
         }
     }
     note = true;
-    c_main[kind].fetch_add(1, std::memory_order_relaxed);
-    c_ns.fetch_add(SteadyNs() - t0, std::memory_order_relaxed);
+    Count(c_main[kind]);
+    took();
     return false;
 }
 /// ... and its submission is open
@@ -3413,8 +3494,13 @@ void PassPlaced() {
 /// (the runner) what its jobs use, by handle
 struct Gather {
     bool on = false;
-    std::vector<Use> scratch;
-    std::unordered_map<u64, Use> all[2]; ///< read, written
+    std::vector<Use> scratch, all;
+    struct Slot {
+        u64 key;
+        u32 turn, index;
+    };
+    std::vector<Slot> slots = std::vector<Slot>(1 << 13);
+    u32 turn = 1; ///< (a slot of an older turn is empty)
     void Add(const Job& job) {
         if (!on) {
             return;
@@ -3428,13 +3514,36 @@ struct Gather {
         for (const Transition& t : job.transitions) {
             scratch.push_back(ImageUse(t.image, true));
         }
+        const u64 ring = reinterpret_cast<u64>(static_cast<VkBuffer>(ring_buffer.buffer)), nothing = reinterpret_cast<u64>(static_cast<VkBuffer>(null_buffer.buffer));
         for (const Use& u : scratch) {
-            if (Ignored(u.handle)) {
+            if (u.handle == 0 || u.handle == ring || u.handle == nothing) {
                 continue;
             }
-            const auto [it, fresh] = all[u.write ? 1 : 0].try_emplace(u.handle, u);
-            if (!fresh) {
-                it->second.begin = std::min(it->second.begin, u.begin), it->second.end = std::max(it->second.end, u.end);
+            const u64 key = u.handle << 1 | (u.write ? 1 : 0);
+            const size_t mask = slots.size() - 1;
+            size_t i = MemoryTable::Hash(key << 3) & mask;
+            while (slots[i].turn == turn && slots[i].key != key) {
+                i = (i + 1) & mask;
+            }
+            if (slots[i].turn != turn) {
+                slots[i] = {key, turn, static_cast<u32>(all.size())};
+                all.push_back(u);
+                if (2 * all.size() > slots.size()) {
+                    std::vector<Slot> more(slots.size() * 2);
+                    more.swap(slots);
+                    for (const Slot& s : more) {
+                        if (s.turn == turn) {
+                            size_t k = MemoryTable::Hash(s.key << 3) & (slots.size() - 1);
+                            while (slots[k].turn == turn) {
+                                k = (k + 1) & (slots.size() - 1);
+                            }
+                            slots[k] = s;
+                        }
+                    }
+                }
+            } else {
+                Use& known = all[slots[i].index];
+                known.begin = std::min(known.begin, u.begin), known.end = std::max(known.end, u.end);
             }
         }
     }
@@ -3442,13 +3551,9 @@ struct Gather {
         if (!on) {
             return;
         }
-        Finished f{value, label, {}};
-        for (auto& m : all) {
-            for (const auto& [handle, u] : m) {
-                f.uses.push_back(u);
-            }
-            m.clear();
-        }
+        Finished f{value, label, std::move(all)};
+        all.clear();
+        ++turn;
         std::scoped_lock lock{finished_mutex};
         finished.push_back(std::move(f));
         any_finished.store(true, std::memory_order_release);
