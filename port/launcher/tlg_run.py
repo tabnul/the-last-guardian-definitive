@@ -1584,9 +1584,17 @@ def game_running():
             out = subprocess.run(['tasklist', '/FI', f'IMAGENAME eq {PROBE.name}', '/NH'], capture_output=True,
                                  text=True, timeout=10, creationflags=NO_WINDOW).stdout
             return PROBE.name.lower() in out.lower()
-        return subprocess.run(['pgrep', '-x', PROBE.name], capture_output=True, timeout=10).returncode == 0
+        found = subprocess.run(['pgrep', '-x', PROBE.name], capture_output=True, text=True, timeout=10).stdout.split()
     except (OSError, subprocess.SubprocessError):
         return False
+    import savemanager
+    for pid in found:       # the launcher reads a .zar game with the same program: that is not the game
+        try:
+            if not savemanager.is_zar_helper(Path(f'/proc/{pid}/cmdline').read_bytes()):
+                return True
+        except OSError:     # gone already
+            pass
+    return False
 
 
 def build_info():

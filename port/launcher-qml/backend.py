@@ -56,16 +56,16 @@ QUALITY = [
     ("high", "High", dict(QUALITY_DEFAULTS)),
     ("ultra", "Ultra", {**QUALITY_DEFAULTS, "shadow_scale": 2}),
 ]
-# One entry more (issue 88): the look for graphics inside the processor and with it 1280x720 drawn at half, FSR 3.1 and 30 FPS (preset_share
+# One entry more (issue 88): the look for graphics inside the processor and with it 1280x720 drawn at half, FSR 3.1, 30 FPS and no VSync (preset_share
 # LAPTOP_*). It touches more than the rows above, so what it changed is kept and comes back when another quality is picked.
 LAPTOP = ("laptop", "Laptop 720p")
 # Engine mode (issue 88, tlg.ini engine_preset, read at the start): how the engine spreads its work, never the look. Automatic: by the graphics card in use
 ENGINE_MODES = [("auto", "Automatic"), ("dedicated", "Dedicated card"), ("integrated", "Integrated graphics")]
 # Three of them also have their own row (Advanced settings): key -> [(value, label), ...]. Changing one may turn the quality to Custom
 QUALITY_ROWS = {
-    "shadow_scale": [("0", "Low (1024)"), ("1", "Medium (2048)"), ("2", "High (4096)")],
+    "shadow_scale": [("0", "1024"), ("1", "2048"), ("2", "4096")],
     "aniso": [("0", "Game"), ("2", "2×"), ("4", "4×"), ("8", "8×"), ("16", "16×")],
-    "grass_smooth": [("0", "Every 4th frame (game)"), ("1", "Every frame")],
+    "grass_smooth": [("0", "Every 4th frame"), ("1", "Every frame")],
 }
 # keys kept in tlg.ini (the game's own file, also changed by the in-game menu); everything else is in settings.json
 INI_KEYS = ("aa", "upscaler", "preset", "frame_generation")
@@ -95,9 +95,7 @@ class Launcher(QObject):
         self._merge_offer = {}    # base + update found in two folders: what merging them would do (game_merge.py)
         self._revision = 0        # bumped when the resolution or the anti-aliasing changes (the upscaling row reads both)
         self._art_lock = threading.Lock()
-        self.refresh_status()
-        self.load_art()
-        threading.Thread(target=self._check_running, daemon=True).start()
+        threading.Thread(target=self._first_look, daemon=True).start()
 
     # ---------------------------------------------------------------- the game's own pictures (never shipped)
     ART_DIR = tlg_run.config_path().parent / "art"
@@ -197,9 +195,20 @@ class Launcher(QObject):
     def _set_busy(self, on):
         self._busy = on; self.busyChanged.emit()
 
-    def _check_running(self):
-        if tlg_run.game_running():
+    def _first_look(self):
+        """Is the game running already? Asked before anything reads the game folder: a .zar is read by the game's own program, and Windows'
+        process list does not tell the two apart. While it runs Play stays off; when it ends the launcher is as if just opened."""
+        running = tlg_run.game_running()
+        if running:
             self._set_busy(True); self._set_status("The game is already running")
+        self.load_art()
+        if not running:
+            self.refresh_status()
+            return
+        while os.name != "nt" and tlg_run.game_running():
+            time.sleep(2)
+        if os.name != "nt":
+            self._set_busy(False); self.refresh_status()
 
     def refresh_status(self):
         """Checks the game folder in the background (game_check: missing files, the update, cut-off archives, the version,

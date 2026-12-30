@@ -80,6 +80,8 @@ ApplicationWindow {
                     Text {
                         anchors.centerIn: parent
                         text: cell.modelData[1]
+                        // a wider system font (Linux) or a long label: smaller, instead of running into the next one
+                        width: cell.width - 6; horizontalAlignment: Text.AlignHCenter; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 9
                         font.pixelSize: 13
                         color: cell.index === seg.current ? theme.text : theme.dim
                         opacity: cell.usable ? 1 : 0.35

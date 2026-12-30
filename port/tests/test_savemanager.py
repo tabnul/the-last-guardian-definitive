@@ -438,5 +438,14 @@ class MemorySaveTests(Base):
         self.assertTrue(save_backup.list_backups(self.user))   # the safety copy was made first
 
 
+class ZarHelper(unittest.TestCase):
+    def test_the_reader_of_a_zar_is_not_the_game(self):
+        """The launcher reads a .zar with the game's own program: it must not take that for a running game."""
+        self.assertTrue(sm.is_zar_helper(b'/x/tlg-probe\0--zar-serve\0/games/tlg.zar\0'))
+        self.assertTrue(sm.is_zar_helper(b'/x/tlg-probe\0--zar-pack\0a\0b\0'))
+        self.assertFalse(sm.is_zar_helper(b'/x/tlg-probe\0/x/boot-linked.bin\0--app0\0/games/tlg.zar\0'))
+        self.assertFalse(sm.is_zar_helper(b''))
+
+
 if __name__ == '__main__':
     unittest.main()
