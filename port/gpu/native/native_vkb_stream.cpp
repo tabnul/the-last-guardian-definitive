@@ -495,7 +495,7 @@ constexpr u8 QuestionQueue = 1;
 // Lifetimes: a parcel counts as part of the submission `cover` that is open when it begins or comes next (aside_needs): a submission is done when it and those parcels are.
 constexpr u32 AsideRing = 1024;
 constexpr u32 AsideThread = 0xf0; ///< WorkerThread's index for the side lanes' threads: + the lane
-constexpr u32 SideLanes = 2; ///< issue 91: 0 the picture effects / what prepares the next picture, 1 particles and fog. Each its own queue, thread and row of parcels
+constexpr u32 SideLanes = 2; ///< issue 91: 0 the picture effects / what prepares the next picture and fog, 1 particles (long, and needed late: nothing else may stand behind them). Each its own queue, thread and row of parcels
 struct SideQueue {
     vk::Semaphore timeline{};
     std::array<std::atomic<u64>, AsideRing> waits{}; ///< [value of a submission] the parcel it waits for on the card (0: none)

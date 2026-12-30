@@ -1,6 +1,6 @@
-// The light tasks of the card (issue 91): these compute shaders go to the side lane. Program hash, side lane (1: what prepares the next picture; 2: particles, fog, rain) (the shader file's own), by family. Made by documents/tools/new-engine from the shader list.
+// The light tasks of the card (issue 91): these compute shaders go to the side lane. Program hash, side lane (1: what prepares the next picture; 2: particles) (the shader file's own), by family. Made by documents/tools/new-engine from the shader list.
 // cs_ambientlighting_cs_ambientlighting
-    {0x00000000270e7baaull, 2},
+    {0x00000000270e7baaull, 1},
 // cs_backfacecull_cs_backfacecull
     {0x000000001cd34765ull, 1}, {0x00000000a718020cull, 1},
 // cs_backfacecull_cs_backfacecullclearindirectdrawarg
@@ -90,12 +90,12 @@
 // cs_wet_cs_wetintersect
     {0x0000000007d8296dull, 1},
 // fogvolume_cs_fogvolume
-    {0x00000000cd3a202aull, 2},
+    {0x00000000cd3a202aull, 1},
 // lightvolume_cs_clearlightvolume
-    {0x00000000576b40daull, 2},
+    {0x00000000576b40daull, 1},
 // lightvolume_cs_lightvolume
-    {0x000000003eee2e7bull, 2}, {0x00000000572b61b9ull, 2}, {0x00000000759de64bull, 2}, {0x00000000c23464deull, 2}, {0x00000000e730f2caull, 2},
+    {0x000000003eee2e7bull, 1}, {0x00000000572b61b9ull, 1}, {0x00000000759de64bull, 1}, {0x00000000c23464deull, 1}, {0x00000000e730f2caull, 1},
 // lightvolume_cs_lightvolumechromaticaberration
-    {0x000000008d146043ull, 2},
+    {0x000000008d146043ull, 1},
 // lightvolume_cs_lightvolumerasterize
-    {0x000000008bcef68bull, 2},
+    {0x000000008bcef68bull, 1},
