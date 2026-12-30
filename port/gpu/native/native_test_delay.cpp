@@ -1240,7 +1240,8 @@ void RegisterEndpoint() {
         });
         Core::DebugServer::Register("/engine_preset", "the engine preset in force (issue 88, engine_preset.h) and the settings that hang on it", [](const Core::DebugServer::Params&) -> nlohmann::json {
             return {{"preset", Core::EnginePreset::Name()}, {"by_hand", Core::EnginePreset::by_hand.load()}, {"depth_scans_together", Core::Trims::On(Core::Trims::ScanTogether)},
-                    {"question_ways", question_ways.load()}, {"threads_stay_awake", card_of_its_own.load() && std::thread::hardware_concurrency() >= 12}, {"lanes", CardAutoJson()}};
+                    {"question_ways", question_ways.load()}, {"workers_sleep", Core::EnginePreset::WorkersSleep()}, {"trico_order", Core::EnginePreset::TricoOrder()},
+                    {"threads_stay_awake", card_of_its_own.load() && std::thread::hardware_concurrency() >= 12}, {"lanes", CardAutoJson()}};
         });
         Core::DebugServer::Register("/trims", "the small savings of trims.h (/test_delay?trims=BITS): which are on, how often each engine lock was found taken, window clears", [](const Core::DebugServer::Params&) -> nlohmann::json {
             using namespace Core::Trims;

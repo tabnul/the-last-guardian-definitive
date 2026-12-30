@@ -16,6 +16,7 @@
 #include <nlohmann/json.hpp>
 
 #include "native/native_c_path.h"
+#include "native/engine_preset.h"
 #include "native/native_draw.h"
 #include "native/native_frame.h"
 #include "native/native_ai.h"
@@ -88,9 +89,9 @@ std::unordered_map<u64, std::string> job_task_names; ///< task run function -> n
 std::atomic<bool> g_blocked_watch{false};
 std::atomic<s32> g_blocked_sleepers{0};
 std::atomic<u64> c_watch_takes{0}, c_blocked_sleeps{0}, c_watch_wakes{0};
-bool JobSpinLegacy() { // true = the engine's re-picking (the default)
-    static const bool on = [] { const char* e = std::getenv("TLG_JOB_BLOCKED_SLEEP"); return e == nullptr || e[0] != '1'; }();
-    return on;
+/// With the integrated engine preset it is on: there the processor and the graphics chip share their power (engine_preset.h).
+bool JobSpinLegacy() { // true = the engine's re-picking
+    return !Core::EnginePreset::WorkersSleep();
 }
 std::atomic<u64> jt_loop_ns{0}, jt_sleep_ns{0}, jt_job_ns{0}, jt_nap_ns{0}, jt_naps{0};
 thread_local bool t_jt_worker = false;

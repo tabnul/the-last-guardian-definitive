@@ -17,6 +17,7 @@
 #include <nlohmann/json.hpp>
 
 #include "native/native_c_path.h"
+#include "native/engine_preset.h"
 #include "native/native_guest.h"
 #include "native/native_hooks.h"
 #include "native/native_log.h"
@@ -226,7 +227,6 @@ std::atomic<u64> break_runs{0}, break_commands{0}, break_dropped{0};
 // Trico registers attachment queries in table C. Order registration after the
 // reset, so that a worker timing change cannot erase an unrecorded group.
 namespace {
-const bool sr2_enabled = [] { const char* e = std::getenv("TLG_SR2_EDGE"); return e != nullptr && e[0] == '1'; }();
 std::atomic<u64> sr2_adds{0}, sr2_refused{0}, sr2_missing{0};
 
 bool SafeToOrder(u64 prepare, u64 trico) {
@@ -261,7 +261,7 @@ bool SafeToOrder(u64 prepare, u64 trico) {
 } // namespace
 
 void Sr2EdgeCycle() {
-    if (!sr2_enabled) {
+    if (!Core::EnginePreset::TricoOrder()) {
         return;
     }
     // Resolve every cycle so level loads and graph rebuilds need no cached pointers.
@@ -6071,7 +6071,7 @@ nlohmann::json Report() {
              {{"runs", animal_runs.load()}, {"animals", animal_count.load()}, {"hidden", animal_hidden.load()},
               {"refreshes", animal_refreshes.load()}}},
             {"limiter", {{"runs", limiter_runs.load()}, {"switches", limiter_switches.load()}}},
-            {"sr2_edge", {{"enabled", sr2_enabled}, {"adds", sr2_adds.load()}, {"refused", sr2_refused.load()}, {"missing_task", sr2_missing.load()}}},
+            {"sr2_edge", {{"enabled", Core::EnginePreset::TricoOrder()}, {"adds", sr2_adds.load()}, {"refused", sr2_refused.load()}, {"missing_task", sr2_missing.load()}}},
             {"boy_lost_said_again", c_boy_said_again.load()},
             {"mission_break", {{"runs", break_runs.load()}, {"commands", break_commands.load()}, {"dropped", break_dropped.load()}}},
             {"animal_precompute",

@@ -8,6 +8,8 @@
 //   the physics question on a queue of its own (TLG_VKB_QUESTION_WAYS, native_test_delay.cpp)                     on                   off
 //   a thread looks for its answer; it passes open runs (same)                                                     12 threads and more  off
 //   Havok's threads stay awake between the parts of a step (AwakeWaits, native_test_delay.cpp)                    12 threads and more  off
+//   the game's workers sleep while all that is left waits for others (TLG_JOB_BLOCKED_SLEEP, native_frame.cpp),   off                  on
+//     and Trico's questions keep their order (TLG_SR2_EDGE, native_systems.cpp). Not with the new engine
 //   lanes on the card with TLG_CARD_LANES=1 (LanesCardKnown, native_test_delay.cpp)                               by the load          not made
 // A setting comes in here only with a measurement on both kinds of machine.
 #pragma once
@@ -28,6 +30,16 @@ inline bool CardKnown(bool inside_the_processor) {
     return integrated;
 }
 [[nodiscard]] inline bool Integrated() { return in_force.load(std::memory_order_relaxed) == Kind::Integrated; }
+/// The game's workers sleep while the only jobs left wait for other jobs (the new engine has its own workers: it means nothing there)
+[[nodiscard]] inline bool WorkersSleep() {
+    static const char* const e = std::getenv("TLG_JOB_BLOCKED_SLEEP");
+    return e != nullptr && *e != 0 ? *e == '1' : Integrated();
+}
+/// Workers that sleep move the tasks against each other: Trico's questions then need their order written down
+[[nodiscard]] inline bool TricoOrder() {
+    static const char *const e = std::getenv("TLG_SR2_EDGE"), *const engine = std::getenv("TLG_NEW_ENGINE");
+    return e != nullptr && *e != 0 ? *e == '1' : WorkersSleep() && !(engine != nullptr && *engine == '1');
+}
 [[nodiscard]] inline const char* Name() {
     const Kind k = in_force.load(std::memory_order_relaxed);
     return k == Kind::Integrated ? "integrated" : k == Kind::Dedicated ? "dedicated" : "not chosen yet";
