@@ -38,6 +38,7 @@ enum class Part : u32 {
     Waits = 16384,    ///< waits inside a step that are longer than what is waited for (waits.cpp; off)
     Birds = 32768,    ///< the bird head's ray trace and segment lists in more portions (bird_rays.cpp; off)
     Lean = 131072,    ///< the small walks around the physics on the calling thread: no job, no sleeper woken, no wait (native_physics.cpp; off)
+    HavokProbe = 262144, ///< which tasks Havok's queue runs, when and after which (havok_probe.cpp; only looks, off)
 };
 constexpr u32 AllParts = 2037 | 4096 | 8192 | 16384 | 32768 | 131072, UsualParts = 1509 | 512 | 4096 | 8192 | 16384;
 /// On, and this part of it as well (TLG_NE_PARTS, /new_engine?parts=bits; UsualParts by default). A change counts from the next step on
