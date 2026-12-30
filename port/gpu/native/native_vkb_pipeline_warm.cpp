@@ -706,6 +706,10 @@ std::atomic<bool> warm_started{false};
 std::atomic<u64> w_total{0}, w_done{0}, w_built{0}, w_no_stage{0}, w_failed{0}, w_ms{0};
 std::atomic<u64> w_skipped{0}; ///< pipelines and twins the warm-up left out because the game had made them
 std::atomic<u64> w_rec_built{0}, w_rec_no_stage{0}, w_rec_attributes{0}, w_rec_refused{0}, w_rec_failed{0};
+/// plain stage pairs whose stored binding starts are not the game's (Compile: the pixel stage from zero, the vertex stage where the pixel stage's
+/// bindings end): moved = the vertex stage was taken at the pixel stage's end; then left to the game because that translation is not stored,
+/// needs a draw's image or its module failed; pixel = the pixel stage itself does not start at zero
+std::atomic<u64> w_pair_moved{0}, w_pair_not_stored{0}, w_pair_needs_draw{0}, w_pair_failed{0}, w_pair_pixel{0};
 std::atomic<bool> w_rec_on{false};
 
 bool WarmOn() {
@@ -758,6 +762,18 @@ struct RecordPair {
     bool ok = false;
     Prepared vs, ps;
     VkbShader::Backend::Bindings vs_start{}; ///< where the vertex stage's bindings start (the pixel stage's end)
+};
+
+/// The plain stages of one stage pair at the game's binding starts (Compile: salt 0, the pixel stage from zero, the vertex stage from where the
+/// pixel stage's bindings end). `moved`: the vertex stage's stored start was another, so `vs` holds its translation at the right start. `ok`
+/// false: the pair is left to the game (that translation is not stored, needs a draw's image, its module failed, or the pixel stage does not
+/// start at zero). Made from the stored start, the vertex stage would read descriptor slots the pipeline layout does not have: no draw asks for
+/// such a pipeline, and RADV crashes on it.
+struct PlainPair {
+    bool ok = false;
+    bool moved = false;
+    Prepared vs;
+    VkbShader::Backend::Bindings vs_start{};
 };
 
 void Work() {
@@ -862,6 +878,52 @@ void Work() {
         });
         return *rp;
     };
+    // the plain stage pairs at the game's binding starts: each pair once (made ready by the worker that reaches it first)
+    std::map<std::pair<s64, s64>, std::shared_ptr<PlainPair>> plain_pairs;
+    std::map<std::pair<s64, s64>, std::shared_ptr<std::once_flag>> plain_once;
+    const auto plain_pair = [&](s64 vs_entry, s64 ps_entry) -> const PlainPair& {
+        std::shared_ptr<PlainPair> pp;
+        std::shared_ptr<std::once_flag> once;
+        {
+            std::scoped_lock lock{pairs_mutex};
+            auto& slot = plain_pairs[{vs_entry, ps_entry}];
+            if (!slot) {
+                slot = std::make_shared<PlainPair>();
+                plain_once[{vs_entry, ps_entry}] = std::make_shared<std::once_flag>();
+            }
+            pp = slot;
+            once = plain_once[{vs_entry, ps_entry}];
+        }
+        std::call_once(*once, [&] {
+            const WarmStage& vs_st = stages.at(vs_entry);
+            VkbShader::Backend::Bindings start{}; // one counter from zero, the pixel stage first
+            if (ps_entry >= 0) {
+                if (!(stages.at(ps_entry).start == VkbShader::Backend::Bindings{})) {
+                    w_pair_pixel.fetch_add(1, std::memory_order_relaxed);
+                    return;
+                }
+                start = prepared.at(ps_entry).t.end;
+            }
+            pp->vs_start = start;
+            if (vs_st.start == start) {
+                pp->ok = true; // the stored vertex stage is the game's
+                return;
+            }
+            pp->moved = true;
+            w_pair_moved.fetch_add(1, std::memory_order_relaxed);
+            const Got got = Load(vs_st.pgm, vs_st.runtime, start, vs_st.salt, pp->vs);
+            if (got != Got::Ok) {
+                (got == Got::NeedsDraw ? w_pair_needs_draw : w_pair_not_stored).fetch_add(1, std::memory_order_relaxed);
+                return;
+            }
+            if (Module(device, pp->vs) != Got::Ok) {
+                w_pair_failed.fetch_add(1, std::memory_order_relaxed);
+                return;
+            }
+            pp->ok = true;
+        });
+        return *pp;
+    };
     w_total.store(all.size(), std::memory_order_relaxed);
     Say(fmt::format("vkb pipeline warm-up: {} pipelines to make, {} of {} stages ready ({} need a draw's image)", all.size(), prepared.size(), stages.size(),
                     needs_draw_stages));
@@ -882,10 +944,17 @@ void Work() {
             if (!twin_step && !stages_ready) {
                 w_no_stage.fetch_add(1, std::memory_order_relaxed);
             } else if (!twin_step) {
+                const PlainPair& pp = plain_pair(c.vs_entry, c.ps_entry);
+                if (!pp.ok) { // the game makes this pipeline at its first draw (counted in the pair counters)
+                    w_done.fetch_add(1, std::memory_order_relaxed);
+                    TlgOverlay::SetShaderBuild(static_cast<u32>(steps_done.fetch_add(1, std::memory_order_relaxed) + 1), static_cast<u32>(steps));
+                    continue;
+                }
+                const Prepared& vs_p = pp.moved ? pp.vs : vs->second;
                 Kept kept{.key = c.key, .depth_format = c.depth_format, .twin = false};
                 if (keep) {
                     const auto& vs_st = stages.at(c.vs_entry);
-                    kept.vs.Set(vs_st.runtime, vs_st.start, vs->second.code);
+                    kept.vs.Set(vs_st.runtime, pp.vs_start, vs_p.code);
                     if (c.ps_entry >= 0) {
                         const auto& ps_st = stages.at(c.ps_entry);
                         kept.ps.Set(ps_st.runtime, ps_st.start, ps->second.code);
@@ -906,9 +975,9 @@ void Work() {
                 std::array<vk::ShaderModule, VkbVulkan::Vkb::MaxShaderStages> modules{};
                 const u32 v = static_cast<u32>(VkbShader::SwStage::Vertex);
                 const u32 f = static_cast<u32>(VkbShader::SwStage::Fragment);
-                infos[v] = vs->second.t.info.get();
-                runtimes[v] = vs->second.t.runtime;
-                modules[v] = vs->second.module;
+                infos[v] = vs_p.t.info.get();
+                runtimes[v] = vs_p.t.runtime;
+                modules[v] = vs_p.module;
                 if (ps != prepared.end()) {
                     infos[f] = ps->second.t.info.get();
                     runtimes[f] = ps->second.t.runtime;
@@ -986,6 +1055,11 @@ void Work() {
     for (auto& [idx, p] : prepared) {
         device.destroyShaderModule(p.module);
     }
+    for (auto& [pair, pp] : plain_pairs) {
+        if (pp->vs.module) {
+            device.destroyShaderModule(pp->vs.module);
+        }
+    }
     u64 record_spv_bytes = 0; // what the twins' stages held until here (their program words; the info's lists are small beside them)
     for (auto& [pair, rp] : pairs) {
         for (Prepared* p : {&rp->vs, &rp->ps}) {
@@ -1000,6 +1074,9 @@ void Work() {
     w_ms.store(ms, std::memory_order_relaxed);
     Say(fmt::format("vkb pipeline warm-up: done in {} ms on {} threads: {} made, {} without a stored stage, {} failed", ms, threads, w_built.load(),
                     w_no_stage.load(), w_failed.load()));
+    Say(fmt::format("vkb pipeline warm-up: binding starts of {} plain stage pairs: {} vertex stages stored with another start, taken at the pixel stage's end; "
+                    "left to the game: {} that translation not stored, {} it needs a draw's image, {} its module failed, {} the pixel stage does not start at zero",
+                    plain_pairs.size(), w_pair_moved.load(), w_pair_not_stored.load(), w_pair_needs_draw.load(), w_pair_failed.load(), w_pair_pixel.load()));
     if (record) {
         Say(fmt::format("vkb pipeline warm-up: record-mode twins: {} made from {} stage pairs; pairs without a twin: {} a record-mode stage not stored, {} a fetch shader "
                         "(vertex attributes), {} a resource outside the global set; {} failed (shader module or pipeline); {:.1f} MB of their stages held until the end",
@@ -1224,6 +1301,8 @@ nlohmann::json Report() {
                           {"own_keys", {{"in_list", s.own_list}, {"logged", s.own_logged}, {"left_out", s.own_left}}},
                           {"warm", {{"pipelines", w_total.load()}, {"done", w_done.load()}, {"made", w_built.load()}, {"no_stage", w_no_stage.load()},
                                     {"failed", w_failed.load()}, {"ms", w_ms.load()}, {"stages_not_converted", s.stages_not_converted},
+                                    {"pair_start", {{"moved", w_pair_moved.load()}, {"not_stored", w_pair_not_stored.load()},
+                                                    {"needs_draw", w_pair_needs_draw.load()}, {"failed", w_pair_failed.load()}, {"pixel_not_zero", w_pair_pixel.load()}}},
                                     {"record", {{"on", w_rec_on.load()}, {"made", w_rec_built.load()}, {"no_stage", w_rec_no_stage.load()},
                                                 {"vertex_attributes", w_rec_attributes.load()}, {"refused", w_rec_refused.load()}, {"failed", w_rec_failed.load()}}}}}};
 }
