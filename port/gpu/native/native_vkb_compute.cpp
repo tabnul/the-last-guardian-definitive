@@ -400,6 +400,97 @@ u64 AsyncVariantKey(u64 jcc, u64 shader) {
     return h;
 }
 
+/// TLG_TRIMS bit 8192: the words a variant key comes from. The classes it mixes do not change during an object's life, and an object is known by its address and unique id (+ 0x10),
+/// so the same shader with the same objects has the same key. A shader's slot masks and parameter table are its own.
+struct KnownJob {
+    static constexpr u32 Most = 24;
+    u64 shader{}, sid{};
+    u32 count{};
+    bool async{}, usable{true};
+    std::array<std::array<u64, 2>, Most> objects{}; ///< object, its unique id
+    void Add(u64 object) {
+        if (count == Most) {
+            usable = false;
+            return;
+        }
+        objects[count++] = {object, object != 0 && IsHeapPointer(object) ? Rd<u64>(object, 0x10) : 0};
+    }
+    bool Same(const KnownJob& o) const {
+        return shader == o.shader && sid == o.sid && count == o.count && async == o.async && std::memcmp(objects.data(), o.objects.data(), count * sizeof(objects[0])) == 0;
+    }
+    u32 Place() const {
+        u64 h = shader ^ u64{count};
+        for (u32 i = 0; i < count; ++i) {
+            h = (h ^ objects[i][0]) * 0x9e3779b97f4a7c15ull;
+        }
+        return static_cast<u32>(h >> 52);
+    }
+};
+struct KnownEntry {
+    KnownJob job{};
+    std::unique_ptr<Variant>* at{}; ///< in `variants` (never erased; a map's values stay where they are)
+};
+std::array<KnownEntry, 4096> known_jobs; ///< under `mutex`
+std::atomic<u64> c_known_kept{0}, c_known_asked{0}, c_known_checked{0}, c_known_different{0};
+void CollectKnown(u64 ctx, u64 shader, bool async, KnownJob& out) { // the slots VariantKey / AsyncVariantKey read
+    out.shader = shader, out.sid = Rd<u64>(shader, 0x10), out.async = async;
+    const auto slots = [&](u64 mask, u64 table) {
+        for (; mask != 0; mask &= mask - 1) {
+            out.Add(Rd<u64>(ctx, table + static_cast<u32>(std::countr_zero(mask)) * 8));
+        }
+    };
+    if (async) {
+        slots(Rd<u32>(shader, 0xf0), 0x1d18);
+        slots(Rd<u32>(shader, 0x100), 0x2118);
+        return;
+    }
+    static const bool full = [] { const char* e = std::getenv("TLG_VKB_FULL_COMPUTE_KEY"); return e != nullptr && e[0] == '1'; }();
+    out.usable &= !full; // that key also takes words that change
+    const u64 gnm = Rd<u64>(shader, 0x120);
+    const u32 count = Rd<u8>(gnm, 3);
+    constexpr u64 Resources = 0x580 + 5 * 0x400;
+    for (u32 i = 0; i < count && i < 40; ++i) {
+        const u64 e = gnm + 0x28 + i * 4;
+        const u32 slot = Rd<u8>(e, 1);
+        switch (Rd<u8>(e, 0)) {
+        case 0: out.Add(Rd<u64>(ctx, Resources + slot * 8)); break;
+        case 4: out.Add(Rd<u64>(ctx, 0x2098 + slot * 8)); break;
+        case 19: slots(Rd<u64>(shader, 0xf0), Resources), slots(Rd<u64>(shader, 0xf8), Resources + 64 * 8); break;
+        case 25: slots(Rd<u32>(shader, 0x100) & 0xff, 0x2098); break;
+        default: break;
+        }
+    }
+}
+/// The variant of the job, under `mutex`: the kept one, else looked up by its key (`key` is filled in when it is computed). `fresh`: a new, empty entry.
+std::unique_ptr<Variant>* VariantAt(u64 ctx, u64 shader, const KnownJob* job, u64& key, bool async, bool& fresh) {
+    KnownEntry* entry = nullptr;
+    fresh = false;
+    if (job != nullptr && job->usable) {
+        entry = &known_jobs[job->Place()];
+        if (entry->at != nullptr && entry->job.Same(*job)) {
+            c_known_kept.fetch_add(1, std::memory_order_relaxed);
+            if (Core::Trims::On(Core::Trims::FlatCheck)) [[unlikely]] {
+                const auto found = variants.find(async ? AsyncVariantKey(ctx, shader) : VariantKey(ctx, shader));
+                c_known_checked.fetch_add(1, std::memory_order_relaxed);
+                if ((found == variants.end() || &found->second != entry->at) && c_known_different.fetch_add(1, std::memory_order_relaxed) < 16) {
+                    LOG_ERROR(Render_Vulkan, "known variant: shader {:#x} async {}: the kept one is not the one of the key", job->sid, async);
+                }
+            }
+            return entry->at;
+        }
+        c_known_asked.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (job != nullptr) {
+        key = async ? AsyncVariantKey(ctx, shader) : VariantKey(ctx, shader);
+    }
+    const auto [it, made] = variants.try_emplace(key);
+    fresh = made;
+    if (entry != nullptr) {
+        *entry = {*job, &it->second};
+    }
+    return &it->second;
+}
+
 bool Ready() {
     if (instance != nullptr) {
         return true;
@@ -2322,7 +2413,12 @@ void Dispatch(u64 ctx, u32 x, u32 y, u32 z, u64 indirect_address) {
     if (JobCensusOn()) {
         t_phases.Go();
     }
-    const u64 key = VariantKey(ctx, shader);
+    KnownJob known;
+    const bool remember = Core::Trims::On(Core::Trims::KnownVariants);
+    if (remember) {
+        CollectKnown(ctx, shader, false, known);
+    }
+    u64 key = remember ? 0 : VariantKey(ctx, shader);
     t_phases.Mark(Phases::Key);
     if (DispatchTimesOn()) {
         c_key_ns.fetch_add(NowNs() - k0, std::memory_order_relaxed);
@@ -2331,24 +2427,25 @@ void Dispatch(u64 ctx, u32 x, u32 y, u32 z, u64 indirect_address) {
     if (!Ready()) {
         return;
     }
-    auto [it, fresh] = variants.try_emplace(key);
+    bool fresh = false;
+    std::unique_ptr<Variant>& found = *VariantAt(ctx, shader, remember ? &known : nullptr, key, false, fresh);
     if (!fresh) {
         c_found.fetch_add(1, std::memory_order_relaxed);
     } else {
-        it->second = std::make_unique<Variant>();
+        found = std::make_unique<Variant>();
         if (++variants_per_shader[Rd<u64>(shader, 0x10)] == 1) {
             DevLog::Count(DevLog::Kind::ComputeShaderBindings); // the shaders the developer dump "vkb bindings" describes
         }
-        Compile(ctx, shader, *it->second);
+        Compile(ctx, shader, *found);
     }
-    if (!it->second->ok) {
+    if (!found->ok) {
         c_skip_not_compiled.fetch_add(1, std::memory_order_relaxed);
         return;
     }
-    Variant& v = *it->second; // (stays where it is; `it` may not be used after the lock)
+    Variant& v = *found; // (stays where it is; `it` may not be used after the lock)
     NoteKind(shader, v);
-    if (Core::FrameWalk::DebuggerMode() && it->second->info) [[unlikely]] { // note 89: the shaders of the scene for the freeze
-        Core::Vkb::ShaderDump::NoteDispatch(it->second->info->pgm_hash, it->second->async);
+    if (Core::FrameWalk::DebuggerMode() && found->info) [[unlikely]] { // note 89: the shaders of the scene for the freeze
+        Core::Vkb::ShaderDump::NoteDispatch(found->info->pgm_hash, found->async);
     }
     static const bool no_record = [] { const char* e = std::getenv("TLG_VKB_NO_RECORD"); return e != nullptr && *e == '1'; }(); // kill experiment: compile only (V3a)
     // note 71 bound only: TLG_VKB_TEST_SKIP_HASHES=hex,... skips the device-context dispatches of those shaders (the async ones: TLG_VKB_TEST_SKIP_ASYNC_HASHES); the picture is wrong
@@ -2367,10 +2464,10 @@ void Dispatch(u64 ctx, u32 x, u32 y, u32 z, u64 indirect_address) {
         }
         return out;
     }();
-    if (!skip_device.empty() && it->second->info && std::find(skip_device.begin(), skip_device.end(), it->second->info->pgm_hash) != skip_device.end()) {
+    if (!skip_device.empty() && found->info && std::find(skip_device.begin(), skip_device.end(), found->info->pgm_hash) != skip_device.end()) {
         return;
     }
-    if (Core::TestDelay::SkipDispatch(u64{x} * y * z, indirect_address != 0, it->second->info ? it->second->info->pgm_hash : 0)) { // K3 kill experiment only (off unless set)
+    if (Core::TestDelay::SkipDispatch(u64{x} * y * z, indirect_address != 0, found->info ? found->info->pgm_hash : 0)) { // K3 kill experiment only (off unless set)
         return;
     }
     if (!no_record) {
@@ -2410,27 +2507,33 @@ void DispatchAsync(u64 jcc, u32 x, u32 y, u32 z) {
     if (JobCensusOn()) {
         t_phases.Go();
     }
-    const u64 key = AsyncVariantKey(jcc, shader);
+    KnownJob known;
+    const bool remember = Core::Trims::On(Core::Trims::KnownVariants);
+    if (remember) {
+        CollectKnown(jcc, shader, true, known);
+    }
+    u64 key = remember ? 0 : AsyncVariantKey(jcc, shader);
     t_phases.Mark(Phases::Key);
     std::unique_lock lock{mutex};
     if (!Ready()) {
         return;
     }
-    auto [it, fresh] = variants.try_emplace(key);
+    bool fresh = false;
+    std::unique_ptr<Variant>& found = *VariantAt(jcc, shader, remember ? &known : nullptr, key, true, fresh);
     if (!fresh) {
         c_found.fetch_add(1, std::memory_order_relaxed);
     } else {
-        it->second = std::make_unique<Variant>();
-        it->second->async = true;
+        found = std::make_unique<Variant>();
+        found->async = true;
         if (++variants_per_shader[Rd<u64>(shader, 0x10)] == 1) {
             DevLog::Count(DevLog::Kind::ComputeShaderBindings); // the shaders the developer dump "vkb bindings" describes
         }
-        Compile(jcc, shader, *it->second);
-        if (!it->second->ok && (it->second->layout.unsupported_types >> 31) != 0) {
+        Compile(jcc, shader, *found);
+        if (!found->ok && (found->layout.unsupported_types >> 31) != 0) {
             c_async_unsupported.fetch_add(1, std::memory_order_relaxed);
         }
     }
-    if (!it->second->ok) {
+    if (!found->ok) {
         c_skip_not_compiled.fetch_add(1, std::memory_order_relaxed);
         lock.unlock();
         if (t_keep == nullptr) {
@@ -2438,10 +2541,10 @@ void DispatchAsync(u64 jcc, u32 x, u32 y, u32 z) {
         }
         return;
     }
-    Variant& v = *it->second; // (stays where it is; `it` may not be used after the lock)
+    Variant& v = *found; // (stays where it is; `it` may not be used after the lock)
     NoteKind(shader, v);
-    if (Core::FrameWalk::DebuggerMode() && it->second->info) [[unlikely]] { // note 89: the shaders of the scene for the freeze
-        Core::Vkb::ShaderDump::NoteDispatch(it->second->info->pgm_hash, it->second->async);
+    if (Core::FrameWalk::DebuggerMode() && found->info) [[unlikely]] { // note 89: the shaders of the scene for the freeze
+        Core::Vkb::ShaderDump::NoteDispatch(found->info->pgm_hash, found->async);
     }
     // note 39 bound only: TLG_VKB_TEST_SKIP_ASYNC_HASHES=hex,hex,... skips the async dispatches of those shaders (the picture is wrong)
     static const std::vector<u64> skip_hashes = [] {
@@ -2459,10 +2562,10 @@ void DispatchAsync(u64 jcc, u32 x, u32 y, u32 z) {
         }
         return out;
     }();
-    if (!skip_hashes.empty() && it->second->info && std::find(skip_hashes.begin(), skip_hashes.end(), it->second->info->pgm_hash) != skip_hashes.end()) {
+    if (!skip_hashes.empty() && found->info && std::find(skip_hashes.begin(), skip_hashes.end(), found->info->pgm_hash) != skip_hashes.end()) {
         return;
     }
-    if (Core::TestDelay::SkipDispatch(u64{x} * y * z, false, it->second->info ? it->second->info->pgm_hash : 0)) { // K3 kill experiment only (off unless set)
+    if (Core::TestDelay::SkipDispatch(u64{x} * y * z, false, found->info ? found->info->pgm_hash : 0)) { // K3 kill experiment only (off unless set)
         return;
     }
     t_phases.Mark(Phases::Find);
@@ -2574,6 +2677,7 @@ nlohmann::json Report() {
     }
     return {{"dispatches", dispatches},
             {"job_census", census},
+            {"known_variant", {{"kept", c_known_kept.load()}, {"asked", c_known_asked.load()}, {"checked", c_known_checked.load()}, {"different", c_known_different.load()}}},
             {"remembered", {{"kept", c_view_kept.load()}, {"asked", c_view_asked.load()}, {"checked", c_view_checked.load()}, {"different", c_view_different.load()}}},
             {"runs", RunsReport()},
             {"compute_thread", ComputeThreadReport()},
