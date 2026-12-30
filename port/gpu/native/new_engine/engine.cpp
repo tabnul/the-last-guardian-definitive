@@ -144,7 +144,7 @@ bool On() {
                     wanted_order.store(OrderFrom(it->second));
                 }
                 if (const auto it = p.find("parts"); it != p.end()) {
-                    wanted_parts.store(static_cast<u32>(std::strtoul(it->second.c_str(), nullptr, 0)) & AllParts);
+                    wanted_parts.store(static_cast<u32>(std::strtoul(it->second.c_str(), nullptr, 0)) & (AllParts | static_cast<u32>(Part::HavokProbe)));
                 }
                 if (const auto it = p.find("body_helpers"); it != p.end()) {
                     body_helpers.store(static_cast<u32>(std::strtoul(it->second.c_str(), nullptr, 10)));

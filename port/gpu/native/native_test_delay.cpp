@@ -1618,6 +1618,14 @@ void QuestionCardKnown(bool inside_the_processor) {
     if (inside_the_processor && (e == nullptr || e[0] == 0)) {
         question_ways.fetch_and(~QuestionLane, std::memory_order_relaxed); // (its own queue brought nothing on a Ryzen 4700U)
     }
+    // Between the parts of a physics step the next work comes within tens of microseconds, and Havok's threads went to sleep each time. Awake that long the task PhysicsUpdatePhase0 is 11 to 14 %
+    // shorter (spears, RTX 4090 and 5700X3D, 30 December 2026) for 0.6 ms of processor time a picture. Not on a small or shared processor: there it made the step longer (Ryzen 4700U, 15 W)
+    const auto open = [](const char* name) { const char* v = std::getenv(name); return v == nullptr || v[0] == 0; };
+    if (!inside_the_processor && std::thread::hardware_concurrency() >= 12 && sema_spin_cycles != nullptr && open("TLG_HAVOK_SPIN_US") && open("TLG_MUTEX_LOOKS")) {
+        SetHavokSpin(50);
+        sema_spin_cycles[WaitSpinMutex] = 300;
+        sema_spin_cycles[WaitDirectSema] = 1;
+    }
 }
 u32 WaitNap() {
     return wait_nap.load(std::memory_order_relaxed);
