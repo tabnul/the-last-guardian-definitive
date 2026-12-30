@@ -23,6 +23,7 @@
 
 #include "native/native_c_path.h"
 #include "native/native_animation.h"
+#include "native/new_engine/after_physics.h"
 #include "native/new_engine/engine.h"
 #include "native/native_draw.h"
 #include "native/native_hooks.h"
@@ -814,7 +815,9 @@ u64 PS4_SYSV_ABI PostPhysicsBody(GuestHooks::MidContext* c) {
         }
         W<u64>(tcb - 0x40, saved_allocator);
     }
-    CallEach(R<u64>(x + 0x3a88), R<u32>(x + 0x3a90), 0x18);
+    if (const u64 skins = R<u64>(x + 0x3a88); !NewEngine::AfterPhysics::Skins(skins, R<u32>(x + 0x3a90))) {
+        CallEach(skins, R<u32>(x + 0x3a90), 0x18);
+    }
     body_runs.fetch_add(1, std::memory_order_relaxed);
     return Global(0x01e4cfe0); // a bare `ret`: back to the caller
 }
