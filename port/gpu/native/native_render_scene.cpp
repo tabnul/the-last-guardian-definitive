@@ -291,6 +291,7 @@
 #include "native/native_test_delay.h"
 #include "native/native_vkb.h"
 #include "native/native_vkb_fg_camera.h"
+#include "native/native_vkb_stream.h"
 #include "tlg_settings.h"
 
 namespace Core::NativeRenderScene {
@@ -1663,7 +1664,11 @@ u64 PS4_SYSV_ABI GBufferFirst(GuestHooks::MidContext* c) {
     std::memset(reinterpret_cast<void*>(sp + 0x500), 0, 0x18);
     W<u64>(sp + 0xd8, async_ctx);
     if ((R<u32>(sp + 0xb4) | R<u32>(sp + 0x9c)) == 0) {
+        const bool beside = Core::Vkb::Stream::EffectsBegin();
         reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64, u32)>(Global(PostFilterDriver))(sp + 0x500, rd, async_ctx, view, 0, R<u32>(sp + 0x9c));
+        if (beside) {
+            Core::Vkb::Stream::EffectsEnd();
+        }
         s5_async_posts.fetch_add(1, std::memory_order_relaxed);
     }
     const u64 object = R<u64>(view + 0x290);

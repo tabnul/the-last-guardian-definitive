@@ -500,7 +500,9 @@ Image* MakeImage(const Object& texture) {
         .samples = static_cast<vk::SampleCountFlagBits>(samples),
         .tiling = vk::ImageTiling::eOptimal,
         .usage = usage,
-        .sharingMode = vk::SharingMode::eExclusive,
+        .sharingMode = instance->ImageSharing(),
+        .queueFamilyIndexCount = instance->ImageFamilyCount(),
+        .pQueueFamilyIndices = instance->ImageFamilies(),
         .initialLayout = vk::ImageLayout::eUndefined,
     };
     const VmaAllocationCreateInfo alloc_ci{.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};

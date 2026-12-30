@@ -114,6 +114,9 @@ std::atomic<bool> gskip{false};
 std::atomic<int> par_decal{-1}, par_decal_min{-1};
 std::atomic<int> par_replay{-1}, par_replay_passes{-1}, par_replay_min{-1}, par_sun{-1};
 std::atomic<bool> skip_list{true};
+std::atomic<bool> post_queue{[] { const char* e = std::getenv("TLG_VKB_POST_QUEUE"); return e != nullptr && e[0] == '1'; }()};
+std::atomic<bool> post_queue_no_labels{false};
+std::atomic<bool> post_queue_check{[] { const char* e = std::getenv("TLG_VKB_POST_QUEUE_CHECK"); return e != nullptr && e[0] == '1'; }()};
 std::atomic<int> compute_thread{-1};
 // how long (pause instructions) a thread of ours looks for work before it sleeps
 std::atomic<u32> resolver_spin{[] { const char* e = std::getenv("TLG_VKB_RESOLVER_SPIN"); return e != nullptr ? static_cast<u32>(std::strtoul(e, nullptr, 10)) : 500u; }()};
@@ -748,6 +751,15 @@ nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
     }
     if (const auto it = p.find("par_sun"); it != p.end()) {
         par_sun.store(std::atoi(it->second.c_str()), std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("post_queue"); it != p.end()) {
+        post_queue.store(it->second == "1", std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("post_queue_no_labels"); it != p.end()) {
+        post_queue_no_labels.store(it->second == "1", std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("post_queue_check"); it != p.end()) {
+        post_queue_check.store(it->second == "1", std::memory_order_relaxed);
     }
     if (const auto it = p.find("par_replay_min"); it != p.end()) {
         par_replay_min.store(std::atoi(it->second.c_str()), std::memory_order_relaxed);
@@ -1676,6 +1688,15 @@ u32 ComputeSpin() {
 }
 u32 QuestionSpin() {
     return question_spin.load(std::memory_order_relaxed);
+}
+bool PostQueue() {
+    return post_queue.load(std::memory_order_relaxed);
+}
+bool PostQueueNoLabels() {
+    return post_queue_no_labels.load(std::memory_order_relaxed);
+}
+bool PostQueueCheck() {
+    return post_queue_check.load(std::memory_order_relaxed);
 }
 int ParSun() {
     return par_sun.load(std::memory_order_relaxed);

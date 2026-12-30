@@ -430,6 +430,8 @@ bool Instance::CreateDevice() {
                 question_family = has_question_queue ? i : 0;
             }
             buffer_families = {queue_family_index, question_family};
+            const char* effects = std::getenv("TLG_VKB_POST_QUEUE");
+            has_effects_queue = has_question_queue && effects != nullptr && effects[0] == '1' && family_properties[question_family].queueCount >= 2;
             LOG_INFO(Render_Vulkan, "Lane for the physics question: {}", has_question_queue ? fmt::format("queue family {}", question_family) : std::string("none on this card"));
             // The question is about 0.1 ms of work, but it stands behind the picture on the card for much longer. A lane before the others: the card's scheduler takes it first
             const char* before = std::getenv("TLG_VKB_QUESTION_PRIORITY");
@@ -442,7 +444,7 @@ bool Instance::CreateDevice() {
     const vk::DeviceQueueGlobalPriorityCreateInfoKHR question_first{.globalPriority = question_priority == 2 ? vk::QueueGlobalPriorityKHR::eRealtime : vk::QueueGlobalPriorityKHR::eHigh};
     std::array<vk::DeviceQueueCreateInfo, 2> queue_infos = {{
         {.queueFamilyIndex = queue_family_index, .queueCount = has_async_queue ? 2u : 1u, .pQueuePriorities = queue_priorities.data()},
-        {.pNext = question_priority != 0 ? &question_first : nullptr, .queueFamilyIndex = question_family, .queueCount = 1u, .pQueuePriorities = queue_priorities.data()},
+        {.pNext = question_priority != 0 ? &question_first : nullptr, .queueFamilyIndex = question_family, .queueCount = has_effects_queue ? 2u : 1u, .pQueuePriorities = queue_priorities.data()},
     }};
 
     const auto vk11_features = feature_chain.get<vk::PhysicalDeviceVulkan11Features>();
@@ -740,6 +742,9 @@ bool Instance::CreateDevice() {
     present_queue = device->getQueue(queue_family_index, 0);
     if (has_question_queue) {
         question_queue = device->getQueue(question_family, 0);
+        if (has_effects_queue) {
+            effects_queue = device->getQueue(question_family, 1);
+        }
     }
     if (has_async_queue) {
         async_queue = device->getQueue(queue_family_index, 1);

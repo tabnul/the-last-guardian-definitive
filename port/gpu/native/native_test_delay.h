@@ -153,6 +153,12 @@ inline std::atomic<bool> doorbell_old_lock{false};
 [[nodiscard]] int ParReplayMin();
 /// /test_delay?par_sun=0|1: the sun's two near shadow maps on a pass worker (native_zpass_gen.cpp ParSunOn); -1 = TLG_VKB_PAR_SUN decides
 [[nodiscard]] int ParSun();
+/// /test_delay?post_queue=0|1: the picture effects on a compute queue of their own (native_vkb_stream.cpp Aside); without it TLG_VKB_POST_QUEUE decides, which also has to be 1 at the start
+[[nodiscard]] bool PostQueue();
+/// /test_delay?post_queue_check=1: what runs beside them must not touch what they use (counted: /stats effects_queue.check)
+[[nodiscard]] bool PostQueueCheck();
+/// /test_delay?post_queue_no_labels=1: a bound: the drawing does not wait for them at the game's labels, only before the next picture's (the picture may be wrong)
+[[nodiscard]] bool PostQueueNoLabels();
 /// Runs of compute jobs made on a thread of their own (/test_delay?compute_thread=0|1|2; -1: not set, TLG_VKB_COMPUTE_THREAD counts)
 [[nodiscard]] int ComputeThread();
 /// Pause instructions looked for work before sleeping: the resolver (?resolver_spin=, start TLG_VKB_RESOLVER_SPIN, 500), vkb:Compute (?compute_spin=, 2000),

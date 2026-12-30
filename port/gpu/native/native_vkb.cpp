@@ -346,6 +346,9 @@ void Work(u32 kind, u64 hash, u32 x, u32 y, u32 z) {
     }
 }
 void GraphicsWait(u64 label) {
+    if (Stream::Ready()) {
+        Stream::EffectsWait(label);
+    }
     if (!On()) {
         return;
     }

@@ -88,6 +88,22 @@ public:
     vk::Queue GetQuestionQueue() const {
         return question_queue;
     }
+    /// A second queue of that kind for the picture effects, beside the drawing and the question (TLG_VKB_POST_QUEUE=1 at the start). Images are then made for both kinds of queue
+    [[nodiscard]] bool HasEffectsQueue() const {
+        return has_effects_queue;
+    }
+    vk::Queue GetEffectsQueue() const {
+        return effects_queue;
+    }
+    [[nodiscard]] vk::SharingMode ImageSharing() const {
+        return has_effects_queue ? vk::SharingMode::eConcurrent : vk::SharingMode::eExclusive;
+    }
+    [[nodiscard]] u32 ImageFamilyCount() const {
+        return has_effects_queue ? 2u : 0u;
+    }
+    [[nodiscard]] const u32* ImageFamilies() const {
+        return has_effects_queue ? buffer_families.data() : nullptr;
+    }
     u32 GetQuestionFamily() const {
         return question_family;
     }
@@ -599,6 +615,8 @@ private:
     bool has_async_queue{};
     vk::Queue question_queue;
     bool has_question_queue{};
+    vk::Queue effects_queue;
+    bool has_effects_queue{};
     u32 question_family{0};
     u32 question_priority{0}; ///< 0 as the others, 1 high, 2 realtime (VK_KHR_global_priority)
     std::array<u32, 2> buffer_families{};

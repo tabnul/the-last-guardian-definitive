@@ -427,6 +427,10 @@ struct Rec {
     bool lane = false;                   ///< (with express) its command buffers go to the question's own queue
     u64 need = 0;                        ///< (lane) the submission of the stream it waits for on the card
     u64 express_value = 0;               ///< its value there
+    bool aside = false;                  ///< the picture effects' recorder (Aside below): its command buffers go to the effects' queue
+    u64 aside_number = 0;                ///< (aside) the parcel being recorded
+    std::vector<Use> check_uses;         ///< (check of the effects' queue) what this submission's commands read and write
+    std::vector<std::pair<u64, u32>> check_who; ///< with each: the shader and the kind of work
     std::vector<Use> question_uses;      ///< what it uses (the counters' memory left out)
     std::vector<Met> met;                ///< (not the question) what this command buffer does with memory physics work uses
     u32 ran = 0;                         ///< jobs given to this command buffer so far, as the resolver counts them
@@ -477,6 +481,29 @@ thread_local Rec* t_rec = &shared_rec;
 // go the usual way.
 // Lifetimes: the parcel counts as part of submission `cover`, the one that is open now or comes next; that one waits until the parcel is on the queue, so when it is done the parcel is too.
 constexpr u8 QuestionQueue = 1;
+
+// ---- the picture effects beside the drawing (30 December 2026, a test: TLG_VKB_POST_QUEUE) ----
+// The first post stage of a picture (glow, depth of field, the last picture effects of the picture before) is made on the console's async compute queue: it runs there beside the depth passes
+// and the G-buffer of the new picture, and the graphics queue waits for two or three labels. Our stream had it all in one row. Here its jobs go into parcels of their own, recorded by a thread
+// of their own, onto a second compute queue of the card; a parcel ends at each label the game signals. What waits for what, all by semaphores on the card:
+//   a parcel      for everything the stream had in front of the stage (`need`), and for the parcels before it (one queue, a full barrier at each front);
+//   the stream    at the game's own wait for a label: what comes behind it for the parcel that label ended.
+// Work of no game queue in the middle (uploads, layouts of new images) is put in between with a wait on both sides (`breaks`), so that is always in order.
+// Lifetimes: a parcel counts as part of the submission `cover` that is open when it begins or comes next (aside_needs): a submission is done when it and those parcels are.
+constexpr u32 AsideRing = 1024;
+constexpr u32 AsideThread = ~0u; ///< WorkerThread's index for the effects' thread
+vk::Semaphore aside_timeline{};
+std::array<std::atomic<u64>, AsideRing> aside_waits{}; ///< [value of a submission] the parcel it waits for on the card (0: none)
+std::array<std::atomic<u64>, AsideRing> aside_needs{}; ///< [value of a submission] the newest parcel that counts as part of it or of an earlier one
+std::atomic<u64> aside_closed{0};                      ///< the newest parcel closed (0: the queue was never used)
+std::atomic<u64> aside_sent{0};                        ///< the newest parcel on the queue
+constexpr u32 AsideStampPairs = 64;
+vk::QueryPool aside_stamps{};
+std::atomic<u64> c_aside_stages{0}, c_aside_jobs{0}, c_aside_parcels{0}, c_aside_waits{0}, c_aside_breaks{0}, c_aside_refused_upload{0}, c_aside_refused_held{0}, c_aside_late_waits{0},
+    c_aside_unknown_labels{0}, c_aside_gpu_ns{0}, c_aside_gpu_timed{0}, c_aside_cpu_wait_ns{0};
+std::atomic<u64> c_aside_checked{0}, c_aside_conflicts{0};
+std::array<std::atomic<u64>, static_cast<size_t>(Work::Count)> c_aside_break_kinds{}; ///< breaks by the kind of work that made them
+std::atomic<u64> aside_last_break{0}, aside_last_break_writes{0}; ///< the last one: jobs of the stage before it, its queue, layout changes, recorded; what it writes
 std::atomic<u64> express_opened_ns{0}; ///< when the parcel that is open was opened
 std::atomic<u64> express_cover{0}; ///< a parcel is taken and not on the queue yet: submissions from this value on wait for it (0: none)
 vk::Semaphore express_timeline{}, lane_timeline{}; ///< the question's parcels: on the graphics queue; on a queue of their own (QuestionLane)
@@ -599,7 +626,7 @@ bool MakeBuffer(u64 size, VkBufferUsageFlags usage, bool host, OwnedBuffer& out)
 u64 SubmitLocked();
 void MakePool() {
     if (!t_rec->pool) {
-        t_rec->pool = instance->GetDevice().createCommandPool({.flags = vk::CommandPoolCreateFlagBits::eResetCommandBuffer, .queueFamilyIndex = t_rec->lane ? instance->GetQuestionFamily() : instance->GetGraphicsQueueFamilyIndex()}).value;
+        t_rec->pool = instance->GetDevice().createCommandPool({.flags = vk::CommandPoolCreateFlagBits::eResetCommandBuffer, .queueFamilyIndex = t_rec->lane || t_rec->aside ? instance->GetQuestionFamily() : instance->GetGraphicsQueueFamilyIndex()}).value;
     }
 }
 vk::CommandBuffer Begin() {
@@ -614,7 +641,7 @@ vk::CommandBuffer Begin() {
         static const bool no_stamps = [] { const char* e = std::getenv("TLG_VKB_NO_STAMPS"); return e != nullptr && e[0] == '1'; }(); // kill-experiment: no GPU timestamps
         {
             std::scoped_lock stamp_lock{stamp_mutex};
-            t_rec->stamping = !no_stamps && !t_rec->ready && stamp_pools[pool] && !pool_busy[pool]; // (one opened ahead holds no pool for a step)
+            t_rec->stamping = !no_stamps && !t_rec->ready && !t_rec->aside && stamp_pools[pool] && !pool_busy[pool]; // (one opened ahead holds no pool for a step)
             if (t_rec->stamping) {
                 pool_busy[pool] = true; // R4a: taken now (a second recording thread must not begin in it); its stamps are read after the submission
             }
@@ -647,6 +674,11 @@ vk::CommandBuffer Begin() {
             t_rec->step_pool = instance->GetDevice().createQueryPool({.queryType = vk::QueryType::eTimestamp, .queryCount = StepTrace::Marks}).value; // (kept: some pools per listing)
             t_rec->current.resetQueryPool(t_rec->step_pool, 0, StepTrace::Marks);
         }
+        if (t_rec->aside && aside_stamps) {
+            const u32 at = 2 * static_cast<u32>(t_rec->aside_number % AsideStampPairs);
+            t_rec->current.resetQueryPool(aside_stamps, at, 2);
+            t_rec->current.writeTimestamp2(vk::PipelineStageFlagBits2::eAllCommands, aside_stamps, at);
+        }
     }
     return t_rec->current;
 }
@@ -677,7 +709,7 @@ void MarkWork(vk::CommandBuffer cmd, Work work) {
 }
 
 void Collect() {
-    const u64 done = instance->GetDevice().getSemaphoreCounterValue(timeline).value;
+    const u64 done = instance->GetDevice().getSemaphoreCounterValue(t_rec->aside ? aside_timeline : timeline).value; // (the effects' command buffers go by their parcel's number)
     while (!t_rec->in_flight.empty() && t_rec->in_flight.front().first <= done) {
         instance->GetDevice().freeCommandBuffers(t_rec->pool, t_rec->in_flight.front().second);
         t_rec->in_flight.pop_front();
@@ -1555,6 +1587,13 @@ bool Hazard(vk::CommandBuffer cmd, std::span<const Use> uses, Agent agent) {
         }
         s.uses.insert(s.uses.end(), uses.begin(), uses.end());
     }
+    if (Core::TestDelay::PostQueueCheck() && aside_closed.load(std::memory_order_relaxed) != 0) [[unlikely]] {
+        for (const Use& u : uses) {
+            if (u.handle != 0) {
+                t_rec->check_uses.push_back(u), t_rec->check_who.push_back({hazard_tag, static_cast<u32>(t_rec->current_work)});
+            }
+        }
+    }
     WatchUses(uses);
     if (LateCheckOn()) [[unlikely]] {
         NoteLate(uses);
@@ -1839,6 +1878,7 @@ namespace {
 std::vector<std::unique_ptr<Job>> TakeReleased(u32 queue);
 void AddToSubmission(std::unique_ptr<Job> job);
 void RunJob(Job& job, bool lock_held = false);
+void CoverParcels();
 } // namespace
 
 extern std::atomic<void (*)(u32)> g_before_enqueue; // R3b (defined at Enqueue)
@@ -1871,6 +1911,7 @@ u64 SubmitImpl(u32 queue, Snapshot* snap) {
             FillSnapshot(snap);
         }
         t_mark_source = t_submit_source; // marked by CloseSubmission when it closes a submission (a submit with nothing to close marks nothing)
+        CoverParcels();
         const u64 value = CloseSubmission(); // R4a: on the resolver (the engine's submit job)
         t_mark_source = 0;
         return value;
@@ -1897,6 +1938,149 @@ u64 Submit(u32 queue) {
 }
 
 namespace {
+/// A submission of the stream that waits for a parcel goes to the queue behind it (no queue ever gets a wait for something that is not sent yet)
+void AwaitAsideSent(u64 parcel) {
+    u64 sent = aside_sent.load(std::memory_order_acquire);
+    if (sent >= parcel) {
+        return;
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    for (; sent < parcel; sent = aside_sent.load(std::memory_order_acquire)) {
+        aside_sent.wait(sent, std::memory_order_acquire);
+    }
+    c_aside_cpu_wait_ns.fetch_add(static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count()), std::memory_order_relaxed);
+}
+// The check (/test_delay?post_queue_check=1): what a parcel reads and writes against what the stream's submissions that ran beside it do: those behind its `need` and before the first that waits
+// for it. Two that meet, one of them writing, are a missing wait.
+struct AsideCheck {
+    struct Unit {
+        u64 value = 0, need = 0; ///< of the stream: its value; a parcel: its number and what it waits for
+        std::vector<Use> uses;
+        std::vector<std::pair<u64, u32>> who;
+    };
+    std::mutex m;
+    std::deque<Unit> stream, parcels;
+    u32 told = 0;
+} aside_check;
+void TakeCheckUses(AsideCheck::Unit& to) {
+    to.uses.swap(t_rec->check_uses), to.who.swap(t_rec->check_who);
+    t_rec->check_uses.clear(), t_rec->check_who.clear();
+}
+void AsideCheckParcel(u64 number, u64 need) {
+    if (t_rec->check_uses.empty()) {
+        return;
+    }
+    AsideCheck::Unit unit{.value = number, .need = need};
+    TakeCheckUses(unit);
+    std::scoped_lock lock{aside_check.m};
+    aside_check.parcels.push_back(std::move(unit));
+}
+void AsideCheckStream(u64 value) {
+    if (!Core::TestDelay::PostQueueCheck()) {
+        return;
+    }
+    AsideCheck::Unit unit{.value = value};
+    TakeCheckUses(unit);
+    std::scoped_lock lock{aside_check.m};
+    const u64 waited = aside_waits[value % AsideRing].load(std::memory_order_acquire); // (what it waits for is on the queue: its parcel is in the list)
+    while (waited != 0 && !aside_check.parcels.empty() && aside_check.parcels.front().value <= waited) {
+        const AsideCheck::Unit& parcel = aside_check.parcels.front();
+        for (const AsideCheck::Unit& s : aside_check.stream) {
+            if (s.value <= parcel.need) {
+                continue;
+            }
+            c_aside_checked.fetch_add(1, std::memory_order_relaxed);
+            std::unordered_multimap<u64, size_t> by_handle;
+            for (size_t i = 0; i < s.uses.size(); ++i) {
+                by_handle.emplace(s.uses[i].handle, i);
+            }
+            for (size_t i = 0; i < parcel.uses.size(); ++i) {
+                const Use& a = parcel.uses[i];
+                for (auto [it, end] = by_handle.equal_range(a.handle); it != end; ++it) {
+                    const Use& b = s.uses[it->second];
+                    if ((!a.write && !b.write) || a.begin >= b.end || b.begin >= a.end) {
+                        continue;
+                    }
+                    c_aside_conflicts.fetch_add(1, std::memory_order_relaxed);
+                    if (aside_check.told < 60) {
+                        ++aside_check.told;
+                        LOG_ERROR(Render_Vulkan, "effects' queue: parcel {} (needs {}) shader {:#x} {} {:#x} [{:#x}, {:#x}); beside it submission {} shader {:#x} work {} {} [{:#x}, {:#x})", parcel.value, parcel.need,
+                                  parcel.who[i].first, a.write ? "writes" : "reads", a.handle, a.begin, a.end, s.value, s.who[it->second].first, s.who[it->second].second, b.write ? "writes" : "reads", b.begin, b.end);
+                    }
+                }
+            }
+        }
+        aside_check.parcels.pop_front();
+    }
+    aside_check.stream.push_back(std::move(unit));
+    while (aside_check.stream.size() > 48) {
+        aside_check.stream.pop_front();
+    }
+}
+/// The effects' thread: the parcel is recorded, to the card with it
+void SubmitAside(u64 number, u64 need) {
+    Collect();
+    std::array<vk::CommandBufferSubmitInfo, 2> cmd_infos{};
+    u32 cmd_count = 0;
+    if (t_rec->stage_cmd) {
+        if (t_rec->stage_stamp_open != ~0u) {
+            t_rec->stage_cmd.writeTimestamp2(vk::PipelineStageFlagBits2::eAllCommands, stage_stamp_pool, t_rec->stage_stamp_open + 1);
+            std::scoped_lock stage_lock{stage_mutex};
+            stage_stamped.push_back({t_rec->value, t_rec->stage_stamp_open});
+        }
+        t_rec->stage_stamp_open = ~0u;
+        (void)t_rec->stage_cmd.end();
+        cmd_infos[cmd_count++] = vk::CommandBufferSubmitInfo{.commandBuffer = t_rec->stage_cmd};
+        t_rec->in_flight.emplace_back(number, t_rec->stage_cmd);
+        t_rec->stage_map.clear();
+        t_rec->stage_regions.clear();
+        t_rec->stage_cmd = vk::CommandBuffer{};
+    }
+    if (t_rec->current) {
+        if (aside_stamps) {
+            t_rec->current.writeTimestamp2(vk::PipelineStageFlagBits2::eAllCommands, aside_stamps, 2 * static_cast<u32>(number % AsideStampPairs) + 1);
+        }
+        if (t_rec->step_pool && !t_rec->steps.empty() && t_rec->steps.back().last == ~0u) [[unlikely]] {
+            t_rec->steps.back().last = StepMark(t_rec->current, true);
+        }
+        (void)t_rec->current.end();
+        cmd_infos[cmd_count++] = vk::CommandBufferSubmitInfo{.commandBuffer = t_rec->current};
+        t_rec->in_flight.emplace_back(number, t_rec->current);
+    }
+    for (u64 last = last_value.load(std::memory_order_acquire); last < need; last = last_value.load(std::memory_order_acquire)) {
+        last_value.wait(last, std::memory_order_acquire);
+    }
+    AsideCheckParcel(number, need);
+    const vk::SemaphoreSubmitInfo wait_for{.semaphore = timeline, .value = need, .stageMask = vk::PipelineStageFlagBits2::eAllCommands};
+    const vk::SemaphoreSubmitInfo signal{.semaphore = aside_timeline, .value = number, .stageMask = vk::PipelineStageFlagBits2::eAllCommands};
+    const vk::SubmitInfo2 submit{.waitSemaphoreInfoCount = need != 0 ? 1u : 0u, .pWaitSemaphoreInfos = &wait_for, .commandBufferInfoCount = cmd_count, .pCommandBufferInfos = cmd_infos.data(),
+                                 .signalSemaphoreInfoCount = 1, .pSignalSemaphoreInfos = &signal};
+    if (const vk::Result result = instance->GetEffectsQueue().submit2(submit); result != vk::Result::eSuccess) { // (only this thread uses the queue: no lock)
+        LOG_ERROR(Render_Vulkan, "vkb: the picture effects' submit failed: {}", vk::to_string(result));
+    }
+    aside_sent.store(number, std::memory_order_release);
+    aside_sent.notify_all();
+    if (t_rec->step_pool) [[unlikely]] {
+        const std::scoped_lock steps_lock{StepTrace::m};
+        StepTrace::parts.push_back({t_rec->value, true, t_rec->step_pool, t_rec->step_marks, std::move(t_rec->steps)});
+        t_rec->steps.clear(), t_rec->step_pool = vk::QueryPool{};
+    }
+    t_rec->current = vk::CommandBuffer{};
+    t_rec->current_has_work = false;
+    t_rec->segments.clear(), t_rec->pass_stamps.clear(), t_rec->draw_stamps.clear();
+    t_rec->met.clear(), t_rec->trace_uses.clear();
+    t_rec->uploads = 0;
+    static u64 timed = 0; // (this thread's: the newest parcel whose stamps were read)
+    for (const u64 done = instance->GetDevice().getSemaphoreCounterValue(aside_timeline).value; aside_stamps && timed < done;) {
+        ++timed;
+        std::array<u64, 2> t{};
+        if (timed + AsideStampPairs > number && instance->GetDevice().getQueryPoolResults(aside_stamps, 2 * static_cast<u32>(timed % AsideStampPairs), 2, sizeof(t), t.data(), sizeof(u64),
+                                                                                          vk::QueryResultFlagBits::e64) == vk::Result::eSuccess && t[1] >= t[0]) {
+            c_aside_gpu_ns.fetch_add(static_cast<u64>(static_cast<double>(t[1] - t[0]) * stamp_period_ns), std::memory_order_relaxed);
+            c_aside_gpu_timed.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+}
 u64 SubmitLocked() {
     t_rec->jobs_in_cmd = 0;
     if (instance == nullptr) {
@@ -2004,6 +2188,8 @@ u64 SubmitLocked() {
     // The question's own queue: the parcel waits for the submissions it needs (Express::need), the next submission of the stream waits for the parcel (it may use what the parcel wrote,
     // and its end means that the parcel is over too)
     static u64 lane_waited = 0; // (the stream's submissions come one at a time here)
+    std::array<vk::SemaphoreSubmitInfo, 2> waits{};
+    u32 wait_count = 0;
     vk::SemaphoreSubmitInfo wait_for{.stageMask = vk::PipelineStageFlagBits2::eAllCommands};
     if (t_rec->lane) {
         if (t_rec->need != 0) {
@@ -2014,14 +2200,24 @@ u64 SubmitLocked() {
             wait_for.semaphore = lane_timeline, wait_for.value = sent, lane_waited = sent;
         }
     }
+    if (wait_for.semaphore) {
+        waits[wait_count++] = wait_for;
+    }
+    if (worker && !express) { // the picture effects' queue: the game waits here for a label of that work
+        if (const u64 parcel = aside_waits[value % AsideRing].load(std::memory_order_acquire); parcel != 0) {
+            AwaitAsideSent(parcel);
+            waits[wait_count++] = vk::SemaphoreSubmitInfo{.semaphore = aside_timeline, .value = parcel, .stageMask = vk::PipelineStageFlagBits2::eAllCommands};
+        }
+        AsideCheckStream(value);
+    }
     const vk::SemaphoreSubmitInfo signal{.semaphore = t_rec->lane ? lane_timeline : express ? express_timeline : timeline, .value = express ? t_rec->express_value : value, .stageMask = vk::PipelineStageFlagBits2::eAllCommands};
     // F2b G4b: the work goes with the Reflex id of the frame the render thread is on (none unless Reflex runs)
     const VkLatencySubmissionPresentIdNV latency{.sType = VK_STRUCTURE_TYPE_LATENCY_SUBMISSION_PRESENT_ID_NV, .pNext = nullptr, .presentID = VkbVulkan::Reflex::SubmitId()};
-    const vk::SubmitInfo2 submit{.pNext = latency.presentID != 0 ? &latency : nullptr, .waitSemaphoreInfoCount = wait_for.semaphore ? 1u : 0u, .pWaitSemaphoreInfos = &wait_for,
+    const vk::SubmitInfo2 submit{.pNext = latency.presentID != 0 ? &latency : nullptr, .waitSemaphoreInfoCount = wait_count, .pWaitSemaphoreInfos = waits.data(),
                                  .commandBufferInfoCount = cmd_count, .pCommandBufferInfos = cmd_infos.data(),
                                  .signalSemaphoreInfoCount = 1, .pSignalSemaphoreInfos = &signal};
     if (traced != nullptr) [[unlikely]] {
-        traced->sub_waits.store(wait_for.semaphore ? 1 : 0);
+        traced->sub_waits.store(wait_count);
     }
     mark(&Core::AnswerTrace::Asked::sub_call);
     if (t_rec->lane) { // (only the question's thread uses this queue: no lock)
@@ -2123,7 +2319,19 @@ bool WaitEarlierRecorded() {
 }
 
 u64 CompletedValue() {
-    return instance != nullptr ? instance->GetDevice().getSemaphoreCounterValue(timeline).value : 0;
+    if (instance == nullptr) {
+        return 0;
+    }
+    u64 done = instance->GetDevice().getSemaphoreCounterValue(timeline).value;
+    static std::atomic<u64> parcels_done{0};
+    if (const u64 closed = aside_closed.load(std::memory_order_acquire); closed != 0 && parcels_done.load(std::memory_order_relaxed) < closed) { // (the effects' parcels count as part of the submissions)
+        const u64 parcels = instance->GetDevice().getSemaphoreCounterValue(aside_timeline).value;
+        parcels_done.store(parcels, std::memory_order_relaxed);
+        for (u32 i = 0; i < AsideRing && done != 0 && aside_needs[done % AsideRing].load(std::memory_order_acquire) > parcels; ++i) {
+            --done;
+        }
+    }
+    return done;
 }
 
 void PendTransition(vk::Image image, vk::ImageLayout old_layout, vk::ImageAspectFlags aspect) {
@@ -2284,6 +2492,7 @@ u32 Recorders() {
 struct Item {
     Job* job; ///< null: the end of the submission `value`
     u64 value;
+    u64 parcel = 0, need = 0; ///< (the picture effects' thread) the parcel, and the submission of the stream it waits for
 };
 struct Worker {
     std::mutex m;
@@ -2294,6 +2503,7 @@ struct Worker {
     Rec rec;
 };
 std::array<Worker, 4> workers;
+Worker aside_worker; ///< the picture effects' (Aside)
 std::atomic<u64> closed_value{0}; ///< the last submission the resolver closed (Drain waits until it is on the queue)
 // run-ahead placeholders (2026-12-02, TLG_VKB_SPLICE_AHEAD): runners that prepare and record a worker pass's submission while the resolver goes on
 std::atomic<u32> g_ahead_open{0};   ///< runners still preparing (the resolver's in-order jobs wait until 0)
@@ -2339,6 +2549,7 @@ bool WaitsForSubmit(const Job& job) {
     return job.late_data || QueueWaits(job.queue);
 }
 constexpr u8 MarkSignal = 1, MarkWait = 2;
+constexpr u8 MarkAsideBegin = 3, MarkAsideEnd = 4, MarkAsideWait = 5; ///< the picture effects' stage begins, ends; the graphics queue waits for a label
 struct MarkJob final : Job {
     void Run(vk::CommandBuffer) override {}
     u64 label{};
@@ -2618,6 +2829,155 @@ void HoldForRunners() {
     c_ahead_held_jobs.fetch_add(1, std::memory_order_relaxed);
     c_ahead_held_us.fetch_add((RecNs() - t0) / 1000, std::memory_order_relaxed);
 }
+void WorkerThread(u32 index);
+// ---- (the resolver) the picture effects' stage ----
+struct AsideStage {
+    bool open = false;                 ///< between the stage's marks: its jobs go aside
+    bool parcel = false;               ///< a parcel is open on the effects' thread
+    bool behind = false;               ///< something went into the stream since the last parcel that the next one has to wait for
+    u32 jobs = 0;                      ///< of this stage so far
+    u64 number = 0;                    ///< the newest parcel
+    u64 value = 0;                     ///< the submission it counts as part of
+    u64 need = 0;                      ///< what the stage's parcels wait for
+    u64 counted = 0;                   ///< the newest parcel that counts as part of a submission already closed
+    u64 waited = 0;                    ///< the newest parcel a submission of the stream waits for
+    u64 pending = 0;                   ///< the next submission waits for this one (0: none)
+    std::unordered_map<u64, u64> ends; ///< the parcel each label ended
+} aside;
+/// A submission of the stream has its value: what it waits for
+void AsideOpened(u64 value) {
+    aside_waits[value % AsideRing].store(std::exchange(aside.pending, 0ull), std::memory_order_release);
+}
+void GiveAside(Item item) {
+    bool wake = false;
+    {
+        std::scoped_lock lock{aside_worker.m};
+        aside_worker.items.push_back(item);
+        wake = aside_worker.waiting;
+    }
+    if (wake) {
+        aside_worker.cv.notify_one();
+    }
+}
+void CloseParcel() {
+    if (!aside.parcel) {
+        return;
+    }
+    aside.parcel = false;
+    GiveAside({nullptr, aside.value, aside.number, aside.need});
+    aside_closed.store(aside.number, std::memory_order_release);
+    c_aside_parcels.fetch_add(1, std::memory_order_relaxed);
+}
+/// ... and is closed: every parcel begun before now counts as part of it
+void AsideClosed(u64 value) {
+    CloseParcel();
+    aside.counted = aside.number;
+    aside_needs[value % AsideRing].store(aside.number, std::memory_order_release);
+}
+void AddToSubmission(std::unique_ptr<Job> job);
+/// At a submit of the game: parcels made since the last submission of the stream count as part of one that is not there yet. It is made, empty: whoever waits for this submit waits for them too
+void CoverParcels() {
+    if (open_worker != nullptr || aside.number <= aside.counted) {
+        return;
+    }
+    auto nothing = std::make_unique<TransitionJob>();
+    nothing->locked = false;
+    const bool open = std::exchange(aside.open, false);
+    AddToSubmission(std::move(nothing));
+    aside.open = open;
+}
+u64 CloseSubmission();
+void AsideWaitFor(u64 parcel) {
+    if (parcel <= aside.waited) {
+        return;
+    }
+    (void)CloseSubmission(); // (what is drawn so far goes, beside the effects)
+    aside.pending = aside.waited = parcel;
+    c_aside_waits.fetch_add(1, std::memory_order_relaxed);
+}
+void AsideAdd(std::unique_ptr<Job> job) {
+    if (!job->transitions.empty()) { // (a new image's one layout: any queue may use it next)
+        auto t = std::make_unique<TransitionJob>();
+        t->locked = false;
+        t->transitions.swap(job->transitions);
+        AddToSubmission(std::move(t));
+    }
+    if (aside.behind) {
+        aside.behind = false;
+        aside.need = CloseSubmission();
+    }
+    if (!aside.parcel) {
+        aside.parcel = true;
+        ++aside.number;
+        aside.value = open_worker != nullptr ? open_value : next_value.load(std::memory_order_relaxed) + 1;
+    }
+    GiveAside({job.release(), aside.value, aside.number, aside.need});
+    ++aside.jobs;
+    c_aside_jobs.fetch_add(1, std::memory_order_relaxed);
+}
+/// Does the job go aside? Work of the stream in the middle of the stage is put between the parcels: behind those before it, in front of those after it
+bool GoesAside(const Job& job) {
+    const Work w = job.work;
+    if (job.locked && job.queue > QuestionQueue && job.queue <= 64 && (w == Work::Dispatch || w == Work::CopyBuffer || w == Work::CopyGds || w == Work::Fill)) {
+        return true;
+    }
+    if (job.queue != QuestionQueue && !aside.behind) {
+        aside.behind = true;
+        CloseParcel();
+        AsideWaitFor(aside.number);
+        c_aside_breaks.fetch_add(1, std::memory_order_relaxed);
+        c_aside_break_kinds[std::min<u32>(static_cast<u32>(w), static_cast<u32>(Work::Count) - 1)].fetch_add(1, std::memory_order_relaxed);
+        aside_last_break.store(u64{aside.jobs} << 32 | u64{job.queue} << 16 | u64{job.transitions.size()} << 8 | (job.locked ? 1u : 0u), std::memory_order_relaxed);
+        aside_last_break_writes.store(job.writes, std::memory_order_relaxed);
+    }
+    return false;
+}
+void AsideMark(u8 mark, u64 label) {
+    if (mark == MarkAsideWait) {
+        if (Core::TestDelay::PostQueueNoLabels()) { // (a bound, the picture may be wrong: nobody waits before the next stage)
+            return;
+        }
+        if (const auto it = aside.ends.find(label); it != aside.ends.end()) {
+            CloseParcel();
+            AsideWaitFor(it->second);
+        }
+        return;
+    }
+    if (mark == MarkAsideEnd) {
+        CloseParcel();
+        aside.open = false;
+        return;
+    }
+    if (aside.number > aside.waited) { // (nobody waited for the last stage's end: the next submission does)
+        c_aside_late_waits.fetch_add(1, std::memory_order_relaxed);
+        AsideWaitFor(aside.number);
+    }
+    if (!Upload::Done()) { // (first contents of a picture still on their way in the upload batch: that one has no number of the stream, the graphics queue's order is needed)
+        c_aside_refused_upload.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    if (!held.empty()) { // (work that waits for the game's submit stands in front: nothing passes it)
+        c_aside_refused_held.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    static std::once_flag started;
+    std::call_once(started, [] {
+        const vk::SemaphoreTypeCreateInfo type{.semaphoreType = vk::SemaphoreType::eTimeline, .initialValue = 0};
+        aside_timeline = instance->GetDevice().createSemaphore({.pNext = &type}).value;
+        aside_stamps = instance->GetDevice().createQueryPool({.queryType = vk::QueryType::eTimestamp, .queryCount = 2 * AsideStampPairs}).value;
+        std::thread{WorkerThread, AsideThread}.detach();
+        LOG_INFO(Render_Vulkan, "vkb: the picture effects run on a compute queue of their own, beside the drawing");
+    });
+    aside.need = CloseSubmission();
+    aside.open = true, aside.behind = false, aside.jobs = 0;
+    aside.ends.clear();
+    c_aside_stages.fetch_add(1, std::memory_order_relaxed);
+}
+/// The effects' queue signals `label` here: what stands before it is a parcel
+void AsideSignal(u64 label) {
+    CloseParcel();
+    aside.ends[label] = aside.number;
+}
 u64 CloseSubmission() {
     if (open_worker == nullptr) {
         c_empty_submits.fetch_add(1, std::memory_order_relaxed);
@@ -2642,6 +3002,7 @@ u64 CloseSubmission() {
                     open_query_address);
         }
     }
+    AsideClosed(value);
     batch.push_back({nullptr, value});
     StreamMark(FrameTimeline::StageStreamClosed, value);
     if (t_mark_source != 0) {
@@ -2655,8 +3016,13 @@ u64 CloseSubmission() {
     return value;
 }
 void AddToSubmission(std::unique_ptr<Job> job) {
+    if (aside.open && GoesAside(*job)) {
+        AsideAdd(std::move(job));
+        return;
+    }
     if (open_worker == nullptr) {
         open_value = next_value.fetch_add(1, std::memory_order_relaxed) + 1;
+        AsideOpened(open_value);
         open_worker = &workers[open_value % Recorders()];
         open_items = 0;
         if (resume_query) { // D4-10: the query cut at the last submission goes on first thing in this one
@@ -2703,7 +3069,14 @@ void Resolve(std::unique_ptr<Job> job) {
     if (static u32 n = 0; (++n & 1023) == 0) {
         EarlyTooLong();
     }
+    if (job->mark >= MarkAsideBegin) {
+        AsideMark(job->mark, LabelOf(*job));
+        return;
+    }
     if (job->mark != 0) { // issue 74: a signal or wait of a game queue (no GPU work)
+        if (aside.open && job->mark == MarkSignal && job->queue > QuestionQueue) {
+            AsideSignal(LabelOf(*job));
+        }
         if (job->mark == MarkWait && job->queue == QuestionQueue) {
             question_after_wait = open_worker != nullptr ? open_value : next_value.load(std::memory_order_relaxed);
         }
@@ -2752,10 +3125,11 @@ void Resolve(std::unique_ptr<Job> job) {
     AddToSubmission(std::move(job));
 }
 void WorkerThread(u32 index) {
-    Common::SetCurrentThreadName(index == 0 ? "vkb:Record1" : index == 1 ? "vkb:Record2" : index == 2 ? "vkb:Record3" : "vkb:Record4");
+    Common::SetCurrentThreadName(index == AsideThread ? "vkb:Effects" : index == 0 ? "vkb:Record1" : index == 1 ? "vkb:Record2" : index == 2 ? "vkb:Record3" : "vkb:Record4");
     on_recorder = true;
-    Worker& w = workers[index];
+    Worker& w = index == AsideThread ? aside_worker : workers[index];
     t_rec = &w.rec;
+    t_rec->aside = index == AsideThread;
     std::vector<Item> mine;
     for (;;) {
         {
@@ -2770,8 +3144,11 @@ void WorkerThread(u32 index) {
             w.has_items.store(false, std::memory_order_relaxed);
         }
         for (const Item& item : mine) {
-            t_rec->value = item.value;
-            if (item.job != nullptr) {
+            t_rec->value = item.value, t_rec->aside_number = item.parcel;
+            if (item.job == nullptr && item.parcel != 0) {
+                SubmitAside(item.parcel, item.need);
+                t_rec->ran = 0;
+            } else if (item.job != nullptr) {
                 ++t_rec->ran;
                 RunJob(*item.job);
                 delete item.job;
@@ -2874,6 +3251,8 @@ bool HandToRunner(Splice* sp) {
         }
         (void)CloseSubmission(); // what came before goes first
         const u64 value = next_value.fetch_add(1, std::memory_order_relaxed) + 1;
+        AsideOpened(value);
+        AsideClosed(value);
         RaiseClosed(value); // (Drain waits until it is on the queue)
         const u64 seq = g_ahead_seq.fetch_add(1, std::memory_order_acq_rel) + 1;
         g_ahead_open.fetch_add(1, std::memory_order_acq_rel);
@@ -4133,6 +4512,38 @@ void NoteSignal(u32 queue, u64 label) {
 void NoteWait(u32 queue, u64 label) {
     NoteMark(queue, label, MarkWait);
 }
+namespace {
+void AsideNote(u8 mark, u64 label) {
+    auto job = std::make_unique<MarkJob>();
+    job->locked = false;
+    job->queue = Core::Vkb::NoQueue;
+    job->mark = mark;
+    job->label = label & 0xfffffffffffcull;
+    Enqueue(std::move(job));
+}
+} // namespace
+bool EffectsBegin() {
+    if (!Core::TestDelay::PostQueue() || !Ready() || !instance->HasEffectsQueue() || Recorders() <= 1 || !CallOrder() || Core::Vkb::Aa::On() || Core::Vkb::Aa::FgInputsWanted() || Core::Vkb::Aa::SwitchDue()) {
+        return false; // (the anti-aliasing and the upscalers run in the middle of this stage, on the graphics queue)
+    }
+    AsideNote(MarkAsideBegin, 0);
+    return true;
+}
+void EffectsEnd() {
+    AsideNote(MarkAsideEnd, 0);
+}
+void EffectsWait(u64 label) {
+    if (aside_closed.load(std::memory_order_relaxed) != 0 || Core::TestDelay::PostQueue()) {
+        AsideNote(MarkAsideWait, label);
+    }
+}
+nlohmann::json EffectsReport() {
+    return {{"on", Core::TestDelay::PostQueue()}, {"queue", instance != nullptr && instance->HasEffectsQueue()}, {"stages", c_aside_stages.load()}, {"jobs", c_aside_jobs.load()}, {"parcels", c_aside_parcels.load()},
+            {"waits", c_aside_waits.load()}, {"breaks", c_aside_breaks.load()}, {"break_kinds", [] { nlohmann::json j = nlohmann::json::array(); for (const auto& n : c_aside_break_kinds) { j.push_back(n.load()); } return j; }()},
+            {"last_break_jobs_before_queue_layouts_recorded_writes", {aside_last_break.load() >> 32, aside_last_break.load() >> 16 & 0xffff, aside_last_break.load() >> 8 & 0xff, aside_last_break.load() & 0xff, aside_last_break_writes.load()}}, {"refused", {{"upload_on_its_way", c_aside_refused_upload.load()}, {"held_work_in_front", c_aside_refused_held.load()}}},
+            {"nobody_waited", c_aside_late_waits.load()}, {"card_ms", static_cast<double>(c_aside_gpu_ns.load()) / 1e6}, {"card_timed_parcels", c_aside_gpu_timed.load()},
+            {"recorder_waited_ms", static_cast<double>(c_aside_cpu_wait_ns.load()) / 1e6}, {"check", {{"on", Core::TestDelay::PostQueueCheck()}, {"pairs", c_aside_checked.load()}, {"meet", c_aside_conflicts.load()}}}};
+}
 
 void Drain() {
     if (!RecorderOn() || on_recorder) {
@@ -4155,6 +4566,7 @@ void Drain() {
         for (u64 last = last_value.load(std::memory_order_acquire); last < target; last = last_value.load(std::memory_order_acquire)) {
             last_value.wait(last, std::memory_order_acquire);
         }
+        AwaitAsideSent(aside_closed.load(std::memory_order_acquire));
     }
     c_drains.fetch_add(1, std::memory_order_relaxed);
     c_drain_us.fetch_add(static_cast<u64>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count()), std::memory_order_relaxed);
@@ -4171,6 +4583,15 @@ void Wait(u64 value) {
         if (device.waitSemaphores(wait, 100'000'000ull) == vk::Result::eErrorDeviceLost) {
             LOG_ERROR(Render_Vulkan, "vkb: device lost while waiting for the frame stream");
             return;
+        }
+    }
+    if (const u64 parcel = aside_needs[value % AsideRing].load(std::memory_order_acquire); parcel != 0 && aside_closed.load(std::memory_order_acquire) >= parcel) { // (the effects' parcels that count as part of it)
+        while (device.getSemaphoreCounterValue(aside_timeline).value < parcel) {
+            const vk::SemaphoreWaitInfo wait{.semaphoreCount = 1, .pSemaphores = &aside_timeline, .pValues = &parcel};
+            if (device.waitSemaphores(wait, 100'000'000ull) == vk::Result::eErrorDeviceLost) {
+                LOG_ERROR(Render_Vulkan, "vkb: device lost while waiting for the picture effects");
+                return;
+            }
         }
     }
     const u64 us = static_cast<u64>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count());
@@ -4906,7 +5327,7 @@ std::vector<Stamps> FinishedStamps() {
     if (instance == nullptr) {
         return out;
     }
-    const u64 done = instance->GetDevice().getSemaphoreCounterValue(timeline).value;
+    const u64 done = CompletedValue();
     const bool capture = FrameTimeline::capture_active.load(std::memory_order_relaxed);
     if (capture) {
         CalibrateGpuClockLocked();
@@ -5141,7 +5562,7 @@ nlohmann::json Report() {
                                return t;
                            }()}, {"most_queued", c_jobs_most.load()}, {"producer_waits_queue_full", c_job_waits_full.load()},
                           {"overlap_census", OverlapCensus::On() ? OverlapCensus::Report() : nlohmann::json{}}, {"hoisted_uploads", {{"on", HoistOn()}, {"hoisted", c_hoisted.load()}, {"mb", c_hoisted_bytes.load() >> 20}, {"in_place", c_hoist_in_place.load()}}}, {"drains", c_drains.load()}, {"splices", c_splices.load()}, {"splice_jobs", c_splice_jobs.load()}, {"splice_waits", c_splice_waits.load()}, {"splice_wait_us", c_splice_wait_us.load()}, {"ahead", {{"on", Core::TestDelay::SpliceAhead()}, {"splices", c_ahead_splices.load()}, {"no_runner", c_ahead_no_runner.load()}, {"query_open", c_ahead_query_open.load()}, {"held_work", c_ahead_held_work.load()}, {"held_jobs", c_ahead_held_jobs.load()}, {"held_us", c_ahead_held_us.load()}, {"runner_wait_us", c_ahead_runner_wait_us.load()}, {"jobs", c_ahead_jobs.load()}, {"unlocked", c_ahead_unlocked.load()}}}, {"splice_wait_us_by_label", [] { nlohmann::json j = nlohmann::json::array(); for (u32 i = 0; i < 16; ++i) { j.push_back({c_splice_by[i].load(), c_splice_wait_us_by[i].load()}); } return j; }()}, {"split_submits", c_splits.load()},
-                          {"release_at_submit", ReleaseReport()},
+                          {"release_at_submit", ReleaseReport()}, {"effects_queue", EffectsReport()},
                           {"r4a_recorders_submissions_jobs_transition_jobs_worker_waits_batches", {Recorders(), c_r4a_submissions.load(), c_r4a_jobs.load(), c_r4a_transition_jobs.load(), c_r4a_worker_waits.load(), c_r4a_batches.load()}},
                           {"stage_own_overlap", c_stage_own_overlap.load()},
                           {"drain_wait_ms_mean", c_drains.load() ? static_cast<double>(c_drain_us.load()) / 1e3 / static_cast<double>(c_drains.load()) : 0.0}}},
