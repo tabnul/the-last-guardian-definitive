@@ -75,6 +75,8 @@ Your saves, settings, screenshots, trophies and shader cache are in the `user/` 
 
 **A clean install** (when something is broken after an update): extract the new version into a new, empty folder, then copy your old `user/` folder into it (and `system_lib/libSceNgs2.sprx`, if you use Native audio). Delete the old folder once the new one works. You do not need this for a normal update; files an older version left behind do no harm.
 
+**Only your progress**, from an older version in another folder or from shadPS4: **Import save…** in the launcher's Settings. Pick that folder; the newest save for your disc is used, and a save it replaces is backed up first. Trophies are not taken over.
+
 ## While playing
 
 - **F10**: toggles the FPS counter

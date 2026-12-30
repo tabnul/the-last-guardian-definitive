@@ -607,6 +607,12 @@ def drop_ini_keys(path, keys):
 SHADER_CACHE_SERIALS = ('CUSA03627',)
 
 
+def game_serial(game_dir=''):
+    """The disc (CUSA number) in game_dir, which its save is named after; the US one when it is unknown."""
+    title = shader_cache.title_id(game_image.safe_files_dir(game_dir)) if game_dir else None
+    return title or 'CUSA03627'
+
+
 def shader_cache_serials(settings):
     serial = shader_cache.title_id(game_image.safe_files_dir(settings['game_dir'])) if settings.get('game_dir') else None
     return sorted({*SHADER_CACHE_SERIALS, *([serial] if serial else [])})

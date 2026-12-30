@@ -449,6 +449,42 @@ def plan_from_folder(data_dir):
     return plan
 
 
+def find_memory_save(folder, serial, exclude=None):
+    """The newest The Last Guardian save of disc `serial` anywhere under `folder`: a version folder or data
+    folder of this port (<serial>.memory/memory.dat), or shadPS4's (<serial>/sce_sdmemory/memory.dat, the
+    same block of save data memory). Backups and the `exclude` folder are left out. None: no save."""
+    skip = Path(exclude).resolve() if exclude else None
+    if skip in (Path(folder).resolve(), *Path(folder).resolve().parents):
+        return None
+    found = []
+    for root, dirs, files in os.walk(folder):
+        here = Path(root)
+        dirs[:] = [d for d in dirs if d != 'savedata_backups' and (skip is None or (here / d).resolve() != skip)]
+        if 'memory.dat' not in files:
+            continue
+        if here.name == serial + MEMORY_SUFFIX or (here.name == 'sce_sdmemory' and here.parent.name == serial):
+            try:
+                info = (here / 'memory.dat').stat()
+            except OSError:
+                continue
+            if info.st_size:
+                found.append((info.st_mtime, here / 'memory.dat'))
+    return max(found)[1] if found else None
+
+
+def import_memory_save(user_dir, source, serial, uid='1', running=None):
+    """Makes `source` (from find_memory_save) the save of disc `serial`; the save it replaces is backed up
+    first. uid 1 is the only user the port has (src/runtime_services.c). Returns import_plan's result."""
+    source = Path(source)
+    plan = Plan(source.parent, 'dir')
+    slot = serial + MEMORY_SUFFIX
+    names = ['memory.dat'] + (['param.bin'] if source.parent.name == slot else [])
+    for path in (source.with_name(name) for name in names):
+        if path.is_file():
+            plan.add(uid, slot, False, [path.name], path, path.stat().st_size)
+    return import_plan(user_dir, plan, replace={f'{uid}/{slot}'}, running=running)
+
+
 def default_target_uid(user_dir, plan):
     """The user id folder the imported saves go to: the zip's own, unless the local data has exactly
     one other user folder and the source has exactly one (a different id): then the local one."""

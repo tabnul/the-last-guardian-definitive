@@ -457,6 +457,14 @@ TEXT = {
     'mark_off': 'off',
     'play': 'Play',
     'saves': 'Saves folder',
+    'import_save': 'Import save…',
+    'import_save_hint': ('Takes over your progress from an older version of the port, or from shadPS4. Pick its folder: '
+                         'the newest save in it is used.'),
+    'import_save_ask': 'Save found, last changed {date}:\n{path}\n\nUse this save?',
+    'import_save_replaces': 'It replaces your current save, last changed {date}. That one is backed up first.',
+    'import_save_none': 'No save for your game ({serial}) was found in that folder.',
+    'import_save_done': 'Save imported. It is there the next time you start the game.',
+    'import_save_failed': 'The save was not imported: {error}',
     'logs': 'Logs folder',
     'report_issue': 'Report a problem on GitHub',
     'rep_unknown': 'unknown',
@@ -2226,6 +2234,11 @@ class Launcher:
                 pack.grid(row=1, column=3, padx=(6, 0), pady=(0, 6))
                 add_tooltip(pack, self.t('pack_zar_tip'))
         self.vars['texpack_dir'].trace_add('write', lambda *_: self.refresh_texture_pack())
+        saves = ttk.Frame(game)
+        saves.grid(row=6, column=0, columnspan=4, sticky='w', pady=(2, 0))
+        button = ttk.Button(saves, text=self.t('import_save'), command=self.import_save)
+        button.grid(row=0, column=0, sticky='w')
+        self.hint_mark(saves, 'import_save_hint', button).grid(row=0, column=1, sticky='w', padx=(4, 0))
         audio = section(left, self.t('audio'))
         audio.grid(sticky='ew')
         self.check(audio, 0, 'native_audio')
@@ -4019,6 +4032,38 @@ class Launcher:
     def open(self, path):
         Path(path).mkdir(parents=True, exist_ok=True)
         tlg_run.open_external(path)
+
+    def import_save(self):
+        """Import save (issue #205): the newest save in a picked folder, of an older version or shadPS4."""
+        title = self.t('import_save').rstrip('…')
+        if self.process or savemanager.game_running():
+            messagebox.showinfo(title, self.t('already'))
+            return
+        folder = filedialog.askdirectory(title=title, initialdir=str(Path.home()))
+        if not folder:
+            return
+        data = tlg_run.user_dir()
+        serial = tlg_run.game_serial(self.settings['game_dir'])
+        source = savemanager.find_memory_save(folder, serial, exclude=data)
+        if source is None:
+            messagebox.showinfo(title, self.t('import_save_none', serial=serial))
+            return
+
+        def date(path):
+            return time.strftime('%Y-%m-%d %H:%M', time.localtime(path.stat().st_mtime))
+
+        question = self.t('import_save_ask', date=date(source), path=source)
+        current = data / 'savedata' / '1' / (serial + savemanager.MEMORY_SUFFIX) / 'memory.dat'
+        if current.is_file():
+            question += '\n\n' + self.t('import_save_replaces', date=date(current))
+        if not messagebox.askyesno(title, question):
+            return
+        try:
+            savemanager.import_memory_save(data, source, serial)
+        except (savemanager.SaveError, OSError) as error:
+            messagebox.showerror(title, self.t('import_save_failed', error=error))
+            return
+        messagebox.showinfo(title, self.t('import_save_done'))
 
     def clear_cache(self):
         """Clear shader cache: asks first, never while the game runs; shows how much was freed."""
