@@ -22,6 +22,7 @@
 #include "native/native_scene_draw.h"
 #include "native/new_engine/ai_work.h"
 #include "native/new_engine/anim_work.h"
+#include "native/new_engine/waits.h"
 #include "native/new_engine/decide.h"
 #include "native/new_engine/bodies.h"
 #include "native/new_engine/materials.h"
@@ -88,6 +89,7 @@ u64 PS4_SYSV_ABI RunGraph(u64 system, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u6
     Scripts::Switch(Has(Part::Scripts));
     AiWork::Switch(Has(Part::Ai));
     AnimWork::Switch(Has(Part::Anim));
+    Waits::Switch(Has(Part::Waits));
     const u64 from = StepNs();
     in_step.store(true, std::memory_order_seq_cst);
     Plan::Begin(system);
@@ -171,6 +173,9 @@ bool On() {
                 if (const auto it = p.find("decide_check"); it != p.end()) {
                     Decide::SetCheck(it->second == "1");
                 }
+                if (const auto it = p.find("retry_first_ns"); it != p.end()) {
+                    Waits::SetFirst(static_cast<u32>(std::strtoul(it->second.c_str(), nullptr, 10)));
+                }
                 if (const auto it = p.find("anim_work"); it != p.end()) {
                     AnimWork::SetBits(static_cast<u32>(std::strtoul(it->second.c_str(), nullptr, 0)));
                 }
@@ -244,7 +249,7 @@ nlohmann::json Report() {
     j["order"] = o == Order::Game ? "game" : o == Order::Safe ? "safe" : "new";
     j["parts"] = parts.load(), j["parts_wanted"] = wanted_parts.load(), j["runs_left_to_the_game"] = c_game_runs.load();
     j["plan"] = Plan::Report(), j["workers"] = Workers::Report(), j["positions"] = Positions::Report(), j["bodies"] = Bodies::Report(), j["scripts"] = Scripts::Report();
-    j["ai"] = AiWork::Report(), j["animation"] = AnimWork::Report(), j["materials"] = Materials::Report(), j["decide"] = Decide::Report();
+    j["waits"] = Waits::Report(), j["ai"] = AiWork::Report(), j["animation"] = AnimWork::Report(), j["materials"] = Materials::Report(), j["decide"] = Decide::Report();
     return j;
 }
 

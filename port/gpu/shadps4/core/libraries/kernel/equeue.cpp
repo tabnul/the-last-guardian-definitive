@@ -16,6 +16,7 @@
 #include "core/libraries/kernel/time.h"
 #include "core/libraries/libs.h"
 #include "tlg_freeze.h"
+#include "native/new_engine/waits.h"
 #include "common/thread.h"
 #include <cstdlib>
 #include <deque>
@@ -353,6 +354,21 @@ int EqueueInternal::WaitForSmallTimer(OrbisKernelEvent* ev, int num, u32 micros)
 int EqueueInternal::WaitForSmallTimerImpl(OrbisKernelEvent* ev, int num, u32 micros) {
 
     auto curr_clock = std::chrono::steady_clock::now();
+    // tlg: the new engine's part "Waits": a lock retry's 100 us sleep may end earlier (native/new_engine/waits.h)
+    static thread_local std::chrono::steady_clock::time_point t_last_end{};
+    static thread_local u32 t_in_row = 0;
+    bool pause = false;
+    {
+        std::scoped_lock lock{m_mutex};
+        if (m_small_timers.size() == 1) {
+            SmallTimer& st = m_small_timers.begin()->second;
+            const auto wait = Core::NewEngine::Waits::Retry(st.interval, curr_clock, t_last_end, t_in_row);
+            if (wait != st.interval) {
+                st.interval = wait;
+                pause = wait <= std::chrono::microseconds{16};
+            }
+        }
+    }
     const auto wait_end_us = (micros == 0) ? std::chrono::steady_clock::time_point::max()
                                            : curr_clock + std::chrono::microseconds{micros};
     int count = 0;
@@ -371,10 +387,16 @@ int EqueueInternal::WaitForSmallTimerImpl(OrbisKernelEvent* ev, int num, u32 mic
                 }
             }
 
-            if (count > 0)
+            if (count > 0) {
+                t_last_end = curr_clock;
                 return count;
+            }
         }
-        std::this_thread::yield();
+        if (pause) {
+            _mm_pause();
+        } else {
+            std::this_thread::yield();
+        }
     } while (curr_clock < wait_end_us);
 
     return 0;
