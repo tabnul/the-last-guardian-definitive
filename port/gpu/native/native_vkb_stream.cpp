@@ -3700,9 +3700,12 @@ bool TakeEarly(std::unique_ptr<Job>& job) {
     Come(std::move(job));
     return true;
 }
-std::atomic<u64> c_runs_passed_jobs{0}, c_runs_passed_goes{0};
-/// why the look behind a run ended: [0 unlocked or work without a queue, 1 a wait mark or a question job the parcel does not take, 2 the run keeps its order]
+std::atomic<u64> c_runs_passed_jobs{0}, c_runs_passed_goes{0}, c_runs_passed_unlocked{0}, c_runs_passed_copies{0};
+/// why the look behind a run ended: [0 work of no queue that does not say what it writes, or writes what physics work uses, 1 a wait mark or a question job the parcel
+/// does not take, 2 the run keeps its order]; of [0] by kind of work
 std::array<std::atomic<u64>, 3> c_runs_stops{};
+std::array<std::atomic<u64>, WorkKinds> c_runs_stop_kinds{};
+std::atomic<u64> c_runs_stop_used{0}; ///< of [0]: it said what it writes, and physics work uses that
 void PassRun(const Splice& run, size_t& at, bool& stopped) {
     const auto stop = [&](u32 why) {
         stopped = true;
@@ -3748,22 +3751,35 @@ void PassRun(const Splice& run, size_t& at, bool& stopped) {
             } else {
                 return stop(1);
             }
-        } else if (!Holds(*j)) { // unlocked work (submits, deletions) and copies of what the CPU wrote keep their place in front of the question
-            return stop(0);
-        }
+        } else if (!j->locked && j->mark == 0) {
+            // a delete, the objects tick, a submit of the picture: the question passes it, as its go passes what is being prepared (512). What it frees is freed later
+            c_runs_passed_unlocked.fetch_add(1, std::memory_order_relaxed);
+        } else if (j->mark == 0 && !Holds(*j)) {
+            // a copy of no queue: the question passes it where it goes to memory physics work does not use (the parcel is in front of the unsent copy either way)
+            const u32 bit = j->writes != 0 ? QuestionBit(j->writes) : 0;
+            const bool used = j->writes != 0 && (question_buffers[bit >> 6].load(std::memory_order_relaxed) & (1ull << (bit & 63))) != 0;
+            if (j->writes == 0 || used) {
+                c_runs_stop_kinds[std::min<u32>(static_cast<u32>(j->work), static_cast<u32>(Work::Count) - 1)].fetch_add(1, std::memory_order_relaxed);
+                c_runs_stop_used.fetch_add(used ? 1 : 0, std::memory_order_relaxed);
+                return stop(0);
+            }
+            c_runs_passed_copies.fetch_add(1, std::memory_order_relaxed);
+        } // (else: a game queue's work or mark, held or in line: the parcel is in front of it anyway)
         if (!take) {
             ++at;
             continue;
         }
         ahead.erase(ahead.begin() + static_cast<std::ptrdiff_t>(at));
         queue_size.fetch_sub(1, std::memory_order_seq_cst);
-        going_past = j->past_runners, went_past = false;
+        const bool go = j->past_runners;
+        going_past = go, went_past = false;
         Resolve(std::unique_ptr<Job>{j});
         going_past = false;
         if (std::exchange(went_past, false)) { // what was left behind the run is in front of the go: its end is marked here
             ahead.insert(ahead.begin() + static_cast<std::ptrdiff_t>(at), nullptr);
             ++at;
         }
+        stopped = go; // (behind the go nothing of this question is left)
     }
 }
 /// (the resolver now and then, and the parcel's own thread) The game stopped in the middle of its question: the picture does not wait for it for ever
@@ -3909,8 +3925,14 @@ nlohmann::json QuestionReport() {
     j["ran_together"] = c_together.load(), j["present_gave_way"] = c_present_gave_way.load(), j["present_gave_up"] = c_present_gave_up.load();
     j["over_its_own_queue"] = c_lane.load(), j["woken_early"] = c_woken_early.load(), j["late_copies"] = {{"held", c_late_held.load()}, {"beside_a_group", c_late_beside.load()}, {"forced", c_late_forced.load()}}, j["opened_ahead"] = c_ready_used.load();
     j["early"] = {{"jobs", c_early_jobs.load()}, {"whole_questions", c_early_whole.load()}, {"part_of_a_question", c_early_rest.load()}, {"waits_inside", c_early_waits.load()}, {"given_up", c_early_given_up.load()}, {"watched", c_watched.load()}, {"slept", c_slept.load()}};
-    j["past_runs"] = {{"jobs", c_runs_passed_jobs.load()}, {"goes", c_runs_passed_goes.load()}, {"stopped_at_unlocked_or_copy", c_runs_stops[0].load()},
+    j["past_runs"] = {{"jobs", c_runs_passed_jobs.load()}, {"goes", c_runs_passed_goes.load()}, {"unlocked_passed", c_runs_passed_unlocked.load()}, {"copies_passed", c_runs_passed_copies.load()},
+                      {"stopped_at_copy_or_no_queue", c_runs_stops[0].load()}, {"of_them_physics_uses_it", c_runs_stop_used.load()},
                       {"stopped_at_question_work", c_runs_stops[1].load()}, {"stopped_at_a_run_to_keep", c_runs_stops[2].load()}};
+    for (size_t k = 0; k < WorkKinds; ++k) {
+        if (const u64 n = c_runs_stop_kinds[k].load(); n != 0) {
+            j["past_runs"]["stopped_at"][WorkNames[k]] = n;
+        }
+    }
     j["jobs"] = c_first_jobs.load(), j["submissions_passed_and_checked"] = c_overtaken.load(), j["shared_memory_found"] = c_watched_hits.load(), j["submissions_not_checked"] = c_unchecked.load(), j["uses_compared"] = c_passed_uses[0].load(), j["in_the_same_buffer"] = c_passed_uses[1].load(), j["uses_behind_the_question"] = c_passed_uses[2].load(), j["first_uploads"] = {uploads_made.load(), uploads_sent.load()};
     return j;
 }

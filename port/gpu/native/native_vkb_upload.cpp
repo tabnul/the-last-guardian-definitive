@@ -527,7 +527,7 @@ bool TextureContentsInStream(u64 texture_id, vk::Image image, vk::Format format,
     }
     const vk::PipelineLayout layout = pipeline_layout;
     Stream::NoteBytes(Stream::Work::UploadCpuWritten, guest_size);
-    Stream::Defer(Stream::Work::UploadCpuWritten, [window, guest_size, image, detile, layout, groups, linear = linear.buffer, params = params.buffer,
+    Stream::DeferCopy(Stream::Work::UploadCpuWritten, Stream::ImageUse(image, true).handle, [window, guest_size, image, detile, layout, groups, linear = linear.buffer, params = params.buffer,
                                                    staging, payload_linear = from_payload ? linear : OwnedBuffer{},
                                                    payload_params = from_payload ? params : OwnedBuffer{},
                                                    copies = std::move(copies)](vk::CommandBuffer cmd) mutable {
@@ -589,7 +589,7 @@ bool BufferBytesInStream(vk::Buffer destination, u64 destination_offset, std::sp
     }
     const u64 bytes = data.size();
     Stream::NoteBytes(Stream::Work::UploadCpuWritten, bytes);
-    Stream::Defer(Stream::Work::UploadCpuWritten, [staging, destination, destination_offset, bytes](vk::CommandBuffer cmd) {
+    Stream::DeferCopy(Stream::Work::UploadCpuWritten, Stream::BufferUse(destination, 0, 0, true).handle, [staging, destination, destination_offset, bytes](vk::CommandBuffer cmd) {
         const vk::Buffer source{staging.buffer};
         Stream::Hazard(cmd, {Stream::BufferUse(source, 0, bytes, false), Stream::BufferUse(destination, destination_offset, bytes, true)});
         cmd.copyBuffer(source, destination, vk::BufferCopy{0, destination_offset, bytes});
