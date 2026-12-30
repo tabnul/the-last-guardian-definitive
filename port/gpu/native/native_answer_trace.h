@@ -36,6 +36,7 @@ struct Sent {
 inline std::array<Sent, Kept> sent{};
 /// One question of the game (a compute submit with a counted label)
 struct Asked {
+    std::atomic<u64> sub_in{0}, sub_freed{0}, sub_ended{0}, sub_call{0}, sub_called{0}, sub_waits{0}; ///< inside the send of a question that went first: entered, old buffers freed, command buffer ended, the submit call, after it; did it wait for a semaphore
     std::atomic<u64> value{0}, made{0}, taken{0}, closed{0}, popped{0}, before{0}, done{0}, told{0}, queue{0}, sent{0}, card_first{0}, card_unit{0}, card_end{0}, jobs{0}, longest{0}, longest_job{0}, busy{0}; ///< our clock; popped: our waiting thread turns to it; before: the submission in front of it was done
 };
 inline std::array<Asked, Kept> asked{};
