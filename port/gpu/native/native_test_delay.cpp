@@ -1632,6 +1632,8 @@ void QuestionCardKnown(bool inside_the_processor) {
     const char* e = std::getenv("TLG_VKB_QUESTION_WAYS");
     if (inside_the_processor && (e == nullptr || e[0] == 0)) {
         question_ways.fetch_and(~QuestionLane, std::memory_order_relaxed); // (its own queue brought nothing on a Ryzen 4700U)
+    } else if (!inside_the_processor && std::thread::hardware_concurrency() >= 12 && (e == nullptr || e[0] == 0) && question_first.load()) {
+        question_ways.fetch_or(QuestionWatch, std::memory_order_relaxed); // (the answer is there 31 us earlier, spears; a thread looks for as long as the card works on it, about 0.2 ms a picture)
     }
     card_of_its_own.store(!inside_the_processor);
     AwakeWaits();
