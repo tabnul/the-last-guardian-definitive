@@ -2171,7 +2171,21 @@ u64 PS4_SYSV_ABI AsyncLabel(GuestHooks::MidContext* c) {
 
 namespace {
 using Update7 = void(PS4_SYSV_ABI*)(u64, u64, u32, u64, u64, u32, u32);
-Core::Trims::Tally constants_direct{0}, constants_not_plain{0}, constants_checked{0}, constants_different{0}, constants_source_moved{0};
+Core::Trims::Tally constants_direct{0}, constants_not_plain{0}, constants_checked{0}, constants_different{0}, constants_source_moved{0}, constants_as_before{0};
+/// (test, with FlatCheck) how often a buffer is handed the bytes it was handed the last time: what a skip could leave out
+void NoteSameAsBefore(u64 buffer, u64 source) {
+    static std::mutex m;
+    static std::unordered_map<u64, std::vector<u8>> last;
+    const std::scoped_lock lock{m};
+    std::vector<u8>& before = last[buffer];
+    const u32 size = R<u32>(buffer + 0x180);
+    const u8* now = reinterpret_cast<const u8*>(source);
+    if (before.size() == size && std::memcmp(before.data(), now, size) == 0) {
+        constants_as_before.fetch_add(1);
+    } else {
+        before.assign(now, now + size);
+    }
+}
 /// (TLG_TRIMS 2048) What FUN_024721a0 (JsComputeContext::UpdateSubresource) does with a whole plain dynamic constant buffer on a context that takes its memory from the frame
 /// allocator: a new block, the bytes, the buffer's descriptor words, its version number. False: another kind of buffer or context, the virtual call does it.
 bool ConstantsDirect(u64 ctx, u64 buffer, u64 source) {
@@ -2185,20 +2199,25 @@ bool ConstantsDirect(u64 ctx, u64 buffer, u64 source) {
     }
     W<u32>(buffer + 0x2c, R<u32>(ctx + 0x22fc));
     const u64 system = R<u64>(Global(0x06b03558));
+    // (TLG_TRIMS 4096) The frame ring is write-combined card memory, and a locked instruction waits until every store to it has left the processor. So the version number is taken
+    // before the copy, not after it, and the block starts on a whole line of 64 bytes (no half line to send at the front). Same bytes, same words.
+    const bool copies = Core::Trims::On(Core::Trims::Copies);
+    std::atomic_ref<u64> versions{*reinterpret_cast<u64*>(system + 0x302a0)};
+    const u64 early = copies ? versions.fetch_add(1) : 0;
     // (through the engine's entry: the hook there keeps the allocator's lock)
-    const u64 block = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64)>(Global(0x02476350))(R<u64>(system + 0x10238), size, 0x10);
+    const u64 block = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64)>(Global(0x02476350))(R<u64>(system + 0x10238), size, copies ? 0x40 : 0x10);
     std::memcpy(reinterpret_cast<void*>(block), reinterpret_cast<const void*>(source), size);
     W<u32>(buffer + 0x60, static_cast<u32>(block));
     W<u32>(buffer + 0x64, (static_cast<u32>(block >> 32) & 0xfff) | 0x100000);
     W<u32>(buffer + 0x6c, 0x20077fac);
     W<u32>(buffer + 0x68, (size + 0xf) >> 4);
-    W<u64>(buffer + 0x160, std::atomic_ref<u64>(*reinterpret_cast<u64*>(system + 0x302a0)).fetch_add(1));
+    W<u64>(buffer + 0x160, copies ? early : versions.fetch_add(1));
     return true;
 }
 /// The draw context's UpdateSubresource (virtual + 0xd0) of a whole buffer from `source`.
 void UpdateBuffer(u64 ctx, u64 buffer, u64 source) {
     const auto engine = [&] { reinterpret_cast<Update7>(R<u64>(R<u64>(ctx) + 0xd0))(ctx, buffer, 0, 0, source, 0, 0); };
-    if (!Core::Trims::On(Core::Trims::DirectConstants)) {
+    if (!Core::Trims::On(Core::Trims::DirectConstants | Core::Trims::Copies)) {
         engine();
     } else if (!ConstantsDirect(ctx, buffer, source)) {
         constants_not_plain.fetch_add(1);
@@ -2206,6 +2225,7 @@ void UpdateBuffer(u64 ctx, u64 buffer, u64 source) {
     } else {
         constants_direct.fetch_add(1);
         if (Core::Trims::On(Core::Trims::FlatCheck)) { // test: the engine's function writes the same buffer again (its result stays)
+            NoteSameAsBefore(buffer, source);
             const auto block_of = [&] { return u64{R<u32>(buffer + 0x60)} | (u64{R<u32>(buffer + 0x64) & 0xfffu} << 32); };
             const u64 ours = block_of();
             const std::array<u32, 3> words{R<u32>(buffer + 0x2c), R<u32>(buffer + 0x68), R<u32>(buffer + 0x6c)};
@@ -5135,7 +5155,7 @@ nlohmann::json Report() {
                          {"verify_differ_words", s12v_differ.load()}, {"verify_first_offset", s12v_first_offset.load()}}},
             {"s11_shadow_masks", {{"frames", s11_frames.load()}, {"spot_boxes", s11_spot_boxes.load()}}},
             {"s10_particles", {{"frames", s10a_frames.load()}, {"simulations", s10a_simulations.load()}, {"emitters", s10a_emitters.load()},
-                               {"direct_constants", {{"writes", constants_direct.load()}, {"not_plain", constants_not_plain.load()}, {"checked", constants_checked.load()}, {"different", constants_different.load()}, {"source_written_meanwhile", constants_source_moved.load()}}},
+                               {"direct_constants", {{"writes", constants_direct.load()}, {"not_plain", constants_not_plain.load()}, {"checked", constants_checked.load()}, {"different", constants_different.load()}, {"source_written_meanwhile", constants_source_moved.load()}, {"as_the_last_time", constants_as_before.load()}}},
                                {"group_dispatches", s10_group_dispatches.load()}}},
             {"s9_async_label", {{"frames", s9_frames.load()}}},
             {"s8_cascade_constants", {{"frames", s8_frames.load()}, {"verify_frames", s8v_frames.load()}, {"verify_words", s8v_words.load()}, {"verify_exact", s8v_exact.load()},
