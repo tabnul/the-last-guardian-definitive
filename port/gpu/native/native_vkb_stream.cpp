@@ -199,10 +199,13 @@ struct StubJob final : Job {
     void Run(vk::CommandBuffer) override {}
 };
 StubJob queue_stub;
-std::atomic<Job*> queue_head{&queue_stub}; ///< producers: the newest job
-Job* queue_tail = &queue_stub;              ///< the recorder only: the oldest
-std::atomic<u64> queue_size{0};
-std::atomic<bool> recorder_sleeping{false}, job_running{false};
+// each on a cache line of its own: the producers write the head and the size and read the sleeping flag at every job, the resolver writes the tail and the
+// running flag at every job; on one line every such write made the other side fetch it again
+alignas(64) std::atomic<Job*> queue_head{&queue_stub}; ///< producers: the newest job
+alignas(64) Job* queue_tail = &queue_stub;             ///< the recorder only: the oldest
+alignas(64) std::atomic<u64> queue_size{0};
+alignas(64) std::atomic<bool> recorder_sleeping{false};
+alignas(64) std::atomic<bool> job_running{false};
 std::atomic<u64> recorder_idle_gen{0};
 void QueuePush(Job* j) {
     j->queue_next.store(nullptr, std::memory_order_relaxed);
