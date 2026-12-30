@@ -3416,7 +3416,7 @@ void BufferCpuWritten(u64 address, u64 size) {
             if (const BufferWindow src = SourceWindow(address, size); src.buffer && !skip_uploads_gw) {
                 census_at_end.copied = true;
                 Stream::NoteBytes(Stream::Work::UploadCpuWritten, size);
-                Stream::Defer(Stream::Work::UploadCpuWritten, [src, device = written_device, offset = written_offset, size](vk::CommandBuffer cmd) {
+                Stream::DeferCopy(Stream::Work::UploadCpuWritten, Stream::BufferUse(vk::Buffer{written_device}, 0, 0, true).handle, [src, device = written_device, offset = written_offset, size](vk::CommandBuffer cmd) {
                     if (Stream::HoistCopy(src.buffer, src.offset, vk::Buffer{device}, offset, size)) {
                         return;
                     }
@@ -3469,7 +3469,7 @@ void BufferCpuWritten(u64 address, u64 size) {
     }
     census_at_end.copied = true;
     Stream::NoteBytes(Stream::Work::UploadCpuWritten, size);
-    Stream::Defer(Stream::Work::UploadCpuWritten, [w, device_buffer, offset, size](vk::CommandBuffer cmd) {
+    Stream::DeferCopy(Stream::Work::UploadCpuWritten, Stream::BufferUse(vk::Buffer{device_buffer}, 0, 0, true).handle, [w, device_buffer, offset, size](vk::CommandBuffer cmd) {
         if (Stream::HoistCopy(w.buffer, w.offset, vk::Buffer{device_buffer}, offset, size)) {
             return;
         }
@@ -4628,7 +4628,7 @@ u32 MemoryLoaded(u64 address, u64 bytes, bool gnf_payload, const u8* data) {
             continue;
         }
         Stream::NoteBytes(Stream::Work::UploadCpuWritten, c.bytes);
-        Stream::Defer(Stream::Work::UploadCpuWritten, [src, c](vk::CommandBuffer cmd) {
+        Stream::DeferCopy(Stream::Work::UploadCpuWritten, Stream::BufferUse(vk::Buffer{c.device}, 0, 0, true).handle, [src, c](vk::CommandBuffer cmd) {
             if (Stream::HoistCopy(src.buffer, src.offset, vk::Buffer{c.device}, c.offset, c.bytes)) {
                 return;
             }

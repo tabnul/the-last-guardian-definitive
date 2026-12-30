@@ -76,6 +76,7 @@ struct Job {
         u64 bytes{};
     };
     std::vector<Copy> copies_first;
+    u64 writes{}; ///< a copy of CPU-written data: the one buffer or image it writes (question_ways 16384 passes it when physics work does not use that); 0: not said
     std::atomic<Job*> queue_next{nullptr}; ///< note 60: the lock-free hand-over queue's link
     u64 census_tag{0}, census_program{0}; ///< decoupling stage 2 owner-2 census (/test_delay?own=1): generation | scene, program
 };
@@ -196,6 +197,13 @@ template <class F>
 void Defer(Work work, F&& f) {
     auto job = std::make_unique<FnJob<std::decay_t<F>>>(std::decay_t<F>(std::forward<F>(f)));
     job->work = work;
+    Enqueue(std::move(job));
+}
+/// As Defer, for a copy that writes one buffer or image and says which (Job::writes)
+template <class F>
+void DeferCopy(Work work, u64 writes, F&& f) {
+    auto job = std::make_unique<FnJob<std::decay_t<F>>>(std::decay_t<F>(std::forward<F>(f)));
+    job->work = work, job->writes = writes;
     Enqueue(std::move(job));
 }
 /// Issue 111: a job with its own Prepare (run in stream order on the resolver, R4a; not run with the single recorder or without the recording thread)
