@@ -1363,7 +1363,13 @@ void CompareJobs(const Variant& v, const DispatchJob& a, const DispatchJob& b) {
                     }
                 }
             } else if (std::memcmp(mine, theirs, p.range) != 0) {
-                return differs("the bytes of piece", i, 0, 0);
+                u64 at = 0;
+                while (at + 4 < p.range && *reinterpret_cast<const u32*>(mine + at) == *reinterpret_cast<const u32*>(theirs + at)) {
+                    at += 4;
+                }
+                const bool flat = i < v.info->buffers.size() && v.info->buffers[i].buffer_type == VkbShader::BufferType::Flatbuf;
+                return differs(flat ? "flat data (the long way), piece * 1000000 + word" : "the bytes of piece, piece * 1000000 + word", u64{i} * 1000000 + at / 4,
+                               *reinterpret_cast<const u32*>(mine + at), *reinterpret_cast<const u32*>(theirs + at));
             }
             continue;
         }

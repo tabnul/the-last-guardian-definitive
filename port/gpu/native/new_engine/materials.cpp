@@ -15,13 +15,14 @@
 #include "common/logging/log.h"
 #include "native/native_guest.h"
 #include "native/native_hooks.h"
+#include "native/native_vkb_objects.h"
 
 namespace Core::NewEngine::Materials {
 using namespace Core::NativeGuest;
 namespace {
 
 std::atomic<bool> check{false};
-std::atomic<u64> c_passes{0}, c_objects{0}, c_same{0}, c_changed{0}, c_first{0}, c_moved{0}, c_old{0}, c_open{0}, c_checked{0}, c_different{0};
+std::atomic<u64> c_passes{0}, c_objects{0}, c_same{0}, c_changed{0}, c_first{0}, c_moved{0}, c_old{0}, c_settled{0}, c_open{0}, c_checked{0}, c_different{0};
 
 inline void Fetch(u64 address) { // (a wrong address does nothing)
     _mm_prefetch(reinterpret_cast<const char*>(address), _MM_HINT_T0);
@@ -34,6 +35,8 @@ struct Kept {
     u64 object{};           ///< the material's buffer object (+ 0x38) at the last write
     u32 index{}, second{};  ///< which of its three buffers (+ 0x440); it has a second part
     u64 block{};            ///< the memory that buffer was given
+    u32 left{};             ///< the picture that used this entry's place in the steady memory last; `steady`: it is used now
+    bool steady{};
     u32 frame{};            ///< the picture at the last look (the block's age is only known as long as it is looked at)
     alignas(32) std::array<std::array<u32, Words>, 2> words{};
 };
@@ -97,6 +100,15 @@ bool Old(u64 material, u64 block) {
     const u64 limit = ring_size / 8 + ((material >> 5) & 15) * (ring_size / 80);
     return Age(block) > limit;
 }
+
+/// Memory that stays (SteadyConstants): a place for each entry of the table, 256 bytes a part. What does not change goes there once and is never written again; the place of something that
+/// did change is free again when no picture on its way can read it any more
+constexpr u32 StillRead = 16; ///< pictures
+u64 steady_memory = 0;        ///< at the start of the pass; 0: none
+u64 PlaceOf(u32 set, u32 way, u32 part) {
+    return steady_memory + ((u64{set} * Ways + way) * 2 + part) * 0x100;
+}
+static_assert(u64{Sets} * Ways * 2 * 0x100 == 2ull << 20);
 
 /// The buffer (first or second part) the object's index names, and the memory its descriptor points at
 u64 BufferAt(u64 object, u32 part, u32 index) {
@@ -208,6 +220,10 @@ void Begin() {
     ring_size = allocator != 0 ? R<u32>(allocator) : 0;
     ring_at = allocator != 0 ? R<u32>(allocator + 4) : 0;
     ring_memory = allocator != 0 ? R<u64>(allocator + 0x18) : 0;
+    u64 bytes = 0;
+    if (!Vkb::SteadyConstants(steady_memory, bytes)) {
+        steady_memory = 0;
+    }
 }
 
 bool Unchanged(u64 material) {
@@ -234,9 +250,26 @@ bool Unchanged(u64 material) {
             c_changed.fetch_add(1, std::memory_order_relaxed);
             return false;
         }
-        if (picture - k.frame > LookGap || Old(material, k.block)) {
+        if (picture - k.frame > LookGap) {
             c_old.fetch_add(1, std::memory_order_relaxed);
             return false;
+        }
+        if (!k.steady && Old(material, k.block)) {
+            if (steady_memory == 0 || picture - k.left <= StillRead) {
+                c_old.fetch_add(1, std::memory_order_relaxed);
+                return false;
+            }
+            // it has not changed since its block was given out: into the memory that stays, the buffer renamed as the game's UpdateSubresource does it
+            const u64 system = R<u64>(Global(0x06b03558));
+            for (u32 part = 0; part < (second ? 2u : 1u); ++part) {
+                const u64 buffer = BufferAt(object, part, k.index), place = PlaceOf(set, way, part);
+                std::memcpy(reinterpret_cast<void*>(place), words[part].data(), sizeof(words[part]));
+                W<u32>(buffer + 0x60, static_cast<u32>(place));
+                W<u32>(buffer + 0x64, (static_cast<u32>(place >> 32) & 0xfffu) | 0x100000u);
+                W<u64>(buffer + 0x160, std::atomic_ref<u64>(*reinterpret_cast<u64*>(system + 0x302a0)).fetch_add(1));
+            }
+            k.block = PlaceOf(set, way, 0), k.steady = true;
+            c_settled.fetch_add(1, std::memory_order_relaxed);
         }
         k.frame = picture;
         c_same.fetch_add(1, std::memory_order_relaxed);
@@ -271,6 +304,9 @@ void Written(u64 material) {
         way = static_cast<u32>(material >> 7) % Ways;
     }
     table.keys[set][way] = 0;
+    if (Kept& k = table.kept[set][way]; k.steady) { // (whoever had this place: pictures on their way still read it)
+        k.steady = false, k.left = picture;
+    }
     const u64 object = R<u64>(material + 0x38);
     if (Writer() == 0 || object == 0 || R<u32>(object + 0x448) != 0) {
         return;
@@ -306,7 +342,7 @@ void SetCheck(bool on) {
 
 nlohmann::json Report() {
     return {{"passes", c_passes.load()}, {"objects", c_objects.load()}, {"left_alone", c_same.load()},
-            {"written", {{"changed", c_changed.load()}, {"first_time", c_first.load()}, {"written_elsewhere", c_moved.load()}, {"memory_getting_old", c_old.load()},
+            {"written", {{"changed", c_changed.load()}, {"first_time", c_first.load()}, {"written_elsewhere", c_moved.load()}, {"memory_getting_old", c_old.load()}, {"moved_to_steady_memory", c_settled.load()},
                          {"new_or_marked", c_open.load()}}},
             {"checked", c_checked.load()}, {"different", c_different.load()}, {"ring_bytes", ring_size}};
 }

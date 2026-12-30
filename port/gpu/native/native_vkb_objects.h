@@ -214,6 +214,8 @@ bool BufferOfObjectFields(u64 buffer, u64 id, u64 memory, u64 bytes, u64 offset,
 /// R7: a constant buffer's current data (the engine renames every constant buffer, note 56): in the frame ring, our window by arithmetic. False: elsewhere (the caller
 /// copies its bytes at the draw, as a D3D11 driver versions a constant buffer per draw).
 bool ConstantInRing(u64 address, u64 size, BufferWindow& out);
+/// Memory the card reads like the frame ring, never given out by the engine: whoever takes a place in it keeps it. False: the ring is not in graphics memory
+bool SteadyConstants(u64& base, u64& size);
 /// R2b (note 64): a buffer range in the frame ring, by arithmetic (resolved at the capture: ring windows are never resolved later)
 bool BufferInRing(u64 address, u64 size, BufferWindow& out);
 void NoteConstantCopied();

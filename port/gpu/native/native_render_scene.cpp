@@ -2171,7 +2171,7 @@ u64 PS4_SYSV_ABI AsyncLabel(GuestHooks::MidContext* c) {
 
 namespace {
 using Update7 = void(PS4_SYSV_ABI*)(u64, u64, u32, u64, u64, u32, u32);
-Core::Trims::Tally constants_direct{0}, constants_not_plain{0}, constants_checked{0}, constants_different{0};
+Core::Trims::Tally constants_direct{0}, constants_not_plain{0}, constants_checked{0}, constants_different{0}, constants_source_moved{0};
 /// (TLG_TRIMS 2048) What FUN_024721a0 (JsComputeContext::UpdateSubresource) does with a whole plain dynamic constant buffer on a context that takes its memory from the frame
 /// allocator: a new block, the bytes, the buffer's descriptor words, its version number. False: another kind of buffer or context, the virtual call does it.
 bool ConstantsDirect(u64 ctx, u64 buffer, u64 source) {
@@ -2216,7 +2216,14 @@ void UpdateBuffer(u64 ctx, u64 buffer, u64 source) {
             const bool same = words == std::array<u32, 3>{R<u32>(buffer + 0x2c), R<u32>(buffer + 0x68), R<u32>(buffer + 0x6c)} && (R<u32>(buffer + 0x64) & ~0xfffu) == high &&
                               R<u64>(buffer + 0x160) > version && ours != theirs && std::memcmp(reinterpret_cast<const void*>(ours), reinterpret_cast<const void*>(theirs), size) == 0;
             constants_checked.fetch_add(1);
-            constants_different.fetch_add(same ? 0 : 1);
+            if (!same && std::memcmp(reinterpret_cast<const void*>(ours), reinterpret_cast<const void*>(source), size) != 0) {
+                constants_source_moved.fetch_add(1); // (the game itself wrote the source between the two copies: neither of them is wrong)
+            } else if (!same) {
+                constants_different.fetch_add(1);
+                LOG_ERROR(Render_Vulkan, "direct constants: {} bytes, block {:#x} against {:#x}, words {:#x} {:#x} {:#x} against {:#x} {:#x} {:#x}, + 0x64 {:#x} against {:#x}, version {} then {}", size, ours,
+                          theirs, words[0], words[1], words[2], R<u32>(buffer + 0x2c), R<u32>(buffer + 0x68), R<u32>(buffer + 0x6c), high, R<u32>(buffer + 0x64) & ~0xfffu, version,
+                          R<u64>(buffer + 0x160));
+            }
         }
     }
     if (Core::Vkb::On()) {
@@ -5128,7 +5135,7 @@ nlohmann::json Report() {
                          {"verify_differ_words", s12v_differ.load()}, {"verify_first_offset", s12v_first_offset.load()}}},
             {"s11_shadow_masks", {{"frames", s11_frames.load()}, {"spot_boxes", s11_spot_boxes.load()}}},
             {"s10_particles", {{"frames", s10a_frames.load()}, {"simulations", s10a_simulations.load()}, {"emitters", s10a_emitters.load()},
-                               {"direct_constants", {{"writes", constants_direct.load()}, {"not_plain", constants_not_plain.load()}, {"checked", constants_checked.load()}, {"different", constants_different.load()}}},
+                               {"direct_constants", {{"writes", constants_direct.load()}, {"not_plain", constants_not_plain.load()}, {"checked", constants_checked.load()}, {"different", constants_different.load()}, {"source_written_meanwhile", constants_source_moved.load()}}},
                                {"group_dispatches", s10_group_dispatches.load()}}},
             {"s9_async_label", {{"frames", s9_frames.load()}}},
             {"s8_cascade_constants", {{"frames", s8_frames.load()}, {"verify_frames", s8v_frames.load()}, {"verify_words", s8v_words.load()}, {"verify_exact", s8v_exact.load()},

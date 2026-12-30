@@ -2146,6 +2146,15 @@ void* MapRingPlaced(VmaAllocation allocation) {
 #endif
 } // namespace
 
+namespace {
+/// Behind the frame ring, in the same buffer: memory the engine's allocator never gives out (materials that do not change, new_engine/materials.cpp)
+constexpr u64 SteadyBytes = 2ull << 20;
+std::atomic<u64> steady_base{0};
+} // namespace
+bool SteadyConstants(u64& base, u64& size) {
+    base = steady_base.load(std::memory_order_acquire), size = SteadyBytes;
+    return base != 0;
+}
 bool PlaceFrameRing(u64 allocator) {
     const bool on = RingVramOn();
     static std::once_flag once;
@@ -2162,7 +2171,7 @@ bool PlaceFrameRing(u64 allocator) {
 #endif
         const u64 align = want_placed ? instance->PlacedMapAlignment() : 1;
         const VkBufferCreateInfo ci{.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
-                                    .size = (size + VramRingSlack + align - 1) / align * align,
+                                    .size = (size + VramRingSlack + SteadyBytes + align - 1) / align * align,
                                     .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
                                              VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
                                              VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
@@ -2195,7 +2204,7 @@ bool PlaceFrameRing(u64 allocator) {
             return;
         }
         const u64 mapped = reinterpret_cast<u64>(host);
-        if (mapped + size + VramRingSlack > (1ull << 40)) {
+        if (mapped + size + VramRingSlack + SteadyBytes > (1ull << 40)) {
             // the engine's buffer descriptions hold 40 bit addresses (only the driver's own address can be up there; a placed one is below by construction, as
             // runtime_low_map stays below 0x1000000000)
             RingDecided("in place: the driver's address is above 40 bits");
@@ -2210,10 +2219,11 @@ bool PlaceFrameRing(u64 allocator) {
             vram_ring_buffer = VK_NULL_HANDLE;
             return;
         }
-        std::memset(host, 0, size + VramRingSlack); // (what the guest memory behind a block held is not known; zero, not garbage)
+        std::memset(host, 0, size + VramRingSlack + SteadyBytes); // (what the guest memory behind a block held is not known; zero, not garbage)
         host_side_ring_size.store(size, std::memory_order_relaxed);
         host_side_ring_base.store(*reinterpret_cast<const u64*>(allocator + 0x18), std::memory_order_release);
-        vram_ring_end.store(mapped + size + VramRingSlack, std::memory_order_relaxed);
+        vram_ring_end.store(mapped + size + VramRingSlack + SteadyBytes, std::memory_order_relaxed);
+        steady_base.store(mapped + size + VramRingSlack, std::memory_order_release);
         vram_ring_base.store(mapped, std::memory_order_release);
         *reinterpret_cast<u64*>(allocator + 0x18) = mapped; // from the next allocation on, the blocks are ours (base + offset)
         placed.store(true, std::memory_order_release);
