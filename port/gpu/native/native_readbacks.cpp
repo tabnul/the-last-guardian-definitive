@@ -23,6 +23,7 @@
 #include "native/native_draw.h"
 #include "native/native_hooks.h"
 #include "native/native_log.h"
+#include "native/native_test_delay.h"
 #include "native/native_readbacks.h"
 
 namespace Core::NativeReadbacks {
@@ -91,6 +92,38 @@ void TouchRef32(u64 object) {
         Call1(0x01cd54c0, object); // the engine's deferred delete
     }
 }
+/// The game's spin lock at + 0x14 of `field`: taken here when it is free, else by the game's own function (which sleeps between tries).
+void LockField(u64 ghidra, u64 field) {
+    u32 free = 0;
+    if (!std::atomic_ref<u32>(*reinterpret_cast<u32*>(field + 0x14)).compare_exchange_strong(free, 1)) {
+        Call1(ghidra, field);
+    }
+}
+std::atomic<u64> sr_box_runs{0};
+/// A box group's three locks held over a run of hits of that group (question_ways bit 128). Not longer than 32 hits: a job that adds to the group meanwhile sleeps 100 us on a taken lock.
+struct BoxRun {
+    u64 group = 0;
+    u32 hits = 0;
+    void Take(u64 next) {
+        if (next == group && ++hits < 32) {
+            return;
+        }
+        Drop();
+        LockField(0x01271980, next + 0x10);
+        LockField(0x01271ab0, next + 0x28);
+        LockField(0x01271be0, next + 0x48);
+        group = next, hits = 0;
+        sr_box_runs.fetch_add(1, std::memory_order_relaxed);
+    }
+    void Drop() {
+        if (group != 0) {
+            Unlock(group + 0x24);
+            Unlock(group + 0x3c);
+            Unlock(group + 0x5c);
+            group = 0;
+        }
+    }
+};
 /// The object `index` of a group's object list (+ 0x28 items, + 0x30 count; or + 0x18 / + 0x20 ... per family), touched as the engine does; 0 when out of range.
 u64 GroupObject(u64 items_field, u64 count_field, u32 index) {
     if (index >= R<u32>(count_field)) {
@@ -442,6 +475,8 @@ void ReaderBody(u64 rd, u64 frame, Sink& sink, StackMirror& stack) {
                 n = count < 0x2000 ? count : 0x2000;
                 Call1(0x01ce58e0, table);
                 const Resolver group_at(copies, 1, table, true);
+                const bool runs = (Core::TestDelay::QuestionWays() & Core::TestDelay::QuestionRuns) != 0;
+                BoxRun run;
                 for (u32 i = 0; i < n; ++i) {
                     const u64 record = records + 0x90ull * i;
                     const u32 key = R<u32>(record + 0x80), word = R<u32>(record + 0x84);
@@ -449,9 +484,13 @@ void ReaderBody(u64 rd, u64 frame, Sink& sink, StackMirror& stack) {
                     if (group == 0) {
                         continue; // past the recording's table (counted, logged)
                     }
-                    Call1(0x01271980, group + 0x10);
-                    Call1(0x01271ab0, group + 0x28);
-                    Call1(0x01271be0, group + 0x48);
+                    if (runs) {
+                        run.Take(group);
+                    } else {
+                        Call1(0x01271980, group + 0x10);
+                        Call1(0x01271ab0, group + 0x28);
+                        Call1(0x01271be0, group + 0x48);
+                    }
                     const u64 object = GroupObject(group + 0x28, group + 0x30, word >> 16);
                     const u64 filter = R<u64>(group + 0x40);
                     const bool kept = filter == 0 || (object != 0 && reinterpret_cast<s32(PS4_SYSV_ABI*)(u64, u32)>(filter)(object, word & 0xffff) != 0);
@@ -466,10 +505,13 @@ void ReaderBody(u64 rd, u64 frame, Sink& sink, StackMirror& stack) {
                         sink.Append(group + 0x48, entry, 0xc0, 0x5555);
                         sr_boxes_kept.fetch_add(1, std::memory_order_relaxed);
                     }
-                    Unlock(group + 0x24);
-                    Unlock(group + 0x3c);
-                    Unlock(group + 0x5c);
+                    if (!runs) {
+                        Unlock(group + 0x24);
+                        Unlock(group + 0x3c);
+                        Unlock(group + 0x5c);
+                    }
                 }
+                run.Drop();
                 Unlock(frame + 0x31e74);
                 sr_boxes.fetch_add(n, std::memory_order_relaxed);
             }
@@ -1242,7 +1284,7 @@ nlohmann::json Report() {
                          {"staging_created", flipped_staging_created.load()}, {"staging_failed", flipped_staging_failed.load()},
                          {"selector_miss", triple_selector_miss.load()}}},
             {"reader", {{"calls", sr_calls.load()}, {"rays", sr_rays.load()}, {"rays_kept", sr_rays_kept.load()}, {"boxes", sr_boxes.load()},
-                        {"boxes_kept", sr_boxes_kept.load()}, {"index", sr_index.load()}, {"hits", sr_hits.load()}, {"items", sr_items.load()}}},
+                        {"boxes_kept", sr_boxes_kept.load()}, {"box_runs", sr_box_runs.load()}, {"index", sr_index.load()}, {"hits", sr_hits.load()}, {"items", sr_items.load()}}},
             {"reader_tables", ReaderTablesReport()},
             {"fur", {{"calls", fur_calls.load()}, {"pending", fur_pending.load()}, {"packed", fur_packed.load()}}},
             {"fur_verify", {{"runs", furv_runs.load()}, {"same", furv_same.load()}, {"differ", furv_differ.load()}}},
