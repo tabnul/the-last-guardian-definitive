@@ -660,12 +660,34 @@ static u64 x_keep_frame = 0;
 static u8 x_keep_saved[4][0xc0];
 static std::atomic<u64> x_keep_kept{0}, x_keep_drawn{0};
 
+/// Two lanes on the card (issue 91): the first post stage (glow, depth of field, last effects) works on the picture before and needs nothing of the new one. It is made in front of the
+/// new picture's shadows, so the drawing lane has heavy work while the side lane skins and picks what is seen for those shadows. S5 takes its labels from here.
+struct EarlyPost {
+    u64 view = 0;
+    alignas(16) u8 labels[0x18]{};
+};
+static thread_local EarlyPost t_early_post;
+std::atomic<u64> s5_early_posts{0};
+static void PostBeforeShadows(u64 rd, u64 view, u64 sp) {
+    t_early_post.view = 0;
+    if (!Core::TestDelay::CardLanes() || !Core::Vkb::On() || (R<u32>(sp + 0xb4) | R<u32>(sp + 0x9c)) != 0) {
+        return;
+    }
+    const u64 swapchain = R<u64>(rd + 0x2d0);
+    const u64 async_ctx = R<u64>(swapchain + 8ull * R<u32>(swapchain + 0x38) + 0x78);
+    std::memset(t_early_post.labels, 0, sizeof(t_early_post.labels));
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64, u32)>(Global(PostFilterDriver))(reinterpret_cast<u64>(t_early_post.labels), rd, async_ctx, view, 0, 0);
+    t_early_post.view = view;
+    s5_early_posts.fetch_add(1, std::memory_order_relaxed);
+}
+
 u64 PS4_SYSV_ABI CascadeShadows(GuestHooks::MidContext* c) {
     if (LegacyOn("CascadeShadows")) {
         return 0;
     }
     const u64 rd = c->r13, view = c->r14, sp = c->rsp;
     const u32 cascades = R<u8>(view + 0xa49);
+    PostBeforeShadows(rd, view, sp);
     if (cascades != 0) {
         const bool cache2_valid = R<u32>(view + 0xa14) != 0, cache_mode = R<u32>(view + 0xa18) != 0;
         bool cascade3 = R<u32>(view + 0xa20) != 0;
@@ -1663,7 +1685,10 @@ u64 PS4_SYSV_ABI GBufferFirst(GuestHooks::MidContext* c) {
     const u64 async_ctx = R<u64>(swapchain + 8ull * R<u32>(swapchain + 0x38) + 0x78);
     std::memset(reinterpret_cast<void*>(sp + 0x500), 0, 0x18);
     W<u64>(sp + 0xd8, async_ctx);
-    if ((R<u32>(sp + 0xb4) | R<u32>(sp + 0x9c)) == 0) {
+    if (std::exchange(t_early_post.view, 0ull) == view && view != 0) {
+        std::memcpy(reinterpret_cast<void*>(sp + 0x500), t_early_post.labels, sizeof(t_early_post.labels));
+        s5_async_posts.fetch_add(1, std::memory_order_relaxed);
+    } else if ((R<u32>(sp + 0xb4) | R<u32>(sp + 0x9c)) == 0) {
         const bool beside = Core::Vkb::Stream::EffectsBegin();
         reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64, u32)>(Global(PostFilterDriver))(sp + 0x500, rd, async_ctx, view, 0, R<u32>(sp + 0x9c));
         if (beside) {
