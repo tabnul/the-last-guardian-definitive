@@ -34,6 +34,7 @@ struct Kept {
     u64 object{};           ///< the material's buffer object (+ 0x38) at the last write
     u32 index{}, second{};  ///< which of its three buffers (+ 0x440); it has a second part
     u64 block{};            ///< the memory that buffer was given
+    u32 frame{};            ///< the picture at the last look (the block's age is only known as long as it is looked at)
     alignas(32) std::array<std::array<u32, Words>, 2> words{};
 };
 /// The game's writer (0x01eeb610) fills memory it finds through the buffer object: here through one of ours, so that it writes into `words`
@@ -78,6 +79,11 @@ bool WorkOut(u64 material, Stand& s) {
 
 // ---- the frame ring (JsDevice_AllocFrameGarlic 0x02476350): + 0 its size, + 4 where the next block goes, + 0x18 its memory
 u64 ring_memory = 0, ring_size = 0, ring_at = 0; ///< at the start of the pass (one thread: the task's)
+/// The game's picture counter (written by 0x01c57908's loop). Age() knows the age only within one round of the ring: a material not looked at for more pictures than this (not published,
+/// not live, the part switched off, a pause without this task) is written again whatever its age seems to be
+constexpr u64 PictureCounter = 0x0691f090;
+constexpr u32 LookGap = 4;
+u32 picture = 0; ///< at the start of the pass
 /// The block was given out so many bytes ago; ~0: it is not in the ring
 u64 Age(u64 block) {
     if (ring_size == 0 || block < ring_memory || block >= ring_memory + ring_size) {
@@ -196,6 +202,7 @@ void Each(u64 registry, void (*call)(u64, const float*), const float* step) {
 
 void Begin() {
     c_passes.fetch_add(1, std::memory_order_relaxed);
+    picture = R<u32>(Global(PictureCounter));
     const u64 system = R<u64>(Global(0x06b03558));
     const u64 allocator = system != 0 ? R<u64>(system + 0x10238) : 0;
     ring_size = allocator != 0 ? R<u32>(allocator) : 0;
@@ -217,7 +224,7 @@ bool Unchanged(u64 material) {
         if (table.keys[set][way] != material) {
             continue;
         }
-        const Kept& k = table.kept[set][way];
+        Kept& k = table.kept[set][way];
         if (k.object != object || k.index != R<u32>(object + 0x440) || (k.second != 0) != second) {
             c_moved.fetch_add(1, std::memory_order_relaxed); // (written by somebody else since: another part of the game makes these buffers too)
             return false;
@@ -227,10 +234,11 @@ bool Unchanged(u64 material) {
             c_changed.fetch_add(1, std::memory_order_relaxed);
             return false;
         }
-        if (Old(material, k.block)) {
+        if (picture - k.frame > LookGap || Old(material, k.block)) {
             c_old.fetch_add(1, std::memory_order_relaxed);
             return false;
         }
+        k.frame = picture;
         c_same.fetch_add(1, std::memory_order_relaxed);
         if (check.load(std::memory_order_relaxed)) [[unlikely]] {
             for (u32 part = 0; part < (second ? 2u : 1u); ++part) {
@@ -279,6 +287,7 @@ void Written(u64 material) {
         return;
     }
     k.block = BlockOf(buffer);
+    k.frame = picture;
     // what the game wrote just now, from its own memory (buffer + 0x30): that is what the card gets, whatever changed since
     for (u32 part = 0; part < (second ? 2u : 1u); ++part) {
         const u64 at = part == 0 ? buffer : BufferAt(object, 1, k.index);
