@@ -399,6 +399,8 @@ void EffectsEnd();
 void EffectsWait(u64 label);
 /// Two lanes on the card (issue 91, TLG_CARD_LANES=1): what went where, and why one lane waited for the other
 [[nodiscard]] nlohmann::json LanesReport(bool full);
+constexpr u32 NormalsScratches = 24;
+[[nodiscard]] vk::Buffer NormalsScratch(u32 body, u64 size);
 /// The game's physics question (compute queue 1) in a parcel of its own, on the card in front of the picture work that is not sent yet (TLG_VKB_QUESTION_FIRST, /test_delay?question_first=):
 /// see "the physics question goes first" in native_vkb_stream.cpp. On the resolver, in the game's submit of that queue: true: its jobs are taken, `told` runs once the card has done them (on
 /// the question's own thread); SubmitQueue follows as always, for the work behind it. False: nothing was done, the usual way.

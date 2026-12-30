@@ -157,6 +157,8 @@ inline std::atomic<bool> doorbell_old_lock{false};
 [[nodiscard]] bool PostQueue();
 /// /test_delay?card_lanes=0|1: the light tasks on a lane of their own beside the drawing (issue 91); without it TLG_CARD_LANES decides, which also has to be 1 at the start
 [[nodiscard]] bool CardLanes();
+/// /test_delay?card_waves=0|1 (default 1): a side lane's jobs in waves instead of in the order of the calls, and a scratch of its own for each body's normals
+[[nodiscard]] bool CardWaves();
 /// /test_delay?post_queue_check=1: what runs beside them must not touch what they use (counted: /stats effects_queue.check)
 [[nodiscard]] bool PostQueueCheck();
 /// /test_delay?post_queue_no_labels=1: a bound: the drawing does not wait for them at the game's labels, only before the next picture's (the picture may be wrong)

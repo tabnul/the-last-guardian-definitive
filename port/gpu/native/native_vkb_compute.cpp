@@ -1575,7 +1575,26 @@ bool Record(u64 ctx, u64 shader, Variant& v, u32 x, u32 y, u32 z, u64 indirect_a
     // R5 (note 38): per binding, its guest range and its entry in `uses` (the written range is narrowed below when the shader proves a write window)
     boost::container::small_vector<std::pair<u64, u64>, 16> guest_of(v.buffers.size(), {0, 0});
     boost::container::small_vector<u32, 16> use_of(v.buffers.size(), ~0u);
-    const auto bind_window = [&](u32 index, u64 address, u64 size, const Core::Vkb::BufferWindow& w) {
+    // issue 91: clear, sum up, normalize: each body's normals go through one scratch of the game's, here through one of its own (NormalsScratch), so the bodies need not wait for each other
+    constexpr u64 ClearNormal = 0x48ff2aab, CalculateNormal = 0x9a6cbac7, NormalizeNormal = 0xf9a5a832;
+    static std::atomic<u64> scratch_address{0};
+    static std::atomic<u32> scratch_body{0};
+    const u64 program = v.info->pgm_hash;
+    const bool normals = program == ClearNormal || program == CalculateNormal || program == NormalizeNormal;
+    const auto bind_window = [&](u32 index, u64 address, u64 size, const Core::Vkb::BufferWindow& of_game) {
+        Core::Vkb::BufferWindow w = of_game;
+        if (normals) {
+            if (program == ClearNormal) {
+                const bool own = Core::TestDelay::CardLanes() && Core::TestDelay::CardWaves() && w.device && w.offset == 0;
+                scratch_address.store(own ? address : 0, std::memory_order_relaxed);
+                scratch_body.fetch_add(1, std::memory_order_relaxed);
+            }
+            if (address == scratch_address.load(std::memory_order_relaxed)) {
+                if (const vk::Buffer own = Stream::NormalsScratch(scratch_body.load(std::memory_order_relaxed), size); own) {
+                    w.buffer = own;
+                }
+            }
+        }
         if (index < guest_of.size()) {
             guest_of[index] = {address, size};
             use_of[index] = static_cast<u32>(uses.size());

@@ -2901,6 +2901,13 @@ struct AsideStage {
     u64 waited = 0;                    ///< the newest parcel a submission of the stream waits for
     u64 pending = 0;                   ///< the next submission waits for this one (0: none)
     std::unordered_map<u64, u64> ends; ///< the parcel each label ended
+    struct Kept {
+        u32 wave, kind;
+        u64 program;
+        Item item;
+    };
+    bool waves = false;                ///< (Lanes) the open parcel's jobs go in waves
+    std::vector<Kept> kept;            ///< (Lanes) the open parcel's jobs: they go to the lane's thread in waves when it is closed
 };
 std::array<AsideStage, SideLanes> asides;
 AsideStage& aside = asides[0]; ///< the picture effects' stage uses the first
@@ -2934,12 +2941,22 @@ void GiveAside(Item item, u32 lane = 0) {
         aside_worker.cv.notify_one();
     }
 }
+std::atomic<u64> c_waves{0};
 void CloseParcel(u32 lane = 0) {
     AsideStage& a = asides[lane];
     if (!a.parcel) {
         return;
     }
     a.parcel = false;
+    if (!a.kept.empty()) { // what does not need each other stands together: a wave of jobs, one wait, the next wave
+        std::stable_sort(a.kept.begin(), a.kept.end(), [](const AsideStage::Kept& x, const AsideStage::Kept& y) { return std::tie(x.wave, x.kind, x.program) < std::tie(y.wave, y.kind, y.program); });
+        c_waves.fetch_add(a.kept.back().wave + 1, std::memory_order_relaxed);
+        std::scoped_lock lock{aside_workers[lane].m};
+        for (const AsideStage::Kept& k : a.kept) {
+            aside_workers[lane].items.push_back(k.item);
+        }
+        a.kept.clear();
+    }
     GiveAside({nullptr, a.value, a.number, a.need, a.other}, lane);
     sides[lane].closed.store(a.number, std::memory_order_release);
     sides[lane].parcels.fetch_add(1, std::memory_order_relaxed);
@@ -3070,6 +3087,7 @@ constexpr std::pair<u64, u32> LightPrograms[] = {
 struct Touch {
     u64 begin, end, at; ///< `at`: the submission's value (main), the parcel's number (a side lane)
     bool write;
+    u32 wave = 0;       ///< (a side lane) which wave of that parcel
 };
 struct Memory {
     boost::container::small_vector<Touch, 3> lane[1 + SideLanes]; ///< 0 main, 1 and 2 the side lanes
@@ -3120,14 +3138,16 @@ u32 LaneOf(u64 program) {
 bool Ignored(u64 handle) {
     return handle == 0 || handle == reinterpret_cast<u64>(static_cast<VkBuffer>(HostRingBuffer())) || handle == reinterpret_cast<u64>(static_cast<VkBuffer>(null_buffer.buffer));
 }
-void Note(Memory& known, u32 lane, const Use& u, u64 at) {
+void Note(Memory& known, u32 lane, const Use& u, u64 at, u32 wave = 0) {
     auto& list = known.lane[lane];
     if (list.size() == 1 && list[0].begin == u.begin && list[0].end == u.end && list[0].write == u.write) { // (the usual case)
+        list[0].wave = list[0].at == at ? std::max(list[0].wave, wave) : wave; // (reads of one parcel in several waves: a later write comes after the last)
         list[0].at = at;
         return;
     }
     for (size_t i = 0; i < list.size();) { // (a later use of the same lane stands for an earlier one it covers: a lane is one row)
         if (u.begin <= list[i].begin && list[i].end <= u.end && (u.write || !list[i].write)) {
+            wave = list[i].at == at ? std::max(wave, list[i].wave) : wave;
             list[i] = list.back();
             list.pop_back();
         } else {
@@ -3135,14 +3155,14 @@ void Note(Memory& known, u32 lane, const Use& u, u64 at) {
         }
     }
     if (list.size() >= 48) { // one touch for all of them (more waits than needed, never fewer)
-        Touch all{~0ull, 0, 0, false};
+        Touch all{~0ull, 0, 0, false, 0};
         for (const Touch& t : list) {
-            all.begin = std::min(all.begin, t.begin), all.end = std::max(all.end, t.end), all.at = std::max(all.at, t.at), all.write |= t.write;
+            all.begin = std::min(all.begin, t.begin), all.end = std::max(all.end, t.end), all.wave = t.at > all.at ? t.wave : t.at == all.at ? std::max(all.wave, t.wave) : all.wave, all.at = std::max(all.at, t.at), all.write |= t.write;
         }
         list.clear();
         list.push_back(all);
     }
-    list.push_back({u.begin, u.end, at, u.write});
+    list.push_back({u.begin, u.end, at, u.write, wave});
 }
 /// The newest use of `lane` that the job has to come after (0: none)
 u64 After(u32 lane, u64* by) {
@@ -3171,6 +3191,21 @@ u64 After(u32 lane, u64* by) {
         }
     }
     return at;
+}
+/// The wave of the open parcel `number` the job belongs to: one behind the last job of the parcel it shares memory with
+u32 WaveOf(u32 lane, u64 number) {
+    u32 wave = 0;
+    for (size_t i = 0; i < uses.size(); ++i) {
+        if (where[i] == nullptr) {
+            continue;
+        }
+        for (const Touch& t : where[i]->lane[lane]) {
+            if (t.at == number && t.wave >= wave && (uses[i].write || t.write) && t.begin < uses[i].end && uses[i].begin < t.end) {
+                wave = t.wave + 1;
+            }
+        }
+    }
+    return wave;
 }
 void Because(u32 what, const Job& job, u64 by) {
     const u64 program = job.Program();
@@ -3309,16 +3344,25 @@ bool Place(std::unique_ptr<Job>& job) {
         if (!a.parcel) {
             a.parcel = true;
             ++a.number;
+            a.waves = l == 0 && Core::TestDelay::CardWaves();
             a.value = open_worker != nullptr ? open_value : next_value.load(std::memory_order_relaxed) + 1;
         }
+        const bool waves = a.waves; // (the particles know better than their memory says which of them meet: LanternDisjoint, in their own order)
+        const u32 wave = waves ? WaveOf(lane, a.number) : 0;
         for (size_t i = 0; i < uses.size(); ++i) {
             if (where[i] != nullptr) {
-                Note(*where[i], lane, uses[i], a.number);
+                Note(*where[i], lane, uses[i], a.number, wave);
             }
         }
         ++a.jobs;
         c_side[kind].fetch_add(1, std::memory_order_relaxed);
-        GiveAside({job.release(), a.value, a.number, a.need, a.other}, l);
+        const u64 program = job->Program();
+        const Item item{job.release(), a.value, a.number, a.need, a.other};
+        if (waves) {
+            a.kept.push_back({wave, kind, program, item});
+        } else {
+            GiveAside(item, l);
+        }
         c_aside_jobs.fetch_add(1, std::memory_order_relaxed);
         c_ns.fetch_add(SteadyNs() - t0, std::memory_order_relaxed);
         return true;
@@ -5011,7 +5055,7 @@ nlohmann::json LanesReport(bool full) {
     };
     nlohmann::json out{{"on", Lanes::On()}, {"side", list(Lanes::c_side)}, {"main", list(Lanes::c_main)}, {"parcels", c_aside_parcels.load()}, {"waits_main", c_aside_waits.load()},
                        {"cuts_main", Lanes::c_cuts_main.load()}, {"cuts_side", Lanes::c_cuts_side.load()}, {"unsaid", Lanes::c_unsaid.load()}, {"kept_for_uploads", Lanes::c_uploads.load()},
-                       {"passes_wait", Lanes::c_passes_wait.load()}, {"planner_ms", static_cast<double>(Lanes::c_ns.load()) / 1e6}, {"side_card_ms", static_cast<double>(sides[0].gpu_ns.load() + sides[1].gpu_ns.load()) / 1e6}, {"parcels_1", sides[0].parcels.load()}, {"parcels_2", sides[1].parcels.load()}, {"card_ms_1", static_cast<double>(sides[0].gpu_ns.load()) / 1e6}, {"card_ms_2", static_cast<double>(sides[1].gpu_ns.load()) / 1e6},
+                       {"passes_wait", Lanes::c_passes_wait.load()}, {"planner_ms", static_cast<double>(Lanes::c_ns.load()) / 1e6}, {"side_card_ms", static_cast<double>(sides[0].gpu_ns.load() + sides[1].gpu_ns.load()) / 1e6}, {"parcels_1", sides[0].parcels.load()}, {"parcels_2", sides[1].parcels.load()}, {"waves", c_waves.load()}, {"card_ms_1", static_cast<double>(sides[0].gpu_ns.load()) / 1e6}, {"card_ms_2", static_cast<double>(sides[1].gpu_ns.load()) / 1e6},
                        {"side_card_parcels", sides[0].gpu_timed.load() + sides[1].gpu_timed.load()}, {"submissions", c_r4a_submissions.load()},
                        {"recorder_waited_ms", static_cast<double>(c_aside_cpu_wait_ns.load()) / 1e6}, {"check", {{"on", Core::TestDelay::PostQueueCheck()}, {"pairs", c_aside_checked.load()}, {"meet", c_aside_conflicts.load()}}}};
     if (full) {
@@ -5151,6 +5195,23 @@ void TestTickCopy() {
     job->work = Work::CopyBuffer;
     Enqueue(std::move(job));
     c_tick_copies.fetch_add(1, std::memory_order_relaxed);
+}
+/// Issue 91: the scratch the normals of one body are summed up in. The game has one for all bodies, so they stand in line for it; here each body in turn gets one of these
+vk::Buffer NormalsScratch(u32 body, u64 size) {
+    static std::mutex m;
+    static std::array<OwnedBuffer, NormalsScratches> own{};
+    static u64 made = 0;
+    std::scoped_lock lock{m};
+    if (made == 0) {
+        made = size;
+        for (OwnedBuffer& b : own) {
+            if (!MakeBuffer(size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, false, b)) {
+                made = ~0ull;
+                break;
+            }
+        }
+    }
+    return made == size ? vk::Buffer{own[body % NormalsScratches].buffer} : vk::Buffer{};
 }
 vk::Buffer NullBuffer() {
     return vk::Buffer{null_buffer.buffer};
