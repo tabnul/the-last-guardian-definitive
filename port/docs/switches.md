@@ -390,7 +390,7 @@ Vulkan renderer, upscalers, presentation and GPU tools.
 | `TLG_VKB_SHADER_PREBUILD_JOBS` | number of processes, 1..32 (default half the CPU threads, at most 8) | test | How many shader pre-build processes run in parallel. |
 | `TLG_VKB_SHADER_PREBUILD_PART_S` | seconds, 1..86400 (default 600) | test | A pre-build process running longer than this is stopped; its part goes on at the next start. |
 | `TLG_VKB_SHADER_PREBUILD_TEST_STOP` | `<recipe file>.vkr:crash\|hang` or `<entry>:crash\|hang` (default unset) | test | Makes a pre-build process crash or hang at that recipe or entry, to prove a failing build never stops the game. |
-| `TLG_VKB_SHADER_PREBUILD_WAIT_S` | seconds, 0..3600 (default 120) | test | Longest time a stage load (not the first of the session) waits for the background shader pre-build. |
+| `TLG_VKB_SHADER_PREBUILD_WAIT_S` | seconds, 0..3600 (default 120) | test | Longest time a stage load waits for the background shader pre-build and the pipelines made from it. |
 | `TLG_VKB_SHADER_RECIPES` | `0` = off (default on) | debug | Records shader recipes into `<serial>-vkb-recipes` and imports them for the pre-build; `0` = none recorded or imported. |
 | `TLG_VKB_SMAA` | `0` = off (default on) | debug | The new engine draws the menu's SMAA 1x filter; `0` = no SMAA and the menu row is greyed. |
 | `TLG_VKB_SMAA_ROW_OFF` | `0` = off (default on) | debug | With the anti-aliasing row on Off, the game's own SMAA is cleared too; `0` = the old rule (cleared only while our AA runs). |

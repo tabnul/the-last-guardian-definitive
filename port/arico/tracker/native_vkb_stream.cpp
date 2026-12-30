@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "arico/vk/native_vkb_objects.h"
+#include "arico/diag/frame_costs.h"
 #include "arico/diag/switch_reader.h"
 #include "arico/diag/native_debug_server.h" // RareEvents::OpenItem
 #include "arico/diag/native_flight.h"
@@ -1339,7 +1340,10 @@ u64 SubmitLocked() {
         }
         (void)t_rec->stage_cmd.end();
     }
-    c_snapshot_bytes.fetch_add(t_rec->snapshots.Fill(), std::memory_order_relaxed);
+    {
+        const FrameCosts::Timer timer{FrameCosts::Kind::MemoryCopy};
+        c_snapshot_bytes.fetch_add(t_rec->snapshots.Fill(), std::memory_order_relaxed);
+    }
     if (worker) {
         // R4a: the submissions go to the queue in value order (each one's first barrier covers the ones before it)
         for (u64 last = last_value.load(std::memory_order_acquire); last + 1 != value; last = last_value.load(std::memory_order_acquire)) {
@@ -2545,6 +2549,7 @@ Slice HostRing(u64 size, u64 alignment) {
         at = 0;
         c_ring_wraps.fetch_add(1, std::memory_order_relaxed);
         g_ring_generation.fetch_add(1, std::memory_order_release); // R3c: per-thread chunks taken before the wrap are not used further
+        const FrameCosts::Timer timer{FrameCosts::Kind::RingWait};
         Wait(last_value.load(std::memory_order_relaxed)); // V4f: frames may still be on the GPU; the ring's start is reused only after they are done (a wrap is rare)
     }
     frame_ring_bytes += size;

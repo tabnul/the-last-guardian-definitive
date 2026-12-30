@@ -4,8 +4,8 @@
 // in the game and a shader list ships with it (native_vkb_shader_list.h) that was not built into this folder yet (no list-built.txt naming
 // this list), the game starts build processes in the background (tlg-shader-build FOLDER --list LIST GAME PART PARTS;
 // TLG_VKB_SHADER_PREBUILD_JOBS of them, default half the CPU threads, at most 8), which fill the folder from the list while the
-// game runs. The store reads their files at each stage load (Rescan) and when the build ends. A stage load waits for the build (at most
-// TLG_VKB_SHADER_PREBUILD_WAIT_S, default 120 s), except the first load of the session (the title): the Lua stage-load hook of
+// game runs. The store reads their files at each stage load (Rescan) and when the build ends. Every stage load, the session's first (the title)
+// too, waits for the build and the pipeline warm-up (at most TLG_VKB_SHADER_PREBUILD_WAIT_S, default 120 s): the Lua stage-load hook of
 // port/app/tlg_lua.cpp, shared with the Classic Engine's pre-build. A complete build writes list-built.txt into the folder (naming the
 // list and the game files), so the next start builds nothing; the launcher's "clear shader cache" removes the folder and with it the marker.
 // The build processes end with the game (Linux: a parent-death signal; Windows: a job object).
@@ -40,9 +40,9 @@ namespace Core::Vkb::Prebuild {
 /// From the store's opening in the game (its folder): starts the background build when the list needs one. Once.
 void Start(const std::filesystem::path& store_folder);
 
-/// A stage load (the Lua hook): reads the files the build wrote so far and, unless `first` (the session's first load), waits for the build
-/// to end, at most TLG_VKB_SHADER_PREBUILD_WAIT_S. At once when no build runs.
-void StageLoad(const char* what, bool first);
+/// A stage load (the Lua hook): reads the files the build wrote so far and waits for the build and the pipeline warm-up to end,
+/// at most TLG_VKB_SHADER_PREBUILD_WAIT_S together. At once when neither runs. The screen thread keeps showing the last picture with the progress note.
+void StageLoad(const char* what);
 
 /// The background build runs
 [[nodiscard]] bool Running();

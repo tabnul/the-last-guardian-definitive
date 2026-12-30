@@ -1466,8 +1466,8 @@ bool GameEdits(std::string& patched, std::string_view name) {
         static constexpr std::string_view Blocker = "self.timeBlocker = CreateTimeBlocker()";
         // Shader pre-build on (native_vkb_shader_prebuild.h): a stage load (a stage start, or a
         // restart: continue, checkpoint) begins with the time blocker; "--TLGLOADING" there waits
-        // for the background shader build, except the session's first load (the title stage), so
-        // the title screen never waits and the first stage played starts with its shaders built.
+        // for the background shader build and the pipelines made from it. The session's first load
+        // (the title stage) waits too: its opening is played, and stuttered while they were made (#192).
         if (Core::Vkb::Prebuild::HookWanted()) {
             static constexpr std::pair<std::string_view, std::string_view> Loads[] = {
                 {"self.timeBlocker = CreateTimeBlocker()",
@@ -1945,12 +1945,9 @@ extern "C" __attribute__((sysv_abi)) int tlg_lua_load(void* L, void* options, co
         return original(L, options, Empty.data(), Empty.size(), name);
     }
     if (StartsWith(buffer, size, "--TLGLOADING")) {
-        static int loads = 0; // game thread only
         const std::string what{buffer + 12, size > 12 ? size - 12 : 0};
-        std::printf("Shader prebuild: stage load%s%s\n", what.c_str(),
-                    loads == 0 ? " (first of the session: no wait)" : "");
-        Core::Vkb::Prebuild::StageLoad(what.c_str(), loads == 0); // no-op when the pre-build is off
-        ++loads;
+        std::printf("Shader prebuild: stage load%s\n", what.c_str());
+        Core::Vkb::Prebuild::StageLoad(what.c_str()); // no-op when the pre-build is off
         return original(L, options, Empty.data(), Empty.size(), name);
     }
     if (StartsWith(buffer, size, "--TLGSET")) {

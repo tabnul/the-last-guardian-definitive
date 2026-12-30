@@ -443,6 +443,7 @@ static void *monitor(void *argument) {
         tlggpu_frame_counters(&now);
         const uint64_t ms = runtime_wait_now_ms();
         const uint64_t before = m->last_frames;
+        if (now.loads_waiting && !m->reported) m->last_change_ms = ms; /* a load waits for the shader build: counted from its end */
         switch (runtime_freeze_step(m, now.shown, ms)) {
         case 1: {
             char head[96];

@@ -37,6 +37,7 @@ extern char** environ;
 
 #include "base/log.h"
 #include "base/game.h"
+#include "arico/diag/frame_costs.h"
 #include "arico/diag/switch_reader.h"
 #include "arico/vk/native_vkb_shader_recipe.h"
 #include "arico/vk/native_vkb_shader_tool_wire.h"
@@ -357,6 +358,7 @@ bool Fetch(const ShaderStore::Inputs& in, u32 local_x, ShaderStore::Translation&
     if (ShaderStore::Folder().empty()) {
         return failed("the shader store is not on disk");
     }
+    const FrameCosts::Timer timer{FrameCosts::Kind::ShaderBuild};
     const auto t0 = std::chrono::steady_clock::now();
     const auto* code = reinterpret_cast<const u8*>(in.params.code.data());
     const auto recipe = ShaderRecipe::Encode(in, {}, local_x, {{in.params.Base(), std::vector<u8>{code, code + in.params.code.size_bytes()}}});

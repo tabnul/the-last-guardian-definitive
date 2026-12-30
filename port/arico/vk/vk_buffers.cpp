@@ -11,6 +11,7 @@
 
 #include "base/log.h"
 #include "arico/device/native_a18_phantom.h"
+#include "arico/diag/frame_costs.h"
 #include "arico/tracker/native_vkb_stream.h"
 #include "arico/tracker/buffer_table.h"
 #include "arico/tracker/copy_rules.h"
@@ -76,6 +77,7 @@ Card Make(u64 bytes) {
     VmaAllocator const vma = Vkb::Device::Instance().GetAllocator();
     VmaAllocationCreateInfo want{.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, .pool = Pool(ci)};
     Card card;
+    const FrameCosts::Timer timer{FrameCosts::Kind::CardMemory};
     VkResult result = vmaCreateBuffer(vma, &ci, &want, &card.buffer, &card.memory, nullptr);
     if (result != VK_SUCCESS && want.pool != nullptr) {
         if (outside_pool.fetch_add(1, std::memory_order_relaxed) == 0) {

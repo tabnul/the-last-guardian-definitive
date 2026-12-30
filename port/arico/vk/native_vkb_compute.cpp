@@ -3,12 +3,14 @@
 
 #include "base/folders.h"
 #include "arico/vk/feature_calls.h"
+#include "arico/diag/frame_costs.h"
 #include "arico/diag/switch_reader.h"
 #include "arico/diag/native_vkb_shader_dump.h"
 #include "arico/diag/native_framewalk.h"
 #include "arico/diag/native_debug_server.h"
 #include "arico/diag/native_marker.h"
 #include "arico/vk/native_vkb_compute.h"
+#include "arico/vk/native_vkb_pipeline_warm.h"
 #include "arico/vk/native_vkb_shader_recipe.h"
 #include "arico/vk/native_vkb_shader_store.h"
 #include "arico/device/native_device.h"
@@ -69,8 +71,6 @@ struct Variant {
     u32 shared_bytes{};
     Core::NativeDraw::UserLayout layout; ///< the user data the module was specialized with (kept: the info's spans point into it)
     std::unique_ptr<Core::Program::StageInfo> info;
-    vk::ShaderModule module{};
-    vk::DescriptorSetLayout set_layout{};
     vk::PipelineLayout pipeline_layout{};
     vk::Pipeline pipeline{};
     std::vector<Source> buffers, images, samplers;
@@ -307,6 +307,72 @@ bool Ready() {
     return true;
 }
 
+/// A pipeline made from one module, shared by every variant that has it and by the warm-up; never destroyed
+struct Made {
+    std::once_flag once;
+    vk::PipelineLayout layout{};
+    vk::Pipeline pipeline{}; ///< null: not made
+    bool too_many_bindings{};
+};
+std::mutex made_mutex;
+
+/// The pipeline of a translated program (its module as it runs, after the wide loop patch). Each one is made once: whoever asks while another thread
+/// makes it waits for that thread. Images with a dynamic mip index need the user data in `info`.
+const Made& Make(const Core::Vk::Context& context, const Core::Program::StageInfo& info, std::span<const u32> spv) {
+    // our layout: the module's ABI (storage buffers, then images, then samplers; one push-descriptor set; the push data block)
+    u32 index = 0;
+    boost::container::small_vector<vk::DescriptorSetLayoutBinding, 32> bindings;
+    std::vector<u32> kinds; // the bindings in short: part of the pipeline's key
+    const auto add = [&](vk::DescriptorType type, u32 count) {
+        bindings.push_back({.binding = index, .descriptorType = type, .descriptorCount = count, .stageFlags = vk::ShaderStageFlagBits::eCompute});
+        kinds.push_back(static_cast<u32>(type));
+        kinds.push_back(count);
+        index += count;
+    };
+    for (size_t i = 0; i < info.buffers.size(); ++i) {
+        add(vk::DescriptorType::eStorageBuffer, 1);
+    }
+    for (const auto& image : info.images) {
+        add(image.is_written ? vk::DescriptorType::eStorageImage : vk::DescriptorType::eSampledImage, Core::Device::PictureCount(image, info));
+    }
+    for (size_t i = 0; i < info.samplers.size(); ++i) {
+        add(vk::DescriptorType::eSampler, 1);
+    }
+    static auto& all = *new std::map<std::pair<u64, std::vector<u32>>, std::unique_ptr<Made>>; // never freed: the device goes first at exit
+    Made* made = nullptr;
+    {
+        std::scoped_lock lock{made_mutex};
+        auto& slot = all[{Core::Vkb::PipelineWarm::CodeHash(spv), std::move(kinds)}];
+        if (!slot) {
+            slot = std::make_unique<Made>();
+        }
+        made = slot.get();
+    }
+    std::call_once(made->once, [&] {
+        if (index >= context.MaxPushDescriptors()) {
+            made->too_many_bindings = true;
+            return;
+        }
+        const vk::Device device = context.GetDevice();
+        const vk::DescriptorSetLayout set_layout = device.createDescriptorSetLayout({.flags = vk::DescriptorSetLayoutCreateFlagBits::ePushDescriptorKHR,
+                                                                                    .bindingCount = static_cast<u32>(bindings.size()), .pBindings = bindings.data()}).value;
+        const vk::PushConstantRange push{.stageFlags = vk::ShaderStageFlagBits::eCompute, .offset = 0, .size = sizeof(Core::Program::PushData)};
+        made->layout = device.createPipelineLayout({.setLayoutCount = 1, .pSetLayouts = &set_layout, .pushConstantRangeCount = 1, .pPushConstantRanges = &push}).value;
+        const vk::ShaderModule module = Core::Vk::CompileSPV(spv, device);
+        const vk::PipelineShaderStageRequiredSubgroupSizeCreateInfo subgroup{.requiredSubgroupSize = context.RequiredComputeSubgroupSize()};
+        const vk::ComputePipelineCreateInfo ci{
+            .stage = {.pNext = subgroup.requiredSubgroupSize != 0 ? &subgroup : nullptr, .stage = vk::ShaderStageFlagBits::eCompute, .module = module, .pName = "main"},
+            .layout = made->layout,
+        };
+        const auto [result, pipeline] = device.createComputePipeline(vk::PipelineCache{Core::Vkb::PipelineWarm::Cache()}, ci); // the cache is kept on disk
+        device.destroyShaderModule(module);
+        if (result == vk::Result::eSuccess) {
+            made->pipeline = pipeline;
+        }
+    });
+    return *made;
+}
+
 /// Compiles the variant of the shader bound at `ctx` (mutex held)
 void BuildLayout(u64 ctx, u64 shader, bool async, bool tags, Core::NativeDraw::UserLayout& out) {
     async ? Core::NativeDraw::BuildAsyncLayout(ctx, tags, out) : Core::NativeDraw::BuildUserLayout(ctx, 5, shader, tags, out);
@@ -378,48 +444,21 @@ void Compile(u64 ctx, u64 shader, Variant& v) {
             LOG_WARNING(Render_Vulkan, "vkb wide loop: shader {:#x} does not have the loop shape, left as it is", v.info->pgm_hash);
         }
     }
-    const vk::Device device = instance->GetDevice();
-    v.module = Core::Vk::CompileSPV(spv, device);
     Core::Vkb::ShaderDump::Keep(v.async ? Core::Vkb::ShaderDump::Stage::AsyncCompute : Core::Vkb::ShaderDump::Stage::Compute, v.info->pgm_hash, spv, params.code);
-    // our layout: the module's ABI (storage buffers, then images, then samplers; one push-descriptor set; the push data block)
-    u32 index = 0;
-    boost::container::small_vector<vk::DescriptorSetLayoutBinding, 32> bindings;
-    for (const auto& b : v.info->buffers) {
-        (void)b;
-        bindings.push_back({.binding = index++, .descriptorType = vk::DescriptorType::eStorageBuffer, .descriptorCount = 1, .stageFlags = vk::ShaderStageFlagBits::eCompute});
-    }
     for (const auto& image : v.info->images) {
-        const u32 n = Core::Device::PictureCount(image, *v.info);
-        v.multi_binding |= n != 1;
-        bindings.push_back({.binding = index, .descriptorType = image.is_written ? vk::DescriptorType::eStorageImage : vk::DescriptorType::eSampledImage,
-                            .descriptorCount = n, .stageFlags = vk::ShaderStageFlagBits::eCompute});
-        index += n;
+        v.multi_binding |= Core::Device::PictureCount(image, *v.info) != 1;
     }
-    for (const auto& s : v.info->samplers) {
-        (void)s;
-        bindings.push_back({.binding = index++, .descriptorType = vk::DescriptorType::eSampler, .descriptorCount = 1, .stageFlags = vk::ShaderStageFlagBits::eCompute});
-    }
-    if (index >= instance->MaxPushDescriptors()) {
-        c_too_many_bindings.fetch_add(1, std::memory_order_relaxed);
+    const Made& made = [&]() -> const Made& {
+        const Core::FrameCosts::Timer timer{Core::FrameCosts::Kind::ComputePipeline};
+        return Make(*instance, *v.info, spv); // the warm-up's, when it made this one
+    }();
+    if (!made.pipeline) {
+        (made.too_many_bindings ? c_too_many_bindings : c_failed_pipeline).fetch_add(1, std::memory_order_relaxed);
         c_failed.fetch_add(1, std::memory_order_relaxed);
         return;
     }
-    v.set_layout = device.createDescriptorSetLayout({.flags = vk::DescriptorSetLayoutCreateFlagBits::ePushDescriptorKHR,
-                                                     .bindingCount = static_cast<u32>(bindings.size()), .pBindings = bindings.data()}).value;
-    const vk::PushConstantRange push{.stageFlags = vk::ShaderStageFlagBits::eCompute, .offset = 0, .size = sizeof(Core::Program::PushData)};
-    v.pipeline_layout = device.createPipelineLayout({.setLayoutCount = 1, .pSetLayouts = &v.set_layout, .pushConstantRangeCount = 1, .pPushConstantRanges = &push}).value;
-    const vk::PipelineShaderStageRequiredSubgroupSizeCreateInfo subgroup{.requiredSubgroupSize = instance->RequiredComputeSubgroupSize()};
-    const vk::ComputePipelineCreateInfo ci{
-        .stage = {.pNext = subgroup.requiredSubgroupSize != 0 ? &subgroup : nullptr, .stage = vk::ShaderStageFlagBits::eCompute, .module = v.module, .pName = "main"},
-        .layout = v.pipeline_layout,
-    };
-    const auto [result, pipeline] = device.createComputePipeline(VK_NULL_HANDLE, ci);
-    if (result != vk::Result::eSuccess) {
-        c_failed_pipeline.fetch_add(1, std::memory_order_relaxed);
-        c_failed.fetch_add(1, std::memory_order_relaxed);
-        return;
-    }
-    v.pipeline = pipeline;
+    v.pipeline_layout = made.layout;
+    v.pipeline = made.pipeline;
     // the slot map: the same layout with a tag per slot, flattened by the shader's own table walker
     Core::NativeDraw::UserLayout tagged;
     BuildLayout(ctx, shader, v.async, true, tagged);
@@ -680,6 +719,13 @@ Variant* FindAsync(std::unique_lock<std::mutex>& lock, u64 jcc, u32 x, u32 y, u3
 }
 
 } // namespace
+
+bool Warm(const Core::Program::StageInfo& info, std::vector<u32> spv) {
+    if (std::ranges::find(WideLoopShaders, info.pgm_hash & 0xffffffffull) != WideLoopShaders.end()) {
+        (void)WidenGridLoop(spv); // as Compile does
+    }
+    return static_cast<bool>(Make(Core::Vkb::Device::Instance(), info, spv).pipeline);
+}
 
 bool Choose(u64 context, bool async, u32 x, u32 y, u32 z, bool indirect, std::vector<u32>& user_words, Choice& out) {
     user_words.clear();

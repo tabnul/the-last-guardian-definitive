@@ -2,9 +2,11 @@
 #include "arico/output/frame_statistics.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -14,6 +16,7 @@
 #include <sys/resource.h>
 #endif
 
+#include "arico/diag/frame_costs.h"
 #include "arico/diag/settings.h"
 #include "arico/diag/switch_reader.h"
 #include "arico/output/vkb_presenter.h"
@@ -54,9 +57,11 @@ public:
             frame_times.push_back(frame_ms);
             if (frame_ms > 40.0 && stalls_shown < 10) {
                 ++stalls_shown;
-                std::printf("Stall: %.1f ms frame; new engine\n", frame_ms);
+                std::printf("Stall: %.1f ms frame; new engine; %s\n", frame_ms, Causes().c_str());
             }
         }
+        before_last = at_last;
+        at_last = Costs();
         running = true;
         const double seconds = std::chrono::duration<double>(now - start).count();
         if (seconds < length_s) {
@@ -74,6 +79,31 @@ public:
     }
 
 private:
+    struct Sum {
+        u64 count = 0, ns = 0;
+    };
+    using Sums = std::array<Sum, FrameCosts::costs.size()>;
+    static Sums Costs() {
+        Sums sums;
+        for (size_t i = 0; i < sums.size(); ++i) {
+            sums[i] = {FrameCosts::costs[i].count.load(std::memory_order_relaxed), FrameCosts::costs[i].ns.load(std::memory_order_relaxed)};
+        }
+        return sums;
+    }
+    /// What the engine did in this frame and the one before it (a frame is prepared while the one before it is still on its way to the screen).
+    std::string Causes() const {
+        const Sums now = Costs();
+        std::string text;
+        for (size_t i = 0; i < now.size(); ++i) {
+            if (const u64 count = now[i].count - before_last[i].count; count != 0) {
+                char part[96];
+                std::snprintf(part, sizeof(part), "%s%s %llu (%.1f ms)", text.empty() ? "" : ", ", FrameCosts::Names[i], static_cast<unsigned long long>(count),
+                              (now[i].ns - before_last[i].ns) / 1e6);
+                text += part;
+            }
+        }
+        return text.empty() ? "no engine work counted" : text;
+    }
     void Pacing() const {
         if (frame_times.size() <= 2) {
             return;
@@ -124,6 +154,7 @@ private:
     u64 processor_us{};
     u32 frames{};
     u32 stalls_shown{};
+    Sums at_last{}, before_last{}; ///< the engine work counted up to the last flip and the one before it
     bool running{}; ///< the first flip has no frame time
 };
 

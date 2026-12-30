@@ -1,9 +1,12 @@
 // SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <optional>
+
 #include "arico/device/device.h"
 #include "arico/vk/native_vkb_shader_tool.h"
 #include "arico/vk/feature_calls.h"
+#include "arico/diag/frame_costs.h"
 #include "arico/diag/switch_reader.h"
 #include "arico/device/draw_state.h"
 #include "arico/diag/native_vkb_shader_dump.h"
@@ -559,12 +562,17 @@ void Compile(u64 ctx, u64 vs, u64 ps, u64 fetch_object, const VkbVulkan::FixedSt
                                                           v.has_ps ? Core::Vkb::PipelineWarm::StageInputs{&v.ps.runtime_in, &v.ps.start_in, v.ps.code_hash}
                                                                    : Core::Vkb::PipelineWarm::StageInputs{});
     const u64 make_t0 = Core::Vkb::ShaderStore::BuildStatsOn() ? NowNs() : 0; // TLG_SHADER_BUILD_STATS: the driver's make
+    std::optional<Core::FrameCosts::Timer> timer;
+    if (ready == 0) {
+        timer.emplace(Core::FrameCosts::Kind::GraphicsPipeline);
+    }
     v.pipeline = std::make_unique<VkbVulkan::Vkb::GraphicsPipeline>(*instance, key, vk::PipelineCache{Core::Vkb::PipelineWarm::Cache()},
                                                              std::span<const Core::Program::StageInfo*, VkbVulkan::Vkb::MaxShaderStages>{infos},
                                                              std::span<const Core::Program::RuntimeInfo, VkbVulkan::Vkb::MaxShaderStages>{runtimes}, v.has_fetch ? &v.fetch : nullptr,
                                                              std::span<const vk::ShaderModule>{modules}, sdata, false, v.depth_format,
                                                              record ? Core::Vkb::Indexed::Layout() : vk::DescriptorSetLayout{},
                                                              vk::Pipeline{reinterpret_cast<VkPipeline>(ready)});
+    timer.reset();
     if (make_t0 != 0) {
         Core::Vkb::ShaderStore::NotePipeline(record, static_cast<u32>((NowNs() - make_t0) / 1000));
     }
