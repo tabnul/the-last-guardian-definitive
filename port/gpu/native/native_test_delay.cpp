@@ -119,7 +119,7 @@ std::atomic<u32> wait_nap{[] { const char* e = std::getenv("TLG_WAIT_NAP"); retu
 const u32 release_mode_default = [] { const char* e = std::getenv("TLG_VKB_RELEASE_AT_SUBMIT"); return e == nullptr || e[0] < '0' || e[0] > '2' ? 2u : static_cast<u32>(e[0] - '0'); }();
 std::atomic<u32> release_mode{release_mode_default};
 std::atomic<bool> question_first{[] { const char *e = std::getenv("TLG_VKB_QUESTION_FIRST"), *engine = std::getenv("TLG_NEW_ENGINE"); return e != nullptr && e[0] != 0 ? e[0] == '1' : engine != nullptr && engine[0] == '1'; }()}; // on with the new engine
-std::atomic<u32> question_ways{[] { const char* e = std::getenv("TLG_VKB_QUESTION_WAYS"); return e != nullptr && e[0] != 0 ? static_cast<u32>(std::atoi(e)) : question_first.load() ? 121u : 0u; }()}; // (2 and 4: no gain seen at 30 FPS; 64: +5 % in spears on an RTX 4090, 30 December 2026)
+std::atomic<u32> question_ways{[] { const char* e = std::getenv("TLG_VKB_QUESTION_WAYS"); return e != nullptr && e[0] != 0 ? static_cast<u32>(std::atoi(e)) : question_first.load() ? 121u + 512u + 1024u + 2048u : 0u; }()}; // (2 and 4: no gain seen at 30 FPS; 64: +5 % in spears on an RTX 4090, 30 December 2026)
 std::atomic<bool> question_check{false};
 std::atomic<bool> freeze_sim{false}; ///< equivalence test: extra frames of the same tick until cleared (test only)
 std::atomic<bool> splice_ahead{[] { const char* e = std::getenv("TLG_VKB_SPLICE_AHEAD"); return e == nullptr || e[0] != '0'; }()}; // DEFAULT since 2026-12-02 (owner)
