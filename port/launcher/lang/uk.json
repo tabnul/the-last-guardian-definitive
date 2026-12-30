@@ -561,6 +561,7 @@
     "launcher.trophies_section": "Трофеї",
     "launcher.trophy_key": "Ключ трофеїв PS4",
     "launcher.trophy_key_save": "Використати ключ",
+    "launcher.trophy_key_paste": "Вставити",
     "launcher.trophy_popup": "Сповіщення і звук під час отримання",
     "launcher.trophy_popup_note": "Для назв трофеїв потрібен ключ трофеїв. Без нього сповіщення показує лише номер.",
     "launcher.trophy_key_ok": "Ключ підходить: знайдено назв трофеїв: {names}. Збережено.",

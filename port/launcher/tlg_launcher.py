@@ -109,6 +109,7 @@ TEXT = {
     'trophies_section': 'Trophies',
     'trophy_key': 'PS4 trophy key',
     'trophy_key_save': 'Use key',
+    'trophy_key_paste': 'Paste',
     'trophy_popup': 'Pop-up and sound on unlock',
     'trophy_popup_note': 'Trophy names need the trophy key. Without it the pop-up only shows a number.',
     'trophy_key_ok': 'Key works: {names} trophy names found. Saved.',
@@ -2437,15 +2438,33 @@ class Launcher:
 
     def build_trophy_key(self, parent):
         """The PS4 trophy key (tlg.ini trophy_key, issue #60; also in the in-game menu's Trophies tab).
-        Kept in tlg.ini only, like the sound device, so a key entered in the game stays."""
+        Kept in tlg.ini, with a copy in the launcher settings for the next version (tlg_run.keep_trophy_key)."""
         ini_path = tlg_run.USER_DIR / 'tlg.ini'
         box = section(parent, self.t('trophies_section'))
         box.grid(sticky='ew', pady=(0, 8))
         ttk.Label(box, text=self.t('trophy_key')).grid(row=0, column=0, sticky='w')
         key = tk.StringVar(value=tlg_run.read_ini(ini_path).get('trophy_key', ''))
-        ttk.Entry(box, textvariable=key, show='*', width=36).grid(row=1, column=0, sticky='w', pady=2)
+        entry = ttk.Entry(box, textvariable=key, show='*', width=36)
+        entry.grid(row=1, column=0, sticky='w', pady=2)
 
         status = tk.StringVar()
+
+        def paste(_event=None):
+            try:
+                key.set(self.root.clipboard_get().strip())   # the whole key: replaces what is in the box
+                entry.icursor('end')
+            except tk.TclError:
+                pass   # nothing on the clipboard, or no text
+            return 'break'
+
+        def paste_by_keycode(event):
+            # Tk knows Ctrl+V by its letter only, so not on a Cyrillic, Greek... layout: the V key itself.
+            if os.name == 'nt' and event.keycode == 0x56:
+                return paste()
+
+        entry.bind('<<Paste>>', paste)
+        entry.bind('<Control-KeyPress>', paste_by_keycode)
+        entry.bind('<Button-3>', paste)
 
         def save():
             # Checked against the game's own trophy file first; a key that does not open it is not kept.
@@ -2455,18 +2474,21 @@ class Launcher:
             if result in ('format', 'wrong'):
                 return
             tlg_run.USER_DIR.mkdir(parents=True, exist_ok=True)
-            tlg_run.update_ini(ini_path, {'trophy_key': ''.join(key.get().split())})
+            self.settings['trophy_key'] = ''.join(key.get().split())
+            tlg_run.update_ini(ini_path, {'trophy_key': self.settings['trophy_key']})
+            tlg_run.save_settings(self.settings)
 
-        ttk.Button(box, text=self.t('trophy_key_save'), command=save).grid(row=1, column=1, sticky='w', padx=(6, 0))
-        self.hint(box, 1, 2, 'trophy_key_hint')
-        ttk.Label(box, textvariable=status, wraplength=420).grid(row=2, column=0, columnspan=3, sticky='w')
+        ttk.Button(box, text=self.t('trophy_key_paste'), command=paste).grid(row=1, column=1, sticky='w', padx=(6, 0))
+        ttk.Button(box, text=self.t('trophy_key_save'), command=save).grid(row=1, column=2, sticky='w', padx=(6, 0))
+        self.hint(box, 1, 3, 'trophy_key_hint')
+        ttk.Label(box, textvariable=status, wraplength=420).grid(row=2, column=0, columnspan=4, sticky='w')
         # Pop-up and chime on an unlock (tlg.ini trophy_popup; live, also in the Trophies tab).
         popup = tk.BooleanVar(value=tlg_run.read_ini(ini_path).get('trophy_popup', '0') != '0')
         ttk.Checkbutton(box, text=self.t('trophy_popup'), variable=popup,
                         command=lambda: tlg_run.update_ini(ini_path, {'trophy_popup': int(popup.get())})
-                        ).grid(row=3, column=0, columnspan=3, sticky='w', pady=(4, 0))
+                        ).grid(row=3, column=0, columnspan=4, sticky='w', pady=(4, 0))
         ttk.Label(box, text=self.t('trophy_popup_note'), foreground='#e0605a', wraplength=420
-                  ).grid(row=4, column=0, columnspan=3, sticky='w')
+                  ).grid(row=4, column=0, columnspan=4, sticky='w')
 
     def build_sound_output(self, parent):
         """Mute, output device and 'Always send 7.1' (tlg.ini audio_mute / audio_device / audio_surround, also in the

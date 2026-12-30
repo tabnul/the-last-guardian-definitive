@@ -561,6 +561,7 @@
     "launcher.trophies_section": "Trofeeën",
     "launcher.trophy_key": "PS4-trofeesleutel",
     "launcher.trophy_key_save": "Sleutel gebruiken",
+    "launcher.trophy_key_paste": "Plakken",
     "launcher.trophy_popup": "Melding en geluid bij behalen",
     "launcher.trophy_popup_note": "Voor trofeenamen is de trofeesleutel nodig. Zonder sleutel toont de melding alleen een nummer.",
     "launcher.trophy_key_ok": "Sleutel werkt: {names} trofeenamen gevonden. Opgeslagen.",

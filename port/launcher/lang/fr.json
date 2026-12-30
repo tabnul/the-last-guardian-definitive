@@ -555,6 +555,7 @@
     "launcher.trophies_section": "Trophées",
     "launcher.trophy_key": "Clé des trophées PS4",
     "launcher.trophy_key_save": "Utiliser la clé",
+    "launcher.trophy_key_paste": "Coller",
     "launcher.trophy_popup": "Notification et son au déblocage",
     "launcher.trophy_popup_note": "Les noms des trophées nécessitent la clé des trophées. Sans elle, la notification n’affiche qu’un numéro.",
     "launcher.trophy_key_ok": "La clé fonctionne : {names} noms de trophées trouvés. Enregistrée.",

@@ -561,6 +561,7 @@
     "launcher.trophies_section": "Kupalar",
     "launcher.trophy_key": "PS4 kupa anahtarı",
     "launcher.trophy_key_save": "Anahtarı kullan",
+    "launcher.trophy_key_paste": "Yapıştır",
     "launcher.trophy_popup": "Açılınca bildirim ve ses",
     "launcher.trophy_popup_note": "Kupa adları için kupa anahtarı gerekir. Anahtar yoksa bildirimde yalnızca bir numara görünür.",
     "launcher.trophy_key_ok": "Anahtar çalışıyor: {names} kupa adı bulundu. Kaydedildi.",

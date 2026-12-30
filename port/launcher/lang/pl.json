@@ -561,6 +561,7 @@
     "launcher.trophies_section": "Trofea",
     "launcher.trophy_key": "Klucz trofeów PS4",
     "launcher.trophy_key_save": "Użyj klucza",
+    "launcher.trophy_key_paste": "Wklej",
     "launcher.trophy_popup": "Powiadomienie i dźwięk po zdobyciu",
     "launcher.trophy_popup_note": "Nazwy trofeów wymagają klucza trofeów. Bez niego powiadomienie pokazuje tylko numer.",
     "launcher.trophy_key_ok": "Klucz działa: znaleziono {names} nazw trofeów. Zapisano.",

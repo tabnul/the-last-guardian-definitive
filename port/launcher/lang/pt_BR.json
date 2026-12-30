@@ -553,6 +553,7 @@
     "launcher.trophies_section": "Troféus",
     "launcher.trophy_key": "Chave de troféus do PS4",
     "launcher.trophy_key_save": "Usar chave",
+    "launcher.trophy_key_paste": "Colar",
     "launcher.trophy_popup": "Aviso e som ao desbloquear",
     "launcher.trophy_popup_note": "Os nomes dos troféus precisam da chave de troféus. Sem ela, o aviso mostra só um número.",
     "launcher.trophy_key_ok": "A chave funciona: {names} nomes de troféus encontrados. Salva.",

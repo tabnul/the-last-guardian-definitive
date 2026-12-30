@@ -561,6 +561,7 @@
     "launcher.trophies_section": "트로피",
     "launcher.trophy_key": "PS4 트로피 키",
     "launcher.trophy_key_save": "키 사용",
+    "launcher.trophy_key_paste": "붙여넣기",
     "launcher.trophy_popup": "획득 시 팝업과 소리",
     "launcher.trophy_popup_note": "트로피 이름을 보려면 트로피 키가 필요합니다. 키가 없으면 팝업에 번호만 표시됩니다.",
     "launcher.trophy_key_ok": "키가 맞습니다: 트로피 이름 {names}개를 찾았습니다. 저장했습니다.",

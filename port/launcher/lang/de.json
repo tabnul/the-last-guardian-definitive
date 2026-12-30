@@ -555,6 +555,7 @@
     "launcher.trophies_section": "Trophäen",
     "launcher.trophy_key": "PS4-Trophäen-Schlüssel",
     "launcher.trophy_key_save": "Schlüssel verwenden",
+    "launcher.trophy_key_paste": "Einfügen",
     "launcher.trophy_popup": "Pop-up und Ton beim Freischalten",
     "launcher.trophy_popup_note": "Trophäennamen brauchen den Trophäenschlüssel. Ohne ihn zeigt das Pop-up nur eine Nummer.",
     "launcher.trophy_key_ok": "Schlüssel passt: {names} Trophäennamen gefunden. Gespeichert.",

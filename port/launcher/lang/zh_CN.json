@@ -555,6 +555,7 @@
     "launcher.trophies_section": "奖杯",
     "launcher.trophy_key": "PS4 奖杯密钥",
     "launcher.trophy_key_save": "使用密钥",
+    "launcher.trophy_key_paste": "粘贴",
     "launcher.trophy_popup": "解锁时弹窗和提示音",
     "launcher.trophy_popup_note": "显示奖杯名称需要奖杯密钥。没有密钥时，弹窗只显示编号。",
     "launcher.trophy_key_ok": "密钥有效：找到 {names} 个奖杯名称。已保存。",

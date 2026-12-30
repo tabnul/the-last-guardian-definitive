@@ -561,6 +561,7 @@
     "launcher.trophies_section": "獎盃",
     "launcher.trophy_key": "PS4 獎盃金鑰",
     "launcher.trophy_key_save": "使用金鑰",
+    "launcher.trophy_key_paste": "貼上",
     "launcher.trophy_popup": "解鎖時彈出通知和音效",
     "launcher.trophy_popup_note": "顯示獎盃名稱需要獎盃金鑰。沒有金鑰時，彈出通知只顯示編號。",
     "launcher.trophy_key_ok": "金鑰有效：找到 {names} 個獎盃名稱。已儲存。",

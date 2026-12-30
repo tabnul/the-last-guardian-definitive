@@ -555,6 +555,7 @@
     "launcher.trophies_section": "トロフィー",
     "launcher.trophy_key": "PS4のトロフィーキー",
     "launcher.trophy_key_save": "キーを使う",
+    "launcher.trophy_key_paste": "貼り付け",
     "launcher.trophy_popup": "獲得時のポップアップとサウンド",
     "launcher.trophy_popup_note": "トロフィー名の表示にはトロフィーキーが必要です。キーがないとポップアップには番号だけが表示されます。",
     "launcher.trophy_key_ok": "キーは有効です：トロフィー名 {names} 件が見つかりました。保存しました。",

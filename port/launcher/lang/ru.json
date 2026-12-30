@@ -61,6 +61,7 @@
     "launcher.trophies_section": "Трофеи",
     "launcher.trophy_key": "Ключ трофеев PS4",
     "launcher.trophy_key_save": "Применить ключ",
+    "launcher.trophy_key_paste": "Вставить",
     "launcher.trophy_popup": "Окно и звук при получении",
     "launcher.trophy_popup_note": "Для названий трофеев нужен ключ трофеев. Без него во всплывающем окне показывается только номер.",
     "launcher.trophy_key_ok": "Ключ подходит: найдено названий трофеев — {names}. Сохранено.",
