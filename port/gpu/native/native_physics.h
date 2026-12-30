@@ -15,5 +15,7 @@ namespace Core::NativePhysics {
 
 u64 FindHandler(const char* name);
 nlohmann::json Report();
+/// New engine, part "lean": each walk's time, shared out and alone
+nlohmann::json LeanReport();
 
 } // namespace Core::NativePhysics
