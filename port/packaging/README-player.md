@@ -130,4 +130,6 @@ This project is not affiliated with Sony Interactive Entertainment, SIE Japan St
 
 The Windows package contains NVIDIA DLSS (`out/nvngx_dlss.dll`) under NVIDIA's license (`out/NVIDIA-DLSS-LICENSE.txt`). NVIDIA, RTX and DLSS are trademarks of NVIDIA Corporation.
 
+The in-game menu's letters are Liberation Sans (SIL Open Font License 1.1, `LICENSE-Liberation.txt`) and DejaVu Sans (Bitstream Vera license, `LICENSE-DejaVu.txt`), built into the game.
+
 The packages contain the open AMD FSR 4 model (`fsr4_shaders/`, MIT, `LICENSE-FSR4-v07.txt`), built by @FireBurn's Q2RTX from AMD's FidelityFX SDK. AMD and FSR are trademarks of Advanced Micro Devices, Inc.

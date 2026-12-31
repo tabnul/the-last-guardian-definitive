@@ -112,6 +112,8 @@ cp shader-list/*.tlgsl "$dest/shader-list/"
 cp -r scripts "$dest/"
 find "$dest" -name __pycache__ -prune -exec rm -r {} +
 cp LICENSE packaging/README-player.md "$dest/"
+# The menu fonts are built into the game; their licences go with every copy (README-player.md).
+cp gpu/third_party/fonts/LICENSE-Liberation.txt gpu/third_party/fonts/LICENSE-DejaVu.txt "$dest/"
 # RecompLauncher reads this from the top of the package (recomplauncher.com/sdk); tests/test_recomplauncher.py
 cp packaging/recomplauncher.json "$dest/"
 printf '%s\r\n' "Not needed: the port has its own sound mixer. To use the console's sound module instead, put libSceNgs2.sprx" \
