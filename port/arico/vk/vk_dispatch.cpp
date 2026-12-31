@@ -51,7 +51,7 @@ constexpr u64 IndirectBytes = 3 * sizeof(u32);
 
 enum class Refused : u32 { Arrays, Buffer, Image, Sampler, SharedMemory, Arguments, Count };
 std::atomic<u64> refused[static_cast<u32>(Refused::Count)];
-std::atomic<u64> recorded{0}, recorded_async{0}, recorded_indirect{0}, counter_starts{0}, wide_dispatches{0}, constants_copied{0}, ranges_narrowed{0}, ranges_whole{0};
+std::atomic<u64> recorded{0}, recorded_async{0}, recorded_indirect{0}, counter_starts{0}, constants_copied{0}, ranges_narrowed{0}, ranges_whole{0};
 std::atomic<u64> batch_kept{0}, batch_read{0}, batch_different{0};
 
 void Count(std::atomic<u64>& counter) {
@@ -477,13 +477,9 @@ Result Run(const Program& program, const DispatchState& state, const DispatchArg
     Work& work = job->dispatch;
     work.pipeline = program.pipeline, work.layout = program.layout, work.hash = program.hash, work.shader = state.compute.shader.value, work.async = program.async;
     work.x = arguments.x, work.y = arguments.y, work.z = arguments.z;
-    if (program.wide_groups != 0 && !indirect && work.x == 1 && work.y == 1 && work.z == 1) {
-        work.x = program.wide_groups;
-        Count(wide_dispatches);
-    }
-    if (!indirect && arguments.x == 1 && arguments.y == 1 && arguments.z == 1) {
+    if (!indirect && work.x == 1 && work.y == 1 && work.z == 1) {
         if (const vk::Pipeline fewer = Vkb::Compute::FewerFeathers(state.program.value); fewer) {
-            work.pipeline = fewer, work.x = 1; // the one group the game asks for: the feathers keep the game's order
+            work.pipeline = fewer;
         }
     }
     TlgSettings::LeafAoLive(work.inputs.x_offset, work.inputs.y_offset);
@@ -563,7 +559,7 @@ nlohmann::json Refusals() {
 
 void Publish() {
     nlohmann::json report{{"recorded", recorded.load()}, {"async", recorded_async.load()}, {"indirect", recorded_indirect.load()}, {"counter_starts", counter_starts.load()},
-                          {"split_loops", wide_dispatches.load()}, {"constants_copied", constants_copied.load()},
+                          {"constants_copied", constants_copied.load()},
                           {"particle_batch", {{"kept", batch_kept.load()}, {"read_back", batch_read.load()}, {"different", batch_different.load()}}},
                           {"writes_narrowed", ranges_narrowed.load()}, {"writes_kept_whole", ranges_whole.load()}};
     report["thread"] = DispatchThread::Report();
