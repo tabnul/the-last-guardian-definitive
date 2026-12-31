@@ -205,16 +205,17 @@ add_dependencies(tlggpu host_shaders)
 target_sources(tlggpu PRIVATE third_party/zarchive/src/zarchivereader.cpp
     third_party/zarchive/src/zarchivewriter.cpp third_party/zarchive/src/sha_256.c)
 target_include_directories(tlggpu PRIVATE third_party/zarchive/include)
-# In-game settings menu: Dear ImGui (third_party/imgui, MIT) with its Vulkan backend, and an
-# embedded Cyrillic font (third_party/fonts).
+# In-game settings menu: Dear ImGui (third_party/imgui, MIT) with its Vulkan backend, and the
+# embedded fonts (third_party/fonts): Liberation Sans (OFL 1.1) for the letters, DejaVu Sans for the signs it lacks.
 target_sources(tlggpu PRIVATE third_party/imgui/imgui.cpp third_party/imgui/imgui_draw.cpp
     third_party/imgui/imgui_tables.cpp third_party/imgui/imgui_widgets.cpp
     third_party/imgui/backends/imgui_impl_vulkan.cpp)
 target_include_directories(tlggpu PRIVATE third_party/imgui third_party/imgui/backends)
 target_compile_definitions(tlggpu PRIVATE IMGUI_IMPL_VULKAN_NO_PROTOTYPES
-    TLG_FONT_PATH="${CMAKE_CURRENT_SOURCE_DIR}/third_party/fonts/DejaVuSans.ttf")
+    TLG_FONT_PATH="${CMAKE_CURRENT_SOURCE_DIR}/third_party/fonts/DejaVuSans.ttf"
+    TLG_MENU_FONT_PATH="${CMAKE_CURRENT_SOURCE_DIR}/third_party/fonts/LiberationSans-Regular.ttf")
 set_source_files_properties(../ui/tlg_overlay.cpp PROPERTIES
-    OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/fonts/DejaVuSans.ttf")
+    OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/fonts/DejaVuSans.ttf;${CMAKE_CURRENT_SOURCE_DIR}/third_party/fonts/LiberationSans-Regular.ttf")
 target_include_directories(tlggpu PRIVATE ../platform ../tools/shader-build ../arico/output ${CMAKE_CURRENT_SOURCE_DIR} ${PORT_DIR} ${SHADER_INCLUDE})
 target_include_directories(tlggpu PRIVATE third_party/cpp-httplib) # VKB: the debug server
 target_compile_definitions(tlggpu PRIVATE TLG_PORT=1) # VKB: native code shared with the shadPS4 tree switches on this

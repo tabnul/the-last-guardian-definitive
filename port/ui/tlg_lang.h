@@ -253,7 +253,7 @@ inline const Pack& Loaded() {
 inline const std::unordered_map<std::string, std::string>& Texts() { return Loaded().texts; }
 
 // True when the pack's menu texts hold characters past the Latin, Greek and Cyrillic blocks of
-// the built-in font (DejaVu Sans): CJK, kana, Hangul, ... (UTF-8 lead bytes 0xE2 0xBA and up).
+// the built-in fonts (Liberation Sans, DejaVu Sans): CJK, kana, Hangul, ... (UTF-8 lead bytes 0xE2 0xBA and up).
 inline bool NeedsExtraFont() {
     for (const auto& [en, text] : Texts()) {
         for (size_t i = 0; i + 1 < text.size(); ++i) {
