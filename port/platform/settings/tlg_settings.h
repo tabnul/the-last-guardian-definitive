@@ -218,10 +218,12 @@ struct Values {
     std::atomic<int> leaf_ao{0};
     // Startup: tlg_run.py turns them into patches and environment variables; "Apply and restart".
     /// Display > Resolution (issue 368): the output size picked in the menu for the next start, an
-    /// index into TlgGraphics::OutputSizes; -1 = none picked. Saved as tlg.ini resolution=WxH only
+    /// index into TlgGraphics::OutputSizes, or CustomResolution (custom_width x custom_height); -1 = none picked. Saved as tlg.ini resolution=WxH only
     /// while it differs from the size this launch runs at; the launcher takes it from there at the
     /// next start into its own setting (tlg_run.load_settings) and removes the line.
     std::atomic<int> resolution{-1};
+    std::atomic<int> custom_width{1920};
+    std::atomic<int> custom_height{1080};
     std::atomic<int> engine_fps{120};
     /// The game's own HDR10 output (BT.2020 PQ) when Windows HDR is on (TLG_HDR overrides).
     std::atomic<bool> hdr{true};
@@ -231,7 +233,7 @@ struct Values {
     /// Set before an "Apply and restart"; cleared once the new launch shows the game. tlg_run.py
     /// restores the previous startup options when a launch never cleared it.
     std::atomic<bool> restart_unconfirmed{false};
-    /// The output size this launch runs at (OutputSize), an index into OutputSizes; -1 = not listed.
+    /// The output size this launch runs at (OutputSize), an index into OutputSizes, or CustomResolution.
     int startup_resolution = -1;
     int startup_engine_fps = 120;
     /// The engine rate this launch really runs at (tlg_run.py's TLG_ENGINE_FPS): 60 when the frame

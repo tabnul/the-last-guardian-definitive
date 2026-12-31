@@ -49,6 +49,42 @@ class TkLauncherBuilds(unittest.TestCase):
         finally:
             root.destroy()
 
+    def test_custom_resolution_is_typed_and_kept(self):
+        """Public issue 234: Custom opens a field; every usable size typed there is stored, an unusable one is not."""
+        try:
+            import tkinter as tk
+            root = tk.Tk()
+        except Exception as error:
+            self.skipTest(f'no Tk display: {error}')
+        try:
+            import tlg_run
+            from tkinter import ttk
+            from tlg_launcher import Launcher
+            app = Launcher(root)
+            parent = ttk.Frame(root)
+            app.build_resolution(parent, 0)
+            cell = parent.grid_slaves(row=0, column=1)[0]
+            box = next(w for w in cell.winfo_children() if isinstance(w, ttk.Combobox))
+            own = next(w for w in cell.winfo_children() if isinstance(w, ttk.Frame))
+            entry = next(w for w in own.winfo_children() if w.winfo_class() == 'TEntry')
+            box.current(len(tlg_run.RESOLUTIONS))
+            box.event_generate('<<ComboboxSelected>>')
+            root.update()
+            self.assertEqual(own.winfo_manager(), 'grid')
+            entry.delete(0, 'end')
+            entry.insert(0, '2048 x 1536')
+            self.assertEqual(tlg_run.load_settings()['resolution'], '2048x1536')
+            entry.delete(0, 'end')
+            entry.insert(0, 'abc')
+            self.assertEqual(tlg_run.load_settings()['resolution'], '2048x1536')
+            box.current(0)
+            box.event_generate('<<ComboboxSelected>>')
+            root.update()
+            self.assertEqual(own.winfo_manager(), '')
+            self.assertEqual(tlg_run.load_settings()['resolution'], tlg_run.RESOLUTIONS[0])
+        finally:
+            root.destroy()
+
     def test_auto_continue_reaches_the_game(self):
         import tlg_run
         settings = {**tlg_run.DEFAULT_SETTINGS, 'auto_continue': True}

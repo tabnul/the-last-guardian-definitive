@@ -645,9 +645,10 @@ void ResolutionRow() {
             out.push_back(std::to_string(w) + " x " + std::to_string(h) +
                           (ratio > 3.4f ? " (32:9)" : ratio > 2.2f ? " (21:9)" : ratio > 1.7f ? " (16:9)" : " (16:10)"));
         }
+        out.push_back(TR("Custom"));
         return out;
     }();
-    const int count = int(G::OutputSizes.size());
+    const int count = int(labels.size());
     const int running = s.startup_resolution;
     const int shown = s.resolution >= 0 ? s.resolution.load() : running;
     int ow = 0, oh = 0;
@@ -670,6 +671,30 @@ void ResolutionRow() {
     }
     Help(help.c_str(), {labels[1], labels[1]});
     ImGui::PopID();
+    if (shown != G::CustomResolution) return;
+    // The player's own width and height (public issue 234): typed, or in steps with the buttons and the pad.
+    const auto side = [&s](const char* label, std::atomic<int>& value, bool is_width) {
+        static int typed[2];
+        static bool typing[2];
+        const int slot = is_width ? 0 : 1;
+        if (!typing[slot]) typed[slot] = value;
+        Row(label);
+        ImGui::InputInt("##value", &typed[slot], 2, 100);
+        typing[slot] = ImGui::IsItemActive();
+        const int dir = StepDir();
+        typed[slot] += dir * 2;
+        if (!typing[slot] && typed[slot] != value) { // not while typing: a half typed number is no size
+            const G::CustomSize size = G::ClampCustomSize(is_width ? typed[slot] : s.custom_width.load(),
+                                                          is_width ? s.custom_height.load() : typed[slot]);
+            Store(s.custom_width, size.width, true);
+            Store(s.custom_height, size.height, true);
+            Store(s.resolution, G::CustomResolution, true);
+        }
+        Help(TR("Your own picture size, for a screen that is not in the list, such as a phone or tablet you stream to. Type the width and height of that screen in pixels. Shapes from 5:4 to 32:9 work; a size outside the limits becomes the nearest one that fits. Shapes that are not in the list are experimental."));
+        ImGui::PopID();
+    };
+    side(TR("Custom width"), s.custom_width, true);
+    side(TR("Custom height"), s.custom_height, false);
 }
 
 std::mutex stats_device_mutex;

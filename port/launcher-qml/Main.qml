@@ -552,6 +552,36 @@ ApplicationWindow {
 
                             SettingRow { label: "Display"; Seg { width: parent.width; key: "display_mode" } }
                             SettingRow { label: "Resolution"; Pick { width: parent.width; key: "resolution" } }
+                            // Resolution on Custom: the player's own width x height, stored as soon as it is a usable size
+                            SettingRow {
+                                label: "Custom size"
+                                visible: { launcher.revision; return launcher.value("resolution") === "custom" }
+                                onVisibleChanged: if (visible) sizeField.text = launcher.value("custom_size")
+                                TextField {
+                                    id: sizeField
+                                    width: 130
+                                    height: 34
+                                    text: launcher.value("custom_size")
+                                    color: theme.text
+                                    font.pixelSize: 13
+                                    leftPadding: 12
+                                    verticalAlignment: TextInput.AlignVCenter
+                                    selectByMouse: true
+                                    background: Rectangle { radius: 8; color: theme.bg; border.color: sizeField.activeFocus ? theme.accent : theme.line }
+                                    onTextEdited: launcher.setValue("custom_size", text)
+                                }
+                                Text {
+                                    anchors.left: sizeField.right
+                                    anchors.leftMargin: 10
+                                    anchors.right: parent.right
+                                    height: 34
+                                    verticalAlignment: Text.AlignVCenter
+                                    text: launcher.usableSize(sizeField.text) ? "Experimental" : "Not possible"
+                                    color: theme.dim
+                                    font.pixelSize: 12
+                                    elide: Text.ElideRight
+                                }
+                            }
                             SettingRow { label: "Frame rate"; Seg { width: parent.width; key: "frame_rate" } }
                             // the plain anti-aliasing (SMAA / TAA): off and greyed while an upscaler runs, the upscaler is the AA then
                             SettingRow { label: "Anti-aliasing"; Seg { width: parent.width; key: "aa"; enabled: upSeg.kind === "off" } }

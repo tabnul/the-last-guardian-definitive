@@ -54,6 +54,20 @@ class IngameResolutionTests(unittest.TestCase):
         self.assertEqual(tlg_run.load_settings()['resolution'], '2560x1440')
         self.assertEqual(self.ini.read_text(encoding='utf-8'), '')
 
+    def test_custom_size(self):
+        """Public issue 234: the player's own width and height."""
+        for text, size in {'2556x1179': '2556x1178', '2556 x 1179': '2556x1178', '2048 × 1536': '2048x1536',
+                           '1280x1024': '1280x1024', '7680x2160': '7680x2160', '1080x1920': None, '7680x4320': None,
+                           '320x240': None, '1440p': None, '': None, '1920x': None, '4000x1000': None}.items():
+            self.assertEqual(tlg_run.custom_size(text), size, text)
+        for size in tlg_run.RESOLUTIONS:
+            self.assertEqual(tlg_run.custom_size(size), size)
+
+    def test_custom_pick_is_taken(self):
+        self.ini.write_text('resolution=2556x1178\n', encoding='utf-8')
+        self.assertEqual(tlg_run.load_settings()['resolution'], '2556x1178')
+        self.assertEqual(self.ini.read_text(encoding='utf-8'), '')
+
     def test_pick_after_the_launcher_loaded(self):
         # The launcher window stayed open while the game ran: its settings predate the pick.
         settings = tlg_run.load_settings()

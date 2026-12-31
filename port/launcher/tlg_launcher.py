@@ -211,6 +211,12 @@ TEXT = {
     'frame_rate': 'Frame rate (experimental)',
     'resolution': 'Resolution',
     'resolution_hint': 'Rendered natively; wider than 16:9 shows more of the scene and moves the HUD out to the edges',
+    'resolution_custom': 'Custom',
+    'resolution_custom_hint': ('Your own picture size, for a screen that is not in the list, such as a phone or tablet you '
+                               'stream to. Type the width and height of that screen in pixels, for example 2556 x 1179. '
+                               'Shapes from 5:4 to 32:9 work, up to 7680 x 2160. Shapes that are not in the list are '
+                               'experimental.'),
+    'resolution_custom_bad': 'This size cannot be used',
     'fps_30': '30 FPS (as on PS4)',
     'deck_preset_fsr4': 'Steam Deck FSR 4',
     'fps_60': '60 FPS',
@@ -2582,7 +2588,7 @@ class Launcher:
         self.combo(video, 7, 'frame_rate', tlg_run.FRAME_RATES, lambda k: self.t(f'fps_{k}'),
                    on_change=lambda: (self.update_fg(), self.refresh_status()))
         self.hint(video, 7, 2, 'fps_hint')
-        self.combo(video, 8, 'resolution', tlg_run.RESOLUTIONS, tlg_run.resolution_label)
+        self.build_resolution(video, 8)
         self.hint(video, 8, 2, 'resolution_hint')
         ini = tlg_run.read_ini(tlg_run.USER_DIR / 'tlg.ini')
         # Upscale method, Upscale quality (render size, applied at start) and Anti-aliasing: tlg.ini
@@ -3626,6 +3632,55 @@ class Launcher:
                 self.refresh_status()
         box.bind('<<ComboboxSelected>>', picked)
         return box
+
+    def build_resolution(self, parent, row):
+        """The listed sizes, and Custom: a field for the player's own width x height (public issue 234)."""
+        ttk.Label(parent, text=self.t('resolution')).grid(row=row, column=0, sticky='w')
+        cell = ttk.Frame(parent)
+        cell.grid(row=row, column=1, sticky='w', padx=6, pady=2)
+        sizes = tlg_run.RESOLUTIONS
+        box = ttk.Combobox(cell, values=[tlg_run.resolution_label(v) for v in sizes] + [self.t('resolution_custom')],
+                           state='readonly', width=28)
+        box.grid(row=0, column=0, sticky='w')
+        own = ttk.Frame(cell)
+        text = tk.StringVar()
+        entry = ttk.Entry(own, textvariable=text, width=14)
+        entry.grid(row=0, column=0, sticky='w')
+        help_mark(own, self.t('resolution_custom_hint'), entry).grid(row=0, column=1, sticky='w', padx=(4, 0))
+        note = ttk.Label(own, foreground=MUTED)
+        note.grid(row=0, column=2, sticky='w', padx=(6, 0))
+
+        def store(size):
+            self.settings['resolution'] = size
+            tlg_run.save_settings(self.settings)
+            self.refresh_status()
+
+        def show_own():
+            text.set(str(self.settings.get('resolution', sizes[1])).replace('x', ' x '))
+            note.configure(text='')
+            own.grid(row=1, column=0, sticky='w', pady=(4, 0))
+
+        def picked(_):
+            if box.current() < len(sizes):
+                own.grid_remove()
+                store(sizes[box.current()])
+            else:
+                show_own()
+                entry.focus_set()
+
+        def typed(*_):
+            # Every keystroke that makes a usable size counts, so Play right after typing uses it.
+            size = tlg_run.custom_size(text.get())
+            note.configure(text='' if size else self.t('resolution_custom_bad'))
+            if size and size != self.settings.get('resolution'):
+                store(size)
+
+        current = self.settings.get('resolution', sizes[1])
+        box.current(sizes.index(current) if current in sizes else len(sizes))
+        if current not in sizes:
+            show_own()
+        text.trace_add('write', typed)
+        box.bind('<<ComboboxSelected>>', picked)
 
     # -- game language (depends on the loaded CUSA) ---------------------------------------------
     def build_ui_language(self, parent, row):

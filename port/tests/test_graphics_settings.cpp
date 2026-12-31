@@ -25,6 +25,19 @@ int main() {
     assert(G::ParseDisplayMode("borderless") == G::Borderless && G::ParseDisplayMode("bogus") == G::Windowed);
     assert(G::ParseFpsLimit(240) == 240 && G::ParseFpsLimit(75) == 0);
     assert(G::ParseResolution("2560x1440") == 2 && G::ParseResolution("1280x800") == 11 && G::ParseResolution("1440p") == -1);
+    // Public issue 234: a custom size (the same limits as tlg_run.custom_size, test_ingame_resolution.py)
+    assert((G::ParseCustomSize("2556x1179") == G::CustomSize{2556, 1178}));
+    assert((G::ParseCustomSize("1280x1024") == G::CustomSize{1280, 1024}));
+    for (const char* bad : {"1080x1920", "7680x4320", "320x240", "1440p", "", "1920x", "4000x1000"}) {
+        assert(G::ParseCustomSize(bad).width == 0);
+    }
+    for (const auto size : G::OutputSizes) assert(G::SizeText(G::ParseCustomSize(size)) == size);
+    for (int w = 0; w < 9000; w += 7) {
+        for (int h = 0; h < 6000; h += 97) {
+            const auto size = G::ClampCustomSize(w, h);
+            assert(G::ParseCustomSize(G::SizeText(size)) == size);
+        }
+    }
     assert(G::ParseEngineFps(240) == 240 && G::ParseEngineFps(90) == 120);
     // unlocked (experimental): no ceiling, a menu limit still applies
     assert(G::ParseAppliedEngineFps(1000) == 1000 && G::ParseEngineFps(1000) == 120);
@@ -114,7 +127,16 @@ int main() {
     assert(v.resolution == 0 && v.startup_resolution == 0 && !TlgSettings::ResolutionPending());
     _putenv_s("TLG_RESOLUTION_PATCH", "1366x768");  // a size the row does not list
     TlgSettings::Load();
-    assert(v.startup_resolution == -1 && TlgSettings::ResolutionPending());
+    assert(v.startup_resolution == G::CustomResolution && TlgSettings::ResolutionPending());
+    v.resolution = G::CustomResolution;  // Custom (public issue 234): another height than the running one
+    v.custom_width = 1366;
+    v.custom_height = 1024;
+    TlgSettings::Save();
+    assert(Read(path).find("\nresolution=1366x1024\n") != std::string::npos);
+    TlgSettings::Load();
+    assert(v.resolution == G::CustomResolution && v.custom_height == 1024 && TlgSettings::ResolutionPending());
+    v.custom_height = 768;
+    assert(!TlgSettings::ResolutionPending());
     _putenv_s("TLG_RESOLUTION_PATCH", "");
 
     {

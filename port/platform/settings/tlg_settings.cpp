@@ -309,6 +309,11 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         v.shader_prebuild = value.empty() || i != 0;
     } else if (key == "resolution") {
         v.resolution = TlgGraphics::ParseResolution(value);
+        if (const auto size = TlgGraphics::ParseCustomSize(value); v.resolution < 0 && size.width > 0) {
+            v.resolution = TlgGraphics::CustomResolution;
+            v.custom_width = size.width;
+            v.custom_height = size.height;
+        }
     } else if (key == "engine_fps") {
         v.engine_fps = TlgGraphics::ParseEngineFps(i);
     } else if (key == "hdr") {
@@ -554,6 +559,13 @@ void Load() {
         int width = 0, height = 0;
         OutputSize(width, height);
         v.startup_resolution = TlgGraphics::ParseResolution(std::to_string(width) + "x" + std::to_string(height));
+        if (v.startup_resolution < 0) {
+            v.startup_resolution = TlgGraphics::CustomResolution;
+        }
+        if (v.resolution != TlgGraphics::CustomResolution) {
+            v.custom_width = width; // Custom starts from the size that runs now
+            v.custom_height = height;
+        }
     }
     v.startup_engine_fps = v.engine_fps;
     const char* applied = switch_raw(TLG_ENGINE_FPS);
@@ -644,6 +656,11 @@ bool GraphicsNeedRestart() {
 bool ResolutionPending() {
     const auto& v = Get();
     const int picked = v.resolution;
+    if (picked == TlgGraphics::CustomResolution) {
+        int width = 0, height = 0;
+        OutputSize(width, height);
+        return v.custom_width != width || v.custom_height != height;
+    }
     return picked >= 0 && picked != v.startup_resolution;
 }
 
@@ -933,7 +950,11 @@ void Save() {
                  v.engine_fps.load(), int(v.hdr.load()), int(v.restart_unconfirmed.load()));
     // Only a pick for the next start: the launcher takes the line and removes it (issue 368).
     if (ResolutionPending()) {
-        std::fprintf(file, "resolution=%s\n", TlgGraphics::OutputSizes[v.resolution.load()].data());
+        const int picked = v.resolution;
+        const std::string size = picked == TlgGraphics::CustomResolution
+                                     ? TlgGraphics::SizeText({v.custom_width, v.custom_height})
+                                     : std::string(TlgGraphics::OutputSizes[picked]);
+        std::fprintf(file, "resolution=%s\n", size.c_str());
     }
     std::fprintf(file, "frame_generation=%d\n", v.frame_generation.load());
     std::fprintf(file, "nvidia_reflex=%d\n", v.nvidia_reflex.load());
