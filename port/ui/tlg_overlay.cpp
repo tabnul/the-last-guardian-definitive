@@ -44,30 +44,33 @@ extern "C" volatile int tlg_door_end_pause; // tlg_lua.cpp: ends the pause menu 
 #include "imgui_internal.h" // RegisterUserTexture (icons, trophy pictures)
 #include "imgui_impl_vulkan.h"
 
-// DejaVu Sans (Cyrillic), embedded (third_party/fonts, Bitstream Vera license).
+// The fonts, embedded (third_party/fonts): Liberation Sans (SIL Open Font License 1.1), the overlay's letters, close to
+// the game's own; DejaVu Sans (Bitstream Vera license) behind it for the few signs Liberation Sans lacks (the ✕ and △ of the
+// pad buttons), and for the key pictures (tlg_keycaps.cpp).
 #ifdef _WIN32
-asm(".section .rdata,\"dr\"\n"
-    ".balign 16\n"
-    ".global tlg_font_ttf\n"
-    "tlg_font_ttf:\n"
-    ".incbin \"" TLG_FONT_PATH "\"\n"
-    ".global tlg_font_ttf_end\n"
-    "tlg_font_ttf_end:\n"
-    ".text\n");
+#define TLG_EMBED_FONT(name, path)                                                                                     \
+    asm(".section .rdata,\"dr\"\n"                                                                                     \
+        ".balign 16\n"                                                                                                 \
+        ".global " #name "\n" #name ":\n"                                                                              \
+        ".incbin \"" path "\"\n"                                                                                       \
+        ".global " #name "_end\n" #name "_end:\n"                                                                      \
+        ".text\n")
 #else
-asm(".section .rodata\n"
-    ".balign 16\n"
-    ".hidden tlg_font_ttf\n"
-    ".global tlg_font_ttf\n"
-    "tlg_font_ttf:\n"
-    ".incbin \"" TLG_FONT_PATH "\"\n"
-    ".hidden tlg_font_ttf_end\n"
-    ".global tlg_font_ttf_end\n"
-    "tlg_font_ttf_end:\n"
-    ".previous\n");
+#define TLG_EMBED_FONT(name, path)                                                                                     \
+    asm(".section .rodata\n"                                                                                           \
+        ".balign 16\n"                                                                                                 \
+        ".hidden " #name "\n.global " #name "\n" #name ":\n"                                                           \
+        ".incbin \"" path "\"\n"                                                                                       \
+        ".hidden " #name "_end\n.global " #name "_end\n" #name "_end:\n"                                               \
+        ".previous\n")
 #endif
+TLG_EMBED_FONT(tlg_font_ttf, TLG_FONT_PATH);
+TLG_EMBED_FONT(tlg_menu_font_ttf, TLG_MENU_FONT_PATH);
+#undef TLG_EMBED_FONT
 extern "C" const unsigned char tlg_font_ttf[];
 extern "C" const unsigned char tlg_font_ttf_end[];
+extern "C" const unsigned char tlg_menu_font_ttf[];
+extern "C" const unsigned char tlg_menu_font_ttf_end[];
 
 namespace Core::Vkb::Aa {
 bool PicturePart(char part); // VKB: native_vkb_aa.h (not included here: it brings the backend's own Vulkan headers)
@@ -86,7 +89,6 @@ bool initialized = false;
 VkFormat overlay_color_format = VK_FORMAT_UNDEFINED; // the colour format the overlay's pipeline draws into (imgui_mutex)
 [[maybe_unused]] bool cjk_font_merged = false; // a system font with Japanese characters is in the menu font
 std::atomic<bool> menu_open{false};
-ImFont* door_font = nullptr; // DejaVu Sans (regular, owner 12-26), for the PC Settings row in the game's Options menu
 // tlg: the Fun move bar (F12): Trico's working moves as icons; the mouse goes to it while it is up.
 std::atomic<bool> move_bar_open{false};
 ImTextureData* move_icons = nullptr; // TlgFunIcons atlas, made on first use (present thread)
@@ -2800,22 +2802,42 @@ std::string GamePhotoButtons(bool xbox) {
 
 /// tlg: while the game's pause menu is open: the shortcuts with the player's own buttons, as a
 /// two-column list (buttons | action) like the photo mode help.
-// Where the game's 2D interface lands in the window (issue 346). The game places its menu rows in
-// 1920x1080 layout units spread over its whole interface canvas (measured, issue 346: the Options rows'
-// text starts at layout x 147.5, 7.7% of the width, on 16:9 and 16:10; the 21:9 number the label used
-// before, 199, is the same share of a 2592-wide canvas), and its height is a share of the canvas height
-// the same way. The canvas covers the picture, not the window (letterbox bars when the window has another
-// shape than the render resolution, public issue 151; the presenter reports it with SetPicture), also on
-// screens taller than 16:9 (the game's own taller canvas, TLG_UI_CANVAS; with TLG_VKB_UI_CANVAS=0 the
-// 1920x1080 interface stretched over the picture).
+// Where the game's menu layer lands in the window: its rows, title and cursor (the layer the PC Settings
+// row joins), in 1920x1080 layout units. The game spreads that layer's fixed 16:9 area over the frame; the
+// launcher's resolution patch gives that area the frame's shape (tlg_patches.py, menu layer),
+// so on a frame of another shape the layer keeps its proportions in the centred 16:9 box of the picture.
+// Taller than 16:9 that holds with the game's own taller canvas (TLG_UI_CANVAS); without it
+// (TLG_VKB_UI_CANVAS=0) the 1920x1080 interface is stretched over the whole picture. The picture, not the
+// window: letterbox bars when the window has another shape than the render resolution (public issue 151;
+// the presenter reports it with SetPicture).
 struct InterfaceArea {
     float x, y, w, h;
 };
 InterfaceArea GameInterfaceArea() {
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     const bool picture = picture_w > 0.0f && picture_h > 0.0f;
-    return {viewport->Pos.x + (picture ? picture_x : 0.0f), viewport->Pos.y + (picture ? picture_y : 0.0f),
-            picture ? picture_w : viewport->Size.x, picture ? picture_h : viewport->Size.y};
+    InterfaceArea area{viewport->Pos.x + (picture ? picture_x : 0.0f), viewport->Pos.y + (picture ? picture_y : 0.0f),
+                       picture ? picture_w : viewport->Size.x, picture ? picture_h : viewport->Size.y};
+    // The patch is in when the launcher applied the size patch (wider) or the taller canvas (taller).
+    static const bool wide_patch = [] {
+        const char* size = Core::Diag::Raw("TLG_RESOLUTION_PATCH");
+        int w = 0, h = 0;
+        return size && std::sscanf(size, "%dx%d", &w, &h) == 2 && w * 9 > h * 16;
+    }();
+    static const bool tall_canvas = [] {
+        const char* canvas = Core::Diag::Raw("TLG_UI_CANVAS");
+        return canvas && *canvas;
+    }();
+    if (area.w * 9.0f > area.h * 16.0f + 1.0f && wide_patch) {
+        const float w = area.h * 16.0f / 9.0f;
+        area.x += (area.w - w) * 0.5f;
+        area.w = w;
+    } else if (area.w * 9.0f < area.h * 16.0f - 1.0f && tall_canvas) {
+        const float h = area.w * 9.0f / 16.0f;
+        area.y += (area.h - h) * 0.5f;
+        area.h = h;
+    }
+    return area;
 }
 
 // The PC Settings row's text, at the game's own place of the row in its Options list (tlg_door_label,
@@ -2838,17 +2860,21 @@ void DoorLabel() {
     const char* text = TR("PC Settings");
     ImDrawList* draw = ImGui::GetForegroundDrawList();
     const ImVec2 at(area.x + x * area.w / 1920.0f, area.y + y * area.h / 1080.0f - size * 0.5f);
-    // Like the game's rows: white letters (regular weight, owner 12-26) with a dark rim and one soft drop shadow.
-    ImFont* font = door_font ? door_font : ImGui::GetFont();
-    draw->AddText(font, size, ImVec2(at.x + 1.5f * k, at.y + 2.0f * k), IM_COL32(0, 0, 0, 140), text);
-    // The rim: the text drawn dark in two rings of 16 steps around the letters (the game's rim is thick).
-    for (const float r : {1.75f * k, 3.75f * k}) {
-        for (int i = 0; i < 16; ++i) {
-            const float a = float(i) * (6.2831853f / 16.0f);
-            draw->AddText(font, size, ImVec2(at.x + r * std::cos(a), at.y + r * std::sin(a)), IM_COL32(12, 10, 8, 245), text);
+    // Like the game's rows: white letters with a thin, faint dark edge and a light, soft shadow below them: the text
+    // drawn faint and dark in a ring of 12 steps close around the letters (the edge), then in a wider ring moved a
+    // little down and right (the shadow; the rings' steps add up where they overlap, darkest next to the letters).
+    ImFont* font = ImGui::GetFont();
+    const auto ring = [&](float r, ImVec2 shift, ImU32 color) {
+        for (int i = 0; i < 12; ++i) {
+            const float a = float(i) * (6.2831853f / 12.0f);
+            draw->AddText(font, size, ImVec2(at.x + shift.x + r * std::cos(a), at.y + shift.y + r * std::sin(a)), color, text);
         }
-    }
+    };
+    ring(2.25f * k, ImVec2(1.0f * k, 1.75f * k), IM_COL32(0, 0, 0, 18));
+    ring(1.0f * k, ImVec2(0.0f, 0.0f), IM_COL32(8, 6, 4, 46));
+    // The letters, a little heavier than the font's regular weight: drawn twice, the second time half a layout pixel to the right.
     draw->AddText(font, size, at, IM_COL32(245, 243, 236, 255), text);
+    draw->AddText(font, size, ImVec2(at.x + 0.5f * k, at.y), IM_COL32(245, 243, 236, 255), text);
 }
 
 void QuitHintBox() {
@@ -2966,14 +2992,23 @@ static bool InitImGui(const Device& device, vk::Format format, u32 image_count) 
     ImGuiStyle& style = ImGui::GetStyle();
     ApplyOverlayStyle(style);
 
-    ImFontConfig font_config;
-    font_config.FontDataOwnedByAtlas = false;
-    io.Fonts->AddFontFromMemoryTTF(const_cast<unsigned char*>(tlg_font_ttf),
-                                   int(tlg_font_ttf_end - tlg_font_ttf), 18.0f, &font_config);
-    // A language pack in Japanese, Chinese, Korean, ...: DejaVu Sans lacks those characters, so a
+    // The menu font: Liberation Sans, a little heavier than its regular weight (RasterizerMultiply darkens the letters'
+    // soft edge pixels, at every size the overlay draws), then DejaVu Sans merged in for the signs Liberation Sans lacks.
+    {
+        ImFontConfig main_config;
+        main_config.FontDataOwnedByAtlas = false;
+        main_config.RasterizerMultiply = 1.25f;
+        io.Fonts->AddFontFromMemoryTTF(const_cast<unsigned char*>(tlg_menu_font_ttf),
+                                       int(tlg_menu_font_ttf_end - tlg_menu_font_ttf), 18.0f, &main_config);
+        ImFontConfig signs_config;
+        signs_config.FontDataOwnedByAtlas = false;
+        signs_config.MergeMode = true;
+        io.Fonts->AddFontFromMemoryTTF(const_cast<unsigned char*>(tlg_font_ttf), int(tlg_font_ttf_end - tlg_font_ttf),
+                                       18.0f, &signs_config);
+    }
+    // A language pack in Japanese, Chinese, Korean, ...: neither built-in font has those characters, so a
     // system font is merged in (ImGui 1.92 loads the characters it draws on demand). Without
     // such a pack too, for the Japanese title in the menu's heading (a Japanese font first).
-    door_font = nullptr;
     {
         bool merged = false;
         for (const auto& extra : TlgLang::ExtraFontCandidates()) {
@@ -2988,28 +3023,12 @@ static bool InitImGui(const Device& device, vk::Format format, u32 image_count) 
             if (io.Fonts->AddFontFromFileTTF(extra.path.c_str(), 18.0f, &merge_config)) {
                 std::fprintf(stderr, "[tlg] language pack font: %s (face %d)\n", extra.path.c_str(), extra.face);
                 merged = true;
-                // The PC Settings row font, with the same language pack font merged in.
-                ImFontConfig font_config;
-                font_config.FontDataOwnedByAtlas = false;
-                door_font = io.Fonts->AddFontFromMemoryTTF(const_cast<unsigned char*>(tlg_font_ttf),
-                                                           int(tlg_font_ttf_end - tlg_font_ttf), 18.0f,
-                                                           &font_config);
-                if (door_font) {
-                    io.Fonts->AddFontFromFileTTF(extra.path.c_str(), 18.0f, &merge_config);
-                }
                 break;
             }
         }
         cjk_font_merged = merged;
         if (!merged && TlgLang::NeedsExtraFont()) {
             std::fprintf(stderr, "[tlg] language pack font: none found, set TLG_LANG_FONT=<font file>\n");
-        }
-        if (!door_font) {
-            ImFontConfig font_config;
-            font_config.FontDataOwnedByAtlas = false;
-            door_font = io.Fonts->AddFontFromMemoryTTF(const_cast<unsigned char*>(tlg_font_ttf),
-                                                       int(tlg_font_ttf_end - tlg_font_ttf), 18.0f,
-                                                       &font_config);
         }
     }
 

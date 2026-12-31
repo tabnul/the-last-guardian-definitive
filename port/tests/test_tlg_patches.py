@@ -136,6 +136,7 @@ def resolution_elf(expected=True, guide=None):
                                (t.UI_SIZE, t.UI_SIZE_EXPECTED),
                                (t.GUIDE_SCALE, t.GUIDE_SCALE_EXPECTED),
                                (t.SUBTITLE_SCALE, t.SUBTITLE_SCALE_EXPECTED),
+                               (t.MENU_LAYER_SCALE, t.MENU_LAYER_SCALE_EXPECTED),
                                (t.GARLIC_SIZE, t.GARLIC_SIZE_EXPECTED),
                                (t.GARLIC_PRO_LEA, t.GARLIC_PRO_LEA_EXPECTED),
                                *t.GARLIC_PRO_CMOVES):
@@ -191,7 +192,11 @@ class ResolutionPatchTests(unittest.TestCase):
     def test_ultrawide_gets_hor_plus_and_a_wider_ui(self):
         writes = t.resolution_writes(resolution_elf(), (3840, 1600))
         offsets = {offset: data for offset, data, _ in writes}
-        self.assertEqual(len(writes), 6)
+        self.assertEqual(len(writes), 7)
+        # the menu layer's 16:9 area keeps its height and gets the frame's width share: x scale = y scale / aspect
+        sx, sy = struct.unpack('<2f', offsets[t.MENU_LAYER_SCALE - t.IMAGE_BASE])
+        self.assertAlmostEqual(sy, 2 / 1.08, places=5)
+        self.assertAlmostEqual(sx, 2 / 1.08 * 1600 / 3840, places=5)
         self.assertEqual(offsets[t.UI_SIZE - t.IMAGE_BASE], struct.pack('<4i', 2592, 1080, 2592, 1080))
         self.assertEqual(offsets[t.GUIDE_SCALE - t.IMAGE_BASE],
                          struct.pack('<4f', 1 / 2592, 1 / 1080, -32, 16 / 2592))
@@ -205,7 +210,13 @@ class ResolutionPatchTests(unittest.TestCase):
         self.assertEqual(len(t.resolution_writes(resolution_elf(), (1920, 1200))), 3)
         writes = t.resolution_writes(resolution_elf(), (1920, 1200), tall_ui=True)
         offsets = {offset: data for offset, data, _ in writes}
-        self.assertEqual(len(writes), 6)
+        self.assertEqual(len(writes), 7)
+        # the menu layer keeps its width and gets the frame's height share: y scale = x scale * aspect
+        sx, sy = struct.unpack('<2f', offsets[t.MENU_LAYER_SCALE - t.IMAGE_BASE])
+        self.assertAlmostEqual(sx, 2 / 1.92, places=5)
+        self.assertAlmostEqual(sy, 2 / 1.92 * 1920 / 1200, places=5)
+        self.assertNotIn(t.MENU_LAYER_SCALE - t.IMAGE_BASE,
+                         [o for o, _, _ in t.resolution_writes(resolution_elf(), (1920, 1200))])
         self.assertEqual(offsets[t.UI_SIZE - t.IMAGE_BASE], struct.pack('<4i', 1920, 1200, 1920, 1200))
         self.assertEqual(offsets[t.GUIDE_SCALE - t.IMAGE_BASE],
                          struct.pack('<4f', 1 / 1920, 1 / 1200, -32, 16 / 1920))

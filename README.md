@@ -546,6 +546,9 @@ Thanks to everyone whose work this builds on.
   DLLs loaded in the PS4 address range ([SpartanPort #1076](https://github.com/FelipePrado0/SpartanPort/pull/1076)).
 - [LibAtrac9](https://github.com/Thealexbarney/LibAtrac9) for audio, and
   [vgmstream](https://github.com/vgmstream/vgmstream) for the sound bank layout.
+- The in-game menu's letters: [Liberation Sans](https://github.com/liberationfonts/liberation-fonts)
+  (SIL Open Font License 1.1) and [DejaVu Sans](https://dejavu-fonts.github.io/) (Bitstream Vera license),
+  licences in `port/gpu/third_party/fonts`.
 - [4x-UltraSharp](https://huggingface.co/Kim2091/UltraSharp) by Kim2091 (CC BY-NC-SA 4.0), the
   default texture upscale model, and Microsoft's [DirectXTex](https://github.com/microsoft/DirectXTex).
 - NVIDIA DLSS, under the NVIDIA DLSS license.
