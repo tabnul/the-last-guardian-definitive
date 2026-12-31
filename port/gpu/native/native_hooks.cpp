@@ -459,7 +459,7 @@ bool EmitMidStub(Xbyak::CodeGenerator& c, Hook& hook, const u8* original, size_t
     c.test(rax, rax);
     c.jnz(take, Xbyak::CodeGenerator::T_NEAR);
     restore();
-    c.add(rsp, RedZone + Slot);
+    c.lea(rsp, ptr[rsp + (RedZone + Slot)]); // lea, not add: the interrupted code's flags stay as popfq restored them
     const bool fits = EmitDisplaced(c, resume - displaced, original, displaced, fixes);
     c.jmp(resume, Xbyak::CodeGenerator::T_NEAR);
     c.L(take);
