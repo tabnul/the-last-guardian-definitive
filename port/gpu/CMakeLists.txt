@@ -38,11 +38,6 @@ if (TLG_LTO)
         message(WARNING "LTO unavailable: ${tlg_ipo_error}")
     endif()
 endif()
-if (NOT TLG_PGO STREQUAL "off" AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-    # Clang names file-local functions in the profile after the source file, with its full path. Keep only
-    # the file name, or a build in any other folder (CI, another checkout) finds no profile for them.
-    add_compile_options("SHELL:-mllvm -static-func-strip-dirname-prefix=99")
-endif()
 if (TLG_PGO STREQUAL "generate" AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     # Clang (Windows, MSYS2 CLANG64): raw profiles TLG_PGO_DIR/default_*.profraw, merged with
     # llvm-profdata into TLG_PGO_DIR/tlggpu.profdata (build.sh does that).
