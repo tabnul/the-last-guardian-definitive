@@ -58,6 +58,8 @@ bool dlss_checked = false;
 int dlss_supported_file = -1;
 // dlss_fg_supported in tlg.ini: the game's last DLSS frame generation check, for the launcher (-1: none).
 int dlss_fg_supported_file = -1;
+// nvidia_reflex_supported in tlg.ini: the game's last NVIDIA Reflex check, for the launcher (-1: none).
+int nvidia_reflex_supported_file = -1;
 // ConfigureXessSupport ran / xess_supported in tlg.ini (-1: none), as for DLSS.
 bool xess_checked = false;
 int xess_supported_file = -1;
@@ -134,6 +136,9 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         return;
     } else if (key == "dlss_fg_supported") {
         dlss_fg_supported_file = i != 0;
+        return;
+    } else if (key == "nvidia_reflex_supported") {
+        nvidia_reflex_supported_file = i != 0;
         return;
     } else if (key == "fsr4_supported") {
         fsr4_supported_file = i != 0;
@@ -257,6 +262,9 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         v.frames_queued = TlgGraphics::ParseFramesQueued(value.empty() ? -1 : i);
     } else if (key == "frame_generation") {
         v.frame_generation = i >= 0 && i <= 2 ? i : 0;
+    } else if (key == "nvidia_reflex") {
+        // TLG_REFLEX's words too: 0 / off, 1 / on, boost
+        v.nvidia_reflex = value == "boost" ? 2 : value == "on" ? 1 : i >= 0 && i <= 2 ? i : 0;
     } else if (key == "slow_motion") {
         v.slow_motion = i == 1 ? 1 : 0;
     } else if (key == "trico_fur") {
@@ -529,6 +537,7 @@ void Load() {
         {switch_raw(TLG_MOD_MISCHIEF), "mod_mischief"},       {switch_raw(TLG_TRUST_METER), "trust_meter"},
         {switch_raw(TLG_COLOR_ADJUST), "color_adjust"},
         {switch_raw(TLG_HDR), "hdr"},                          {switch_raw(TLG_FG), "frame_generation"},
+        {switch_raw(TLG_REFLEX), "nvidia_reflex"},
         {switch_raw(TLG_SHADOW_LITE), "shadow_lite"}, {switch_raw(TLG_SHADOW_STAGGER), "shadow_stagger"},
         {switch_raw(TLG_SHADOW_SCALE), "shadow_scale"},       {switch_raw(TLG_ANISO), "aniso"},
         {switch_raw(TLG_SHADER_PREBUILD), "shader_prebuild"},
@@ -746,6 +755,15 @@ void ConfigureDlssFgSupport(bool available) {
     }
 }
 
+void ConfigureNvidiaReflexSupport(bool available) {
+    Get().nvidia_reflex_supported = int(available);
+    if (nvidia_reflex_supported_file != int(available)) {
+        // Only this line changes: the launcher greys its NVIDIA Reflex row out from it.
+        if (WriteKeys({{"nvidia_reflex_supported", std::to_string(int(available))}}))
+            nvidia_reflex_supported_file = available;
+    }
+}
+
 bool FrameGenerationBlocked() {
     const auto& v = Get();
     return TlgGraphics::EffectiveFps(v.fps_limit, v.applied_engine_fps) <= 30;
@@ -918,6 +936,7 @@ void Save() {
         std::fprintf(file, "resolution=%s\n", TlgGraphics::OutputSizes[v.resolution.load()].data());
     }
     std::fprintf(file, "frame_generation=%d\n", v.frame_generation.load());
+    std::fprintf(file, "nvidia_reflex=%d\n", v.nvidia_reflex.load());
     std::fprintf(file, "audio_device=%s\naudio_surround=%d\naudio_mute=%d\n", v.audio_device.Get().c_str(),
                  int(v.audio_surround.load()), int(v.audio_mute.load()));
     std::fprintf(file, "rumble=%d\n", int(v.rumble.load()));
@@ -976,6 +995,8 @@ void Save() {
         std::fprintf(file, "xess_supported=%d\n", xess_checked ? int(v.xess_supported.load()) : xess_supported_file);
     if (const int fg = v.dlss_fg_supported >= 0 ? v.dlss_fg_supported.load() : dlss_fg_supported_file; fg >= 0)
         std::fprintf(file, "dlss_fg_supported=%d\n", fg);
+    if (const int ll = v.nvidia_reflex_supported >= 0 ? v.nvidia_reflex_supported.load() : nvidia_reflex_supported_file; ll >= 0)
+        std::fprintf(file, "nvidia_reflex_supported=%d\n", ll);
     if (fsr4_supported_file >= 0) std::fprintf(file, "fsr4_supported=%d\n", fsr4_supported_file);
     if (!renderer_file.empty()) std::fprintf(file, "renderer=%s\n", renderer_file.c_str());
     std::fclose(file);

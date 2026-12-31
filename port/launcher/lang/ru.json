@@ -543,7 +543,14 @@
     "launcher.deck_sr2_edge_hint": "Автор — @thearturord, спасибо! Заставляет шаг прикрепления Трико ждать, пока игра не сбросит свою таблицу предметов, чтобы спящие рабочие потоки не могли изменить порядок. Используйте вместе с «Рабочие потоки спят при ожидании».",
     "launcher.classic_notice_title": "Arico Engine",
     "launcher.classic_notice": "Классического движка в порте больше нет. Теперь игра работает на Arico Engine. Остальные настройки остаются прежними.\n\nЕсли что-то выглядит неправильно или работает плохо, сообщите об этом, приложив лог, чтобы это можно было исправить. Последняя версия с классическим движком — {version}.",
-    "launcher.row_disabled": "отключено"
+    "launcher.row_disabled": "отключено",
+    "launcher.nvidia_reflex": "NVIDIA Reflex",
+    "launcher.nvidia_reflex_hint": "Игра ждёт ровно столько, чтобы не опережать видеокарту. Она считывает ваш ввод позже, поэтому картинка откликается быстрее. Вкл. + Boost также держит частоту видеокарты высокой. Только видеокарты NVIDIA. Остаётся включённым, пока работает генерация кадров DLSS, которой это нужно. Можно менять и в игре, сразу.",
+    "launcher.nvidia_reflex_off": "Выкл.",
+    "launcher.nvidia_reflex_on": "Вкл.",
+    "launcher.nvidia_reflex_boost": "Вкл. + Boost",
+    "launcher.nvidia_reflex_held": "Включено, пока работает генерация кадров DLSS: ей нужен NVIDIA Reflex. Ваш выбор действует, когда генерация кадров выключена.",
+    "launcher.nvidia_reflex_none": "Недоступно: игра не нашла NVIDIA Reflex на этой видеокарте или в этом драйвере."
   },
   "items": {
     "menu:sharpen": {
@@ -858,6 +865,15 @@
         "2": "Полностью",
         "3": "Полностью и светятся",
         "4": "Бледные"
+      }
+    },
+    "menu:nvidia_reflex": {
+      "name": "NVIDIA Reflex",
+      "what": "Игра ждёт ровно столько, чтобы не опережать видеокарту. Она считывает ваш ввод позже, поэтому картинка откликается быстрее. Вкл. + Boost также держит частоту видеокарты высокой. Только видеокарты NVIDIA. Остаётся включённым, пока работает генерация кадров DLSS, которой это нужно. Можно менять и в игре, сразу.",
+      "choices": {
+        "0": "Выкл.",
+        "1": "Вкл.",
+        "2": "Вкл. + Boost"
       }
     }
   },
@@ -1259,6 +1275,15 @@
     "TLG_RESOLUTION is set outside the game and wins at the next start:": "TLG_RESOLUTION задан вне игры и будет главнее при следующем запуске:",
     "Older release": "Старая версия",
     "The Arico Engine cannot run with this version of the game.\n\nUntil this is fixed you can play with an older release: %s is the last one with the Classic Engine.\n\nPlease report this, so it can be fixed: the Report button opens a form on GitHub.": "Arico Engine не работает с этой версией игры.\n\nПока это не исправлено, можно играть на более старой версии порта: %s — последняя с классическим движком.\n\nСообщите об этом, чтобы проблему можно было исправить: кнопка «Сообщить» открывает форму на GitHub.",
-    "Report": "Сообщить"
+    "Report": "Сообщить",
+    "On": "Вкл.",
+    "On + Boost": "Вкл. + Boost",
+    "The game waits just long enough that it does not run ahead of the graphics card: it reads your input later, so the picture answers sooner. On + Boost also keeps the card's clock up. Changes apply at once.": "Игра ждёт ровно столько, чтобы не опережать видеокарту: она считывает ваш ввод позже, поэтому картинка откликается быстрее. Вкл. + Boost также держит частоту видеокарты высокой. Изменения применяются сразу.",
+    "NVIDIA Reflex": "NVIDIA Reflex",
+    "Not available": "Недоступно",
+    "Not available here: it needs an NVIDIA graphics card and driver with NVIDIA Reflex.": "Здесь недоступно: нужна видеокарта NVIDIA и драйвер с NVIDIA Reflex.",
+    "On (frame generation)": "Вкл. (генерация кадров)",
+    "NVIDIA cards only.": "Только видеокарты NVIDIA.",
+    "On now: DLSS frame generation needs it and keeps it on. Your choice Off applies again when frame generation is off.": "Сейчас включено: генерации кадров DLSS это нужно, и она держит его включённым. Ваш выбор «Выкл.» снова действует, когда генерация кадров выключена."
   }
 }

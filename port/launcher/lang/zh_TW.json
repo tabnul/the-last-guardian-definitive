@@ -542,7 +542,14 @@
     "launcher.deck_sr2_edge_hint": "作者 @thearturord，感謝！讓 Trico 的掛接步驟等到遊戲重設其物品表之後再執行，使休眠的工作執行緒無法改變順序。請與「等待時工作執行緒休眠」一起使用。",
     "launcher.classic_notice_title": "Arico Engine",
     "launcher.classic_notice": "移植版已不再包含經典引擎。遊戲現在使用 Arico Engine 執行。你的其他設定保持不變。\n\n如果畫面不對或執行不佳，請附上記錄檔回報，以便修正。最後一個包含經典引擎的版本是 {version}。",
-    "launcher.row_disabled": "已停用"
+    "launcher.row_disabled": "已停用",
+    "launcher.nvidia_reflex": "NVIDIA Reflex",
+    "launcher.nvidia_reflex_hint": "遊戲只等待必要的時間，不跑在顯示卡前面。它較晚讀取你的輸入，因此畫面反應更快。開啟 + 加速還會讓顯示卡維持高時脈。僅限 NVIDIA 顯示卡。DLSS 幀生成執行時保持開啟，因為它需要此功能。也可以在遊戲中立即變更。",
+    "launcher.nvidia_reflex_off": "關閉",
+    "launcher.nvidia_reflex_on": "開啟",
+    "launcher.nvidia_reflex_boost": "開啟 + 加速",
+    "launcher.nvidia_reflex_held": "DLSS 幀生成執行時開啟：它需要 NVIDIA Reflex。幀生成關閉時你的選擇生效。",
+    "launcher.nvidia_reflex_none": "無法使用：遊戲在此顯示卡或驅動程式上沒有找到 NVIDIA Reflex。"
   },
   "items": {
     "menu:sharpen": {
@@ -857,6 +864,15 @@
         "2": "全身",
         "3": "全身並發光",
         "4": "淡化"
+      }
+    },
+    "menu:nvidia_reflex": {
+      "name": "NVIDIA Reflex",
+      "what": "遊戲只等待必要的時間，不跑在顯示卡前面。它較晚讀取你的輸入，因此畫面反應更快。開啟 + 加速還會讓顯示卡維持高時脈。僅限 NVIDIA 顯示卡。DLSS 幀生成執行時保持開啟，因為它需要此功能。也可以在遊戲中立即變更。",
+      "choices": {
+        "0": "關閉",
+        "1": "開啟",
+        "2": "開啟 + 加速"
       }
     }
   },
@@ -1263,6 +1279,15 @@
     "TLG_RESOLUTION is set outside the game and wins at the next start:": "TLG_RESOLUTION 在遊戲外設定，下次啟動時以它為準：",
     "Older release": "舊版本",
     "The Arico Engine cannot run with this version of the game.\n\nUntil this is fixed you can play with an older release: %s is the last one with the Classic Engine.\n\nPlease report this, so it can be fixed: the Report button opens a form on GitHub.": "Arico Engine 無法在此版本的遊戲上執行。\n\n在修正之前，可以使用較早的版本進行遊戲：%s 是最後一個包含經典引擎的版本。\n\n請回報此問題以便修正：「回報」按鈕會開啟 GitHub 上的表單。",
-    "Report": "回報"
+    "Report": "回報",
+    "On": "開啟",
+    "On + Boost": "開啟 + 加速",
+    "The game waits just long enough that it does not run ahead of the graphics card: it reads your input later, so the picture answers sooner. On + Boost also keeps the card's clock up. Changes apply at once.": "遊戲只等待必要的時間，不跑在顯示卡前面：它較晚讀取你的輸入，因此畫面反應更快。開啟 + 加速還會讓顯示卡維持高時脈。變更立即生效。",
+    "NVIDIA Reflex": "NVIDIA Reflex",
+    "Not available": "無法使用",
+    "Not available here: it needs an NVIDIA graphics card and driver with NVIDIA Reflex.": "此處無法使用：需要支援 NVIDIA Reflex 的 NVIDIA 顯示卡與驅動程式。",
+    "On (frame generation)": "開啟（幀生成）",
+    "NVIDIA cards only.": "僅限 NVIDIA 顯示卡。",
+    "On now: DLSS frame generation needs it and keeps it on. Your choice Off applies again when frame generation is off.": "現在開啟：DLSS 幀生成需要它並保持開啟。幀生成關閉後，你選擇的「關閉」會再次生效。"
   }
 }

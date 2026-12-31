@@ -537,7 +537,14 @@
     "launcher.classic_notice_title": "Arico Engine",
     "launcher.classic_notice": "クラシックエンジンはこの移植版から削除されました。ゲームは Arico Engine で動作するようになりました。ほかの設定はそのままです。\n\n表示がおかしい、または動作が重い場合は、修正できるよう、ログを添えて報告してください。クラシックエンジンを含む最後のバージョンは {version} です。",
     "launcher.row_disabled": "無効",
-    "launcher.old_version": "ゲームのバージョン {version}: アップデート 01.03 をインストールしてください。これがないとゲームは起動しません"
+    "launcher.old_version": "ゲームのバージョン {version}: アップデート 01.03 をインストールしてください。これがないとゲームは起動しません",
+    "launcher.nvidia_reflex": "NVIDIA Reflex",
+    "launcher.nvidia_reflex_hint": "グラフィックカードより先に進まないよう、ゲームが必要なだけ待ちます。入力を遅めに読み取るため、画面の反応が早くなります。オン + ブーストはカードのクロックも高く保ちます。NVIDIA カードのみ。DLSS フレーム生成の動作中は、それが必要とするためオンのままです。ゲーム内でもすぐに変更できます。",
+    "launcher.nvidia_reflex_off": "オフ",
+    "launcher.nvidia_reflex_on": "オン",
+    "launcher.nvidia_reflex_boost": "オン + ブースト",
+    "launcher.nvidia_reflex_held": "DLSS フレーム生成の動作中はオン: NVIDIA Reflex が必要です。選択はフレーム生成がオフのときに反映されます。",
+    "launcher.nvidia_reflex_none": "利用不可: このグラフィックカードまたはドライバーで NVIDIA Reflex が見つかりませんでした。"
   },
   "items": {
     "menu:sharpen": {
@@ -852,6 +859,15 @@
         "2": "全身",
         "3": "全身・発光",
         "4": "薄い"
+      }
+    },
+    "menu:nvidia_reflex": {
+      "name": "NVIDIA Reflex",
+      "what": "グラフィックカードより先に進まないよう、ゲームが必要なだけ待ちます。入力を遅めに読み取るため、画面の反応が早くなります。オン + ブーストはカードのクロックも高く保ちます。NVIDIA カードのみ。DLSS フレーム生成の動作中は、それが必要とするためオンのままです。ゲーム内でもすぐに変更できます。",
+      "choices": {
+        "0": "オフ",
+        "1": "オン",
+        "2": "オン + ブースト"
       }
     }
   },
@@ -1252,6 +1268,15 @@
     "TLG_RESOLUTION is set outside the game and wins at the next start:": "TLG_RESOLUTION がゲーム外で設定されており、次回起動時はそちらが優先されます:",
     "Older release": "以前のリリース",
     "The Arico Engine cannot run with this version of the game.\n\nUntil this is fixed you can play with an older release: %s is the last one with the Classic Engine.\n\nPlease report this, so it can be fixed: the Report button opens a form on GitHub.": "Arico Engineはこのバージョンのゲームでは動作しません。\n\n修正されるまでは、以前のリリースでプレイできます。クラシックエンジンを含む最後のリリースは %s です。\n\n修正できるよう、この問題を報告してください。「報告」ボタンでGitHubのフォームが開きます。",
-    "Report": "報告"
+    "Report": "報告",
+    "On": "オン",
+    "On + Boost": "オン + ブースト",
+    "The game waits just long enough that it does not run ahead of the graphics card: it reads your input later, so the picture answers sooner. On + Boost also keeps the card's clock up. Changes apply at once.": "グラフィックカードより先に進まないよう、ゲームが必要なだけ待ちます。入力を遅めに読み取るため、画面の反応が早くなります。オン + ブーストはカードのクロックも高く保ちます。変更はすぐに反映されます。",
+    "NVIDIA Reflex": "NVIDIA Reflex",
+    "Not available": "利用不可",
+    "Not available here: it needs an NVIDIA graphics card and driver with NVIDIA Reflex.": "ここでは利用できません: NVIDIA Reflex 対応の NVIDIA グラフィックカードとドライバーが必要です。",
+    "On (frame generation)": "オン (フレーム生成)",
+    "NVIDIA cards only.": "NVIDIA カードのみ。",
+    "On now: DLSS frame generation needs it and keeps it on. Your choice Off applies again when frame generation is off.": "現在オン: DLSS フレーム生成が必要とするため、オンのままです。オフの選択はフレーム生成をオフにすると再び有効になります。"
   }
 }

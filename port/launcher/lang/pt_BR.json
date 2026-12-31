@@ -535,7 +535,14 @@
     "launcher.classic_notice_title": "Arico Engine",
     "launcher.classic_notice": "O motor clássico não faz mais parte do port. O jogo agora roda com a Arico Engine. Suas outras configurações continuam como estavam.\n\nSe algo parecer errado ou rodar mal, relate o problema com o log para que possa ser corrigido. A última versão com o motor clássico é a {version}.",
     "launcher.row_disabled": "desativado",
-    "launcher.old_version": "Versão do jogo {version}: instale a atualização 01.03, o jogo não inicia sem ela"
+    "launcher.old_version": "Versão do jogo {version}: instale a atualização 01.03, o jogo não inicia sem ela",
+    "launcher.nvidia_reflex": "NVIDIA Reflex",
+    "launcher.nvidia_reflex_hint": "O jogo espera só o necessário para não correr à frente da placa de vídeo. Ele lê seus comandos mais tarde, então a imagem responde mais rápido. Ligado + Boost também mantém o clock da placa alto. Só placas NVIDIA. Fica ligado enquanto a geração de quadros DLSS roda, pois ela precisa dele. Também pode ser mudado no jogo, na hora.",
+    "launcher.nvidia_reflex_off": "Desligado",
+    "launcher.nvidia_reflex_on": "Ligado",
+    "launcher.nvidia_reflex_boost": "Ligado + Boost",
+    "launcher.nvidia_reflex_held": "Ligado enquanto a geração de quadros DLSS roda: ela precisa do NVIDIA Reflex. Sua escolha vale quando a geração de quadros estiver desligada.",
+    "launcher.nvidia_reflex_none": "Indisponível: o jogo não encontrou NVIDIA Reflex nesta placa de vídeo ou driver."
   },
   "items": {
     "menu:sharpen": {
@@ -850,6 +857,15 @@
         "2": "Completas",
         "3": "Completas e brilhantes",
         "4": "Desbotadas"
+      }
+    },
+    "menu:nvidia_reflex": {
+      "name": "NVIDIA Reflex",
+      "what": "O jogo espera só o necessário para não correr à frente da placa de vídeo. Ele lê seus comandos mais tarde, então a imagem responde mais rápido. Ligado + Boost também mantém o clock da placa alto. Só placas NVIDIA. Fica ligado enquanto a geração de quadros DLSS roda, pois ela precisa dele. Também pode ser mudado no jogo, na hora.",
+      "choices": {
+        "0": "Desligado",
+        "1": "Ligado",
+        "2": "Ligado + Boost"
       }
     }
   },
@@ -1246,6 +1262,15 @@
     "TLG_RESOLUTION is set outside the game and wins at the next start:": "TLG_RESOLUTION está definido fora do jogo e vale no próximo início:",
     "Older release": "Versão anterior",
     "The Arico Engine cannot run with this version of the game.\n\nUntil this is fixed you can play with an older release: %s is the last one with the Classic Engine.\n\nPlease report this, so it can be fixed: the Report button opens a form on GitHub.": "O Arico Engine não funciona com esta versão do jogo.\n\nAté isso ser corrigido, você pode jogar com uma versão anterior do port: %s é a última com o motor clássico.\n\nRelate isso para que possa ser corrigido: o botão \"Relatar\" abre um formulário no GitHub.",
-    "Report": "Relatar"
+    "Report": "Relatar",
+    "On": "Ligado",
+    "On + Boost": "Ligado + Boost",
+    "The game waits just long enough that it does not run ahead of the graphics card: it reads your input later, so the picture answers sooner. On + Boost also keeps the card's clock up. Changes apply at once.": "O jogo espera só o necessário para não correr à frente da placa de vídeo: ele lê seus comandos mais tarde, então a imagem responde mais rápido. Ligado + Boost também mantém o clock da placa alto. As mudanças valem na hora.",
+    "NVIDIA Reflex": "NVIDIA Reflex",
+    "Not available": "Indisponível",
+    "Not available here: it needs an NVIDIA graphics card and driver with NVIDIA Reflex.": "Indisponível aqui: precisa de uma placa de vídeo NVIDIA e de um driver com NVIDIA Reflex.",
+    "On (frame generation)": "Ligado (geração de quadros)",
+    "NVIDIA cards only.": "Só placas NVIDIA.",
+    "On now: DLSS frame generation needs it and keeps it on. Your choice Off applies again when frame generation is off.": "Ligado agora: a geração de quadros DLSS precisa dele e o mantém ligado. Sua escolha Desligado volta a valer quando a geração de quadros estiver desligada."
   }
 }

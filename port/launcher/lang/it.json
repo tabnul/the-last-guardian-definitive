@@ -542,7 +542,14 @@
     "launcher.deck_sr2_edge_hint": "Di @thearturord, grazie! Fa aspettare il passo di aggancio di Trico finché il gioco non ha azzerato la sua tabella degli oggetti, così i worker addormentati non possono cambiare l'ordine. Da usare insieme a «I worker dormono durante l'attesa».",
     "launcher.classic_notice_title": "Arico Engine",
     "launcher.classic_notice": "Il motore classico non fa più parte del port. Il gioco ora usa Arico Engine. Le altre impostazioni restano com'erano.\n\nSe qualcosa si vede male o va lento, segnalalo con il log, così può essere corretto. L'ultima versione con il motore classico è la {version}.",
-    "launcher.row_disabled": "disattivato"
+    "launcher.row_disabled": "disattivato",
+    "launcher.nvidia_reflex": "NVIDIA Reflex",
+    "launcher.nvidia_reflex_hint": "Il gioco attende quanto basta per non correre avanti rispetto alla scheda video. Legge i tuoi comandi più tardi, così l'immagine risponde prima. Sì + Boost mantiene anche alta la frequenza della scheda. Solo schede NVIDIA. Resta attivo finché è in funzione la generazione di frame DLSS, che ne ha bisogno. Si può cambiare anche nel gioco, subito.",
+    "launcher.nvidia_reflex_off": "No",
+    "launcher.nvidia_reflex_on": "Sì",
+    "launcher.nvidia_reflex_boost": "Sì + Boost",
+    "launcher.nvidia_reflex_held": "Attivo finché è in funzione la generazione di frame DLSS: le serve NVIDIA Reflex. La tua scelta vale quando la generazione di frame è spenta.",
+    "launcher.nvidia_reflex_none": "Non disponibile: il gioco non ha trovato NVIDIA Reflex su questa scheda video o driver."
   },
   "items": {
     "menu:sharpen": {
@@ -857,6 +864,15 @@
         "2": "Completi",
         "3": "Completi e luminosi",
         "4": "Sbiaditi"
+      }
+    },
+    "menu:nvidia_reflex": {
+      "name": "NVIDIA Reflex",
+      "what": "Il gioco attende quanto basta per non correre avanti rispetto alla scheda video. Legge i tuoi comandi più tardi, così l'immagine risponde prima. Sì + Boost mantiene anche alta la frequenza della scheda. Solo schede NVIDIA. Resta attivo finché è in funzione la generazione di frame DLSS, che ne ha bisogno. Si può cambiare anche nel gioco, subito.",
+      "choices": {
+        "0": "No",
+        "1": "Sì",
+        "2": "Sì + Boost"
       }
     }
   },
@@ -1263,6 +1279,15 @@
     "TLG_RESOLUTION is set outside the game and wins at the next start:": "TLG_RESOLUTION è impostato fuori dal gioco e vale al prossimo avvio:",
     "Older release": "Vers. precedente",
     "The Arico Engine cannot run with this version of the game.\n\nUntil this is fixed you can play with an older release: %s is the last one with the Classic Engine.\n\nPlease report this, so it can be fixed: the Report button opens a form on GitHub.": "Arico Engine non funziona con questa versione del gioco.\n\nFinché non viene risolto puoi giocare con una versione precedente del port: %s è l'ultima con il motore classico.\n\nSegnalalo, così può essere risolto: il pulsante «Segnala» apre un modulo su GitHub.",
-    "Report": "Segnala"
+    "Report": "Segnala",
+    "On": "Sì",
+    "On + Boost": "Sì + Boost",
+    "The game waits just long enough that it does not run ahead of the graphics card: it reads your input later, so the picture answers sooner. On + Boost also keeps the card's clock up. Changes apply at once.": "Il gioco attende quanto basta per non correre avanti rispetto alla scheda video: legge i tuoi comandi più tardi, così l'immagine risponde prima. Sì + Boost mantiene anche alta la frequenza della scheda. Le modifiche valgono subito.",
+    "NVIDIA Reflex": "NVIDIA Reflex",
+    "Not available": "Non disponibile",
+    "Not available here: it needs an NVIDIA graphics card and driver with NVIDIA Reflex.": "Non disponibile qui: serve una scheda video NVIDIA e un driver con NVIDIA Reflex.",
+    "On (frame generation)": "Sì (generazione di frame)",
+    "NVIDIA cards only.": "Solo schede NVIDIA.",
+    "On now: DLSS frame generation needs it and keeps it on. Your choice Off applies again when frame generation is off.": "Attivo ora: la generazione di frame DLSS ne ha bisogno e lo tiene attivo. La tua scelta No torna a valere quando la generazione di frame è spenta."
   }
 }

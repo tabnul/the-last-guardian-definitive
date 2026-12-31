@@ -542,7 +542,14 @@
     "launcher.deck_sr2_edge_hint": "Автор — @thearturord, дякуємо! Змушує крок прикріплення Тріко чекати, доки гра не скине свою таблицю предметів, щоб сплячі робочі потоки не могли змінити порядок. Використовуйте разом із «Робочі потоки сплять під час очікування».",
     "launcher.classic_notice_title": "Arico Engine",
     "launcher.classic_notice": "Класичного рушія в порті більше немає. Тепер гра працює на Arico Engine. Інші налаштування лишаються такими, як були.\n\nЯкщо щось виглядає неправильно або працює погано, повідомте про це разом із логом, щоб це можна було виправити. Остання версія з класичним рушієм — {version}.",
-    "launcher.row_disabled": "вимкнено"
+    "launcher.row_disabled": "вимкнено",
+    "launcher.nvidia_reflex": "NVIDIA Reflex",
+    "launcher.nvidia_reflex_hint": "Гра чекає рівно стільки, щоб не випереджати відеокарту. Вона зчитує ваше введення пізніше, тож картинка відгукується швидше. Увімк. + Boost також тримає частоту відеокарти високою. Лише відеокарти NVIDIA. Лишається увімкненим, поки працює генерація кадрів DLSS, якій це потрібно. Можна змінити й у грі, одразу.",
+    "launcher.nvidia_reflex_off": "Вимк.",
+    "launcher.nvidia_reflex_on": "Увімк.",
+    "launcher.nvidia_reflex_boost": "Увімк. + Boost",
+    "launcher.nvidia_reflex_held": "Увімкнено, поки працює генерація кадрів DLSS: їй потрібен NVIDIA Reflex. Ваш вибір діє, коли генерацію кадрів вимкнено.",
+    "launcher.nvidia_reflex_none": "Недоступно: гра не знайшла NVIDIA Reflex на цій відеокарті або в цьому драйвері."
   },
   "items": {
     "menu:sharpen": {
@@ -857,6 +864,15 @@
         "2": "Повністю",
         "3": "Повністю і світяться",
         "4": "Бліді"
+      }
+    },
+    "menu:nvidia_reflex": {
+      "name": "NVIDIA Reflex",
+      "what": "Гра чекає рівно стільки, щоб не випереджати відеокарту. Вона зчитує ваше введення пізніше, тож картинка відгукується швидше. Увімк. + Boost також тримає частоту відеокарти високою. Лише відеокарти NVIDIA. Лишається увімкненим, поки працює генерація кадрів DLSS, якій це потрібно. Можна змінити й у грі, одразу.",
+      "choices": {
+        "0": "Вимк.",
+        "1": "Увімк.",
+        "2": "Увімк. + Boost"
       }
     }
   },
@@ -1263,6 +1279,15 @@
     "TLG_RESOLUTION is set outside the game and wins at the next start:": "TLG_RESOLUTION задано поза грою, і воно діятиме при наступному запуску:",
     "Older release": "Старіша версія",
     "The Arico Engine cannot run with this version of the game.\n\nUntil this is fixed you can play with an older release: %s is the last one with the Classic Engine.\n\nPlease report this, so it can be fixed: the Report button opens a form on GitHub.": "Arico Engine не працює з цією версією гри.\n\nДоки це не виправлено, можна грати на старішій версії порту: %s — остання з класичним рушієм.\n\nПовідомте про це, щоб проблему можна було виправити: кнопка «Повідомити» відкриває форму на GitHub.",
-    "Report": "Повідомити"
+    "Report": "Повідомити",
+    "On": "Увімк.",
+    "On + Boost": "Увімк. + Boost",
+    "The game waits just long enough that it does not run ahead of the graphics card: it reads your input later, so the picture answers sooner. On + Boost also keeps the card's clock up. Changes apply at once.": "Гра чекає рівно стільки, щоб не випереджати відеокарту: вона зчитує ваше введення пізніше, тож картинка відгукується швидше. Увімк. + Boost також тримає частоту відеокарти високою. Зміни діють одразу.",
+    "NVIDIA Reflex": "NVIDIA Reflex",
+    "Not available": "Недоступно",
+    "Not available here: it needs an NVIDIA graphics card and driver with NVIDIA Reflex.": "Тут недоступно: потрібна відеокарта NVIDIA і драйвер з NVIDIA Reflex.",
+    "On (frame generation)": "Увімк. (генерація кадрів)",
+    "NVIDIA cards only.": "Лише відеокарти NVIDIA.",
+    "On now: DLSS frame generation needs it and keeps it on. Your choice Off applies again when frame generation is off.": "Зараз увімкнено: генерації кадрів DLSS це потрібно, і вона тримає його увімкненим. Ваш вибір «Вимк.» знову діє, коли генерацію кадрів вимкнено."
   }
 }

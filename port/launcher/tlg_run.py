@@ -268,7 +268,6 @@ def tall_ui_canvas(line):
 
 
 DEFAULT_SETTINGS = {
-    'reflex': 'auto',              # NVIDIA Reflex (TLG_REFLEX): auto (on with DLSS frame generation) | on | boost | off
     # Source tree: the merged game view and the console modules of ~/decomp. Package: the player
     # picks the game folder; libSceNgs2.sprx goes in system_lib/ next to the executable.
     'game_dir': '' if FROZEN else str(REPO_DIR / 'game' / 'CUSA03627'),
@@ -419,7 +418,29 @@ def load_settings():
         settings['menu_confirm'] = ini['menu_confirm']
     take_menu_resolution(settings, ini)
     keep_trophy_key(settings, ini)
+    take_reflex_row(settings, ini)
     return settings
+
+
+# NVIDIA Reflex: tlg.ini nvidia_reflex, shared with the in-game menu. 0 off, 1 on,
+# 2 on with the driver's clock boost; on in any case while DLSS frame generation runs.
+NVIDIA_REFLEX = ('0', '1', '2')
+
+
+def take_reflex_row(settings, ini):
+    """Older launchers kept an NVIDIA Reflex row in settings.json (reflex: auto | on | boost | off).
+    It is the NVIDIA Reflex setting in tlg.ini now, shared with the in-game menu: an On or Boost pick
+    moves there once (auto and off are the default, Off), and the old key goes."""
+    if 'reflex' not in settings:
+        return
+    value = {'on': '1', 'boost': '2'}.get(str(settings['reflex']))
+    try:
+        if value and 'nvidia_reflex' not in ini:
+            update_ini(user_dir() / 'tlg.ini', {'nvidia_reflex': value})
+        del settings['reflex']
+        save_settings(settings)
+    except OSError:
+        pass   # a folder that cannot be written: the next start tries again
 
 
 def take_menu_resolution(settings, ini):
@@ -1175,13 +1196,6 @@ def backend_aa_env(settings, ini):
     return env
 
 
-def reflex_env(settings):
-    """The launcher's Reflex row (arico/output/vkb_reflex.h, TLG_REFLEX): auto sets nothing (the
-    backend runs Reflex while DLSS frame generation runs), on = 1, boost, off = 0 (not even asked for at device creation)."""
-    value = {'on': '1', 'boost': 'boost', 'off': '0'}.get(str(settings.get('reflex', 'auto')))
-    return {'TLG_REFLEX': value} if value else {}
-
-
 def gpu_card(settings=None):
     """(vendor, device, name) of the card the game will use (the GPU choice, else the game's own pick):
     out/tlg-gpu-capabilities --card. None when the tool is missing or fails."""
@@ -1353,8 +1367,6 @@ def build_env(settings, extra=None):
         env.pop('TLG_RENDER_RESOLUTION', None)
     # the Video page's anti-aliasing / frame generation (TLG_VKB_AA / TLG_VKB_FG set outside win)
     for key, value in backend_aa_env(settings, read_ini(user_dir() / 'tlg.ini')).items():
-        env.setdefault(key, value)
-    for key, value in reflex_env(settings).items():   # the Reflex row (TLG_REFLEX set outside wins)
         env.setdefault(key, value)
     if extra:
         env.update(extra)

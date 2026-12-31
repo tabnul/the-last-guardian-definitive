@@ -542,7 +542,14 @@
     "launcher.deck_sr2_edge_hint": "Autor: @thearturord, dzięki! Każe krokowi doczepiania Trico czekać, aż gra zresetuje swoją tabelę obiektów, żeby śpiące wątki robocze nie mogły zmienić kolejności. Używaj razem z „Wątki robocze śpią podczas czekania”.",
     "launcher.classic_notice_title": "Arico Engine",
     "launcher.classic_notice": "Silnik klasyczny nie jest już częścią portu. Gra działa teraz na Arico Engine. Pozostałe ustawienia zostają bez zmian.\n\nJeśli coś wygląda źle lub działa wolno, zgłoś to razem z logiem, aby można było to naprawić. Ostatnia wersja z silnikiem klasycznym to {version}.",
-    "launcher.row_disabled": "wyłączone"
+    "launcher.row_disabled": "wyłączone",
+    "launcher.nvidia_reflex": "NVIDIA Reflex",
+    "launcher.nvidia_reflex_hint": "Gra czeka dokładnie tyle, by nie wyprzedzać karty graficznej. Odczytuje twoje sterowanie później, więc obraz reaguje szybciej. Wł. + Boost dodatkowo utrzymuje wysokie taktowanie karty. Tylko karty NVIDIA. Pozostaje włączone, gdy działa generowanie klatek DLSS, które go potrzebuje. Można też zmienić w grze, od razu.",
+    "launcher.nvidia_reflex_off": "Wył.",
+    "launcher.nvidia_reflex_on": "Wł.",
+    "launcher.nvidia_reflex_boost": "Wł. + Boost",
+    "launcher.nvidia_reflex_held": "Włączone, gdy działa generowanie klatek DLSS: potrzebuje ono NVIDIA Reflex. Twój wybór zadziała, gdy generowanie klatek będzie wyłączone.",
+    "launcher.nvidia_reflex_none": "Niedostępne: gra nie znalazła NVIDIA Reflex na tej karcie graficznej lub w tym sterowniku."
   },
   "items": {
     "menu:sharpen": {
@@ -857,6 +864,15 @@
         "2": "Pełne",
         "3": "Pełne i świecące",
         "4": "Wyblakłe"
+      }
+    },
+    "menu:nvidia_reflex": {
+      "name": "NVIDIA Reflex",
+      "what": "Gra czeka dokładnie tyle, by nie wyprzedzać karty graficznej. Odczytuje twoje sterowanie później, więc obraz reaguje szybciej. Wł. + Boost dodatkowo utrzymuje wysokie taktowanie karty. Tylko karty NVIDIA. Pozostaje włączone, gdy działa generowanie klatek DLSS, które go potrzebuje. Można też zmienić w grze, od razu.",
+      "choices": {
+        "0": "Wył.",
+        "1": "Wł.",
+        "2": "Wł. + Boost"
       }
     }
   },
@@ -1263,6 +1279,15 @@
     "TLG_RESOLUTION is set outside the game and wins at the next start:": "TLG_RESOLUTION jest ustawione poza grą i wygrywa przy następnym starcie:",
     "Older release": "Starsza wersja",
     "The Arico Engine cannot run with this version of the game.\n\nUntil this is fixed you can play with an older release: %s is the last one with the Classic Engine.\n\nPlease report this, so it can be fixed: the Report button opens a form on GitHub.": "Arico Engine nie działa z tą wersją gry.\n\nDo czasu naprawy możesz grać na starszej wersji portu: %s to ostatnia z silnikiem klasycznym.\n\nZgłoś to, aby można było to naprawić: przycisk „Zgłoś” otwiera formularz na GitHubie.",
-    "Report": "Zgłoś"
+    "Report": "Zgłoś",
+    "On": "Wł.",
+    "On + Boost": "Wł. + Boost",
+    "The game waits just long enough that it does not run ahead of the graphics card: it reads your input later, so the picture answers sooner. On + Boost also keeps the card's clock up. Changes apply at once.": "Gra czeka dokładnie tyle, by nie wyprzedzać karty graficznej: odczytuje twoje sterowanie później, więc obraz reaguje szybciej. Wł. + Boost dodatkowo utrzymuje wysokie taktowanie karty. Zmiany działają od razu.",
+    "NVIDIA Reflex": "NVIDIA Reflex",
+    "Not available": "Niedostępne",
+    "Not available here: it needs an NVIDIA graphics card and driver with NVIDIA Reflex.": "Niedostępne tutaj: wymaga karty graficznej NVIDIA i sterownika z NVIDIA Reflex.",
+    "On (frame generation)": "Wł. (generowanie klatek)",
+    "NVIDIA cards only.": "Tylko karty NVIDIA.",
+    "On now: DLSS frame generation needs it and keeps it on. Your choice Off applies again when frame generation is off.": "Teraz włączone: generowanie klatek DLSS go potrzebuje i utrzymuje włączone. Twój wybór Wył. zadziała znowu, gdy generowanie klatek będzie wyłączone."
   }
 }

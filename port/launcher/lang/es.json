@@ -537,7 +537,14 @@
     "launcher.classic_notice_title": "Arico Engine",
     "launcher.classic_notice": "El motor clásico ya no forma parte del port. El juego funciona ahora con Arico Engine. El resto de tus ajustes se quedan como estaban.\n\nSi algo se ve mal o va lento, informa del problema con el registro para que se pueda corregir. La última versión con el motor clásico es {version}.",
     "launcher.row_disabled": "desactivado",
-    "launcher.old_version": "Versión del juego {version}: instala la actualización 01.03, el juego no se inicia sin ella"
+    "launcher.old_version": "Versión del juego {version}: instala la actualización 01.03, el juego no se inicia sin ella",
+    "launcher.nvidia_reflex": "NVIDIA Reflex",
+    "launcher.nvidia_reflex_hint": "El juego espera justo lo necesario para no adelantarse a la tarjeta gráfica. Lee tu entrada más tarde, así la imagen responde antes. Activado + Boost además mantiene alta la frecuencia de la tarjeta. Solo tarjetas NVIDIA. Sigue activado mientras funciona la generación de fotogramas DLSS, que lo necesita. También se puede cambiar en el juego, al instante.",
+    "launcher.nvidia_reflex_off": "Desactivado",
+    "launcher.nvidia_reflex_on": "Activado",
+    "launcher.nvidia_reflex_boost": "Activado + Boost",
+    "launcher.nvidia_reflex_held": "Activado mientras funciona la generación de fotogramas DLSS: necesita NVIDIA Reflex. Tu elección se aplica cuando la generación de fotogramas está desactivada.",
+    "launcher.nvidia_reflex_none": "No disponible: el juego no encontró NVIDIA Reflex en esta tarjeta gráfica o controlador."
   },
   "items": {
     "menu:sharpen": {
@@ -852,6 +859,15 @@
         "2": "Completos",
         "3": "Completos y brillantes",
         "4": "Desvanecidos"
+      }
+    },
+    "menu:nvidia_reflex": {
+      "name": "NVIDIA Reflex",
+      "what": "El juego espera justo lo necesario para no adelantarse a la tarjeta gráfica. Lee tu entrada más tarde, así la imagen responde antes. Activado + Boost además mantiene alta la frecuencia de la tarjeta. Solo tarjetas NVIDIA. Sigue activado mientras funciona la generación de fotogramas DLSS, que lo necesita. También se puede cambiar en el juego, al instante.",
+      "choices": {
+        "0": "Desactivado",
+        "1": "Activado",
+        "2": "Activado + Boost"
       }
     }
   },
@@ -1252,6 +1268,15 @@
     "TLG_RESOLUTION is set outside the game and wins at the next start:": "TLG_RESOLUTION está definido fuera del juego y manda en el próximo inicio:",
     "Older release": "Versión anterior",
     "The Arico Engine cannot run with this version of the game.\n\nUntil this is fixed you can play with an older release: %s is the last one with the Classic Engine.\n\nPlease report this, so it can be fixed: the Report button opens a form on GitHub.": "Arico Engine no funciona con esta versión del juego.\n\nHasta que se arregle puedes jugar con una versión anterior del port: %s es la última con el motor clásico.\n\nInforma de ello para que se pueda arreglar: el botón «Informar» abre un formulario en GitHub.",
-    "Report": "Informar"
+    "Report": "Informar",
+    "On": "Activado",
+    "On + Boost": "Activado + Boost",
+    "The game waits just long enough that it does not run ahead of the graphics card: it reads your input later, so the picture answers sooner. On + Boost also keeps the card's clock up. Changes apply at once.": "El juego espera justo lo necesario para no adelantarse a la tarjeta gráfica: lee tu entrada más tarde, así la imagen responde antes. Activado + Boost además mantiene alta la frecuencia de la tarjeta. Los cambios se aplican al instante.",
+    "NVIDIA Reflex": "NVIDIA Reflex",
+    "Not available": "No disponible",
+    "Not available here: it needs an NVIDIA graphics card and driver with NVIDIA Reflex.": "No disponible aquí: necesita una tarjeta gráfica NVIDIA y un controlador con NVIDIA Reflex.",
+    "On (frame generation)": "Activado (generación de fotogramas)",
+    "NVIDIA cards only.": "Solo tarjetas NVIDIA.",
+    "On now: DLSS frame generation needs it and keeps it on. Your choice Off applies again when frame generation is off.": "Activado ahora: la generación de fotogramas DLSS lo necesita y lo mantiene activado. Tu elección Desactivado vuelve a aplicarse cuando la generación de fotogramas está desactivada."
   }
 }

@@ -342,6 +342,15 @@ TEXT = {
                 "FSR is not tied to one brand. Not at 30 FPS. With VSync on, the screen's refresh rate must be at least twice "
                 "the game's frame rate."),
     'fg_blocked': 'Off: the game runs at 30 FPS (frame rate or frame rate limit), too low for frame generation. Your choice comes back at a higher frame rate.',
+    'nvidia_reflex': 'NVIDIA Reflex',
+    'nvidia_reflex_hint': ('The game waits just long enough that it does not run ahead of the graphics card. It reads your input '
+                         'later, so the picture answers sooner. On + Boost also keeps the card\'s clock up. NVIDIA cards only. Stays on while '
+                         'DLSS frame generation runs, which needs it. Can also be changed in the game, at once.'),
+    'nvidia_reflex_off': 'Off',
+    'nvidia_reflex_on': 'On',
+    'nvidia_reflex_boost': 'On + Boost',
+    'nvidia_reflex_held': 'On while DLSS frame generation runs: it needs NVIDIA Reflex. Your choice applies when frame generation is off.',
+    'nvidia_reflex_none': 'Not available: the game found no NVIDIA Reflex on this graphics card or driver.',
     'aa_no_dlss': 'No DLSS on this GPU: it runs as FSR 3.1',
     'aa_no_fsr4': 'This GPU cannot run FSR 4: it runs as FSR 3.1',
     'aa_no_xess': 'XeSS is not available here (Windows only, needs libxess.dll): it runs as FSR 3.1',
@@ -739,6 +748,25 @@ def fg_shown(settings, ini):
     """The mode the row shows and the game runs: Off while blocked or without the card for it."""
     stored = fg_mode_of(ini)
     return 0 if fg_blocked(settings, ini) or stored not in fg_modes(ini) else stored
+
+
+NVIDIA_REFLEX_KEYS = ('nvidia_reflex_off', 'nvidia_reflex_on', 'nvidia_reflex_boost')
+
+
+def nvidia_reflex_of(ini):
+    """The NVIDIA Reflex choice in tlg.ini (0 off, 1 on, 2 on + boost; tlg_run.NVIDIA_REFLEX)."""
+    value = ini.get('nvidia_reflex', '0')
+    return int(value) if value in tlg_run.NVIDIA_REFLEX else 0
+
+
+def nvidia_reflex_unsupported(ini):
+    # The game writes its NVIDIA Reflex check (nvidia_reflex_supported) once the graphics card is known.
+    return ini.get('nvidia_reflex_supported') == '0'
+
+
+def nvidia_reflex_held(settings, ini):
+    """Off is chosen but DLSS frame generation will run, and it keeps NVIDIA Reflex on."""
+    return nvidia_reflex_of(ini) == 0 and fg_shown(settings, ini) == 1
 
 
 def dlss_unsupported(ini):
@@ -2081,6 +2109,33 @@ class Launcher:
             self.fg_note.grid()
         else:
             self.fg_note.grid_remove()
+        if getattr(self, 'nvidia_reflex_box', None):  # its note follows frame generation
+            self.update_nvidia_reflex(ini)
+
+    def update_nvidia_reflex(self, ini=None):
+        """The NVIDIA Reflex row: greyed out with the reason on a card without NVIDIA Reflex; a note
+        while DLSS frame generation keeps it on whatever the choice."""
+        if ini is None:
+            ini = tlg_run.read_ini(tlg_run.USER_DIR / 'tlg.ini')
+        # Off while unavailable (what runs), as the Frame generation row; tlg.ini keeps the choice
+        self.nvidia_reflex_box.current(0 if nvidia_reflex_unsupported(ini) else nvidia_reflex_of(ini))
+        if nvidia_reflex_unsupported(ini):
+            self.nvidia_reflex_box.configure(state='disabled')
+            self.nvidia_reflex_note.configure(text=self.t('nvidia_reflex_none'))
+            self.nvidia_reflex_note.grid()
+        else:
+            self.nvidia_reflex_box.configure(state='readonly')
+            if nvidia_reflex_held(self.settings, ini):
+                self.nvidia_reflex_note.configure(text=self.t('nvidia_reflex_held'))
+                self.nvidia_reflex_note.grid()
+            else:
+                self.nvidia_reflex_note.grid_remove()
+
+    def nvidia_reflex_picked(self):
+        tlg_run.USER_DIR.mkdir(parents=True, exist_ok=True)
+        tlg_run.update_ini(tlg_run.USER_DIR / 'tlg.ini', {'nvidia_reflex': max(self.nvidia_reflex_box.current(), 0)})
+        self.ini_stamp = self.ini_files_stamp()  # our own write: nothing to reload
+        self.update_nvidia_reflex()
 
     def update_aa_note(self, ini):
         # DLSS or FSR 4 stays the choice in tlg.ini; the game runs FSR 3.1 while the card lacks it.
@@ -2560,6 +2615,15 @@ class Launcher:
         self.fg_note = ttk.Label(video, text=self.t('fg_blocked'), foreground=MUTED, wraplength=320)
         self.fg_note.grid(row=15, column=0, columnspan=2, sticky='w')
         self.update_fg(ini)
+        ttk.Label(video, text=self.t('nvidia_reflex')).grid(row=16, column=0, sticky='w', pady=(6, 0))
+        self.nvidia_reflex_box = ttk.Combobox(video, state='readonly', width=20,
+                                            values=[self.t(key) for key in NVIDIA_REFLEX_KEYS])
+        self.nvidia_reflex_box.grid(row=16, column=1, sticky='w', padx=6, pady=(6, 2))
+        self.nvidia_reflex_box.bind('<<ComboboxSelected>>', lambda _: self.nvidia_reflex_picked())
+        self.hint(video, 16, 2, 'nvidia_reflex_hint')
+        self.nvidia_reflex_note = ttk.Label(video, text='', foreground=MUTED, wraplength=320)
+        self.nvidia_reflex_note.grid(row=17, column=0, columnspan=2, sticky='w')
+        self.update_nvidia_reflex(ini)
         self.hdr_var = tk.BooleanVar(value=ini.get('hdr', '1') != '0')
 
         def hdr_toggled():
@@ -2568,8 +2632,8 @@ class Launcher:
             self.ini_stamp = self.ini_files_stamp()  # our own write: nothing to reload
             self.refresh_preset()
         ttk.Checkbutton(video, text='HDR', variable=self.hdr_var, command=hdr_toggled).grid(
-            row=16, column=0, columnspan=2, sticky='w', pady=(6, 0))
-        self.hint(video, 16, 2, 'hdr_hint')
+            row=18, column=0, columnspan=2, sticky='w', pady=(6, 0))
+        self.hint(video, 18, 2, 'hdr_hint')
         self.photo_hdr_var = tk.BooleanVar(value=ini.get('photo_hdr', '1') != '0')
 
         def photo_hdr_toggled():
@@ -2577,13 +2641,13 @@ class Launcher:
             tlg_run.update_ini(tlg_run.USER_DIR / 'tlg.ini', {'photo_hdr': int(self.photo_hdr_var.get())})
             self.ini_stamp = self.ini_files_stamp()  # our own write: nothing to reload
         ttk.Checkbutton(video, text=self.t('photo_hdr'), variable=self.photo_hdr_var,
-                        command=photo_hdr_toggled).grid(row=17, column=0, columnspan=2, sticky='w')
-        self.hint(video, 17, 2, 'photo_hdr_hint')
+                        command=photo_hdr_toggled).grid(row=19, column=0, columnspan=2, sticky='w')
+        self.hint(video, 19, 2, 'photo_hdr_hint')
         # TLG_VKB_UPSCALE=0 leaves upscaling to the game's own enlarge pass: the two rows do nothing then.
         if os.environ.get('TLG_VKB_UPSCALE', '1') == '0':
             for box in (self.method_box, self.quality_box):
                 box.state(['disabled'])
-        self.build_aa_filters(video, 18)
+        self.build_aa_filters(video, 20)
 
     def build_debug_flags(self, frame):
         """Debug > Flags: start-up switches for bug reports (tlg_run.DEBUG_FLAGS). Launcher only."""
@@ -3402,6 +3466,7 @@ class Launcher:
         ini = tlg_run.read_ini(tlg_run.USER_DIR / 'tlg.ini')
         self.show_video_rows(tlg_run.quality_preset(ini), aa_value_of(ini))
         self.update_fg(ini)
+        self.update_nvidia_reflex(ini)
         self.update_aa_note(ini)
         self.hdr_var.set(ini.get('hdr', '1') != '0')
         self.photo_hdr_var.set(ini.get('photo_hdr', '1') != '0')
@@ -3540,6 +3605,7 @@ class Launcher:
         tlg_run.USER_DIR.mkdir(parents=True, exist_ok=True)
         tlg_run.update_ini(tlg_run.USER_DIR / 'tlg.ini', values)
         self.ini_stamp = self.ini_files_stamp()  # our own write: nothing to reload
+        self.update_nvidia_reflex()  # its note follows frame generation
         self.refresh_preset()
 
     def combo(self, parent, row, key, values, label, on_change=None):

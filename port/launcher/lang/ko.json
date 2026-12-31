@@ -542,7 +542,14 @@
     "launcher.deck_sr2_edge_hint": "@thearturord 제작, 고마워요! 게임이 아이템 표를 초기화할 때까지 트리코의 부착 단계를 기다리게 해서, 잠든 워커가 순서를 바꿀 수 없게 합니다. \"대기 중 워커 잠자기\"와 함께 사용하세요.",
     "launcher.classic_notice_title": "Arico Engine",
     "launcher.classic_notice": "클래식 엔진은 더 이상 이 포트에 포함되지 않습니다. 이제 게임은 Arico Engine으로 실행됩니다. 다른 설정은 그대로입니다.\n\n화면이 이상하거나 느리게 돌아가면 고칠 수 있도록 로그와 함께 알려 주세요. 클래식 엔진이 들어 있는 마지막 버전은 {version}입니다.",
-    "launcher.row_disabled": "사용 안 함"
+    "launcher.row_disabled": "사용 안 함",
+    "launcher.nvidia_reflex": "NVIDIA Reflex",
+    "launcher.nvidia_reflex_hint": "게임이 그래픽 카드보다 앞서 달리지 않도록 필요한 만큼만 기다립니다. 입력을 더 늦게 읽으므로 화면이 더 빨리 반응합니다. 켬 + 부스트는 카드 클럭도 높게 유지합니다. NVIDIA 카드 전용. DLSS 프레임 생성이 실행되는 동안에는 그것에 필요하므로 켜진 상태로 유지됩니다. 게임 안에서도 바로 바꿀 수 있습니다.",
+    "launcher.nvidia_reflex_off": "끔",
+    "launcher.nvidia_reflex_on": "켬",
+    "launcher.nvidia_reflex_boost": "켬 + 부스트",
+    "launcher.nvidia_reflex_held": "DLSS 프레임 생성이 실행되는 동안 켜짐: NVIDIA Reflex가 필요합니다. 선택은 프레임 생성이 꺼지면 적용됩니다.",
+    "launcher.nvidia_reflex_none": "사용할 수 없음: 이 그래픽 카드나 드라이버에서 NVIDIA Reflex를 찾지 못했습니다."
   },
   "items": {
     "menu:sharpen": {
@@ -857,6 +864,15 @@
         "2": "전신",
         "3": "전신 + 빛남",
         "4": "옅음"
+      }
+    },
+    "menu:nvidia_reflex": {
+      "name": "NVIDIA Reflex",
+      "what": "게임이 그래픽 카드보다 앞서 달리지 않도록 필요한 만큼만 기다립니다. 입력을 더 늦게 읽으므로 화면이 더 빨리 반응합니다. 켬 + 부스트는 카드 클럭도 높게 유지합니다. NVIDIA 카드 전용. DLSS 프레임 생성이 실행되는 동안에는 그것에 필요하므로 켜진 상태로 유지됩니다. 게임 안에서도 바로 바꿀 수 있습니다.",
+      "choices": {
+        "0": "끔",
+        "1": "켬",
+        "2": "켬 + 부스트"
       }
     }
   },
@@ -1263,6 +1279,15 @@
     "TLG_RESOLUTION is set outside the game and wins at the next start:": "TLG_RESOLUTION이 게임 밖에서 설정되어 있어 다음 시작 때 우선합니다:",
     "Older release": "이전 릴리스",
     "The Arico Engine cannot run with this version of the game.\n\nUntil this is fixed you can play with an older release: %s is the last one with the Classic Engine.\n\nPlease report this, so it can be fixed: the Report button opens a form on GitHub.": "이 버전의 게임에서는 Arico Engine을 실행할 수 없습니다.\n\n수정될 때까지 이전 릴리스로 플레이할 수 있습니다. 클래식 엔진이 포함된 마지막 릴리스는 %s입니다.\n\n수정할 수 있도록 이 문제를 신고해 주세요. '신고' 버튼을 누르면 GitHub 양식이 열립니다.",
-    "Report": "신고"
+    "Report": "신고",
+    "On": "켬",
+    "On + Boost": "켬 + 부스트",
+    "The game waits just long enough that it does not run ahead of the graphics card: it reads your input later, so the picture answers sooner. On + Boost also keeps the card's clock up. Changes apply at once.": "게임이 그래픽 카드보다 앞서 달리지 않도록 필요한 만큼만 기다립니다. 입력을 더 늦게 읽으므로 화면이 더 빨리 반응합니다. 켬 + 부스트는 카드 클럭도 높게 유지합니다. 변경은 즉시 적용됩니다.",
+    "NVIDIA Reflex": "NVIDIA Reflex",
+    "Not available": "사용할 수 없음",
+    "Not available here: it needs an NVIDIA graphics card and driver with NVIDIA Reflex.": "여기서는 사용할 수 없음: NVIDIA Reflex를 지원하는 NVIDIA 그래픽 카드와 드라이버가 필요합니다.",
+    "On (frame generation)": "켬 (프레임 생성)",
+    "NVIDIA cards only.": "NVIDIA 카드 전용.",
+    "On now: DLSS frame generation needs it and keeps it on. Your choice Off applies again when frame generation is off.": "지금 켜짐: DLSS 프레임 생성에 필요하므로 켜진 상태로 유지됩니다. 끔 선택은 프레임 생성이 꺼지면 다시 적용됩니다."
   }
 }

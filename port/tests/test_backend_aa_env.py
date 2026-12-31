@@ -72,14 +72,6 @@ class BackendAaEnvTests(unittest.TestCase):
         env = tlg_run.backend_aa_env({'frame_rate': '30'}, {'aa_row': '1', 'upscaler': 'off', 'frame_generation': '1'})
         self.assertEqual(env, {'TLG_VKB_AA': 'off'})
 
-    def test_reflex_row(self):
-        # the launcher's NVIDIA Reflex row (TLG_REFLEX): auto leaves it to the backend (on with DLSS frame generation)
-        self.assertEqual(tlg_run.reflex_env({}), {})
-        self.assertEqual(tlg_run.reflex_env({'reflex': 'auto'}), {})
-        self.assertEqual(tlg_run.reflex_env({'reflex': 'on'}), {'TLG_REFLEX': '1'})
-        self.assertEqual(tlg_run.reflex_env({'reflex': 'boost'}), {'TLG_REFLEX': 'boost'})
-        self.assertEqual(tlg_run.reflex_env({'reflex': 'off'}), {'TLG_REFLEX': '0'})
-
     def test_missing_files(self):
         # the launcher greys DLSS / DLSS frame generation while a file they load is not next to the game
         with tempfile.TemporaryDirectory() as tmp:

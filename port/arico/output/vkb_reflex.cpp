@@ -11,8 +11,8 @@
 #include <nlohmann/json.hpp>
 
 #include "base/log.h"
-#include "arico/diag/switch_reader.h"
 #include "arico/output/native_vkb_dlss_glue.h"
+#include "platform/settings/tlg_settings.h"
 
 namespace VkbVulkan::Reflex {
 namespace {
@@ -37,18 +37,11 @@ std::atomic<u64> c_sleeps{0}, c_sleep_us{0}, c_sleep_us_max{0}, c_sleep_timeouts
     c_flips_without_id{0}, c_render_unknown_fd{0}, c_released_waits{0}, c_sleeps_skipped{0};
 const VkSwapchainLatencyCreateInfoNV create_next{.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_LATENCY_CREATE_INFO_NV, .pNext = nullptr, .latencyModeEnable = VK_TRUE};
 
-/// TLG_REFLEX: unset = on while DLSS frame generation runs; 0 off (not even asked for at device creation); 1 always; boost (on + the driver's clock boost)
-int EnvMode() {
-    static const int env = [] {
-        const std::string_view mode = Core::Diag::Text("TLG_REFLEX", "");
-        return mode.empty() ? -1 : mode[0] == '0' ? 0 : mode == "boost" ? 2 : 1;
-    }();
-    return env;
-}
-
+/// The player's NVIDIA Reflex (tlg.ini nvidia_reflex, TLG_REFLEX wins at start; live): 0 off, 1 on, 2 on + the driver's clock boost. DLSS frame generation
+/// needs it: on at least while that runs, whatever the choice.
 int WantedMode() {
-    const int env = EnvMode();
-    return env >= 0 ? env : (Core::Vkb::DlssGlue::FgWanted() ? 1 : 0);
+    const int chosen = std::clamp(TlgSettings::Get().nvidia_reflex.load(std::memory_order_relaxed), 0, 2);
+    return std::max(chosen, Core::Vkb::DlssGlue::FgWanted() ? 1 : 0);
 }
 
 void Mark(VkLatencyMarkerNV marker, u64 id) {
@@ -79,15 +72,12 @@ void ReleaseWaiterLocked() {
 
 } // namespace
 
-bool Requested() {
-    return EnvMode() != 0;
-}
-
 void Init(vk::Device device_, bool supported_) {
     device = static_cast<VkDevice>(device_);
-    supported = supported_ && Requested();
+    supported = supported_;
     if (!supported) {
-        LOG_INFO(Render_Vulkan, "vkb reflex: {}", Requested() ? "not available (VK_NV_low_latency2 / VK_KHR_present_id missing)" : "off (TLG_REFLEX=0)");
+        LOG_INFO(Render_Vulkan, "vkb reflex: not available (VK_NV_low_latency2 / VK_KHR_present_id missing)");
+        TlgSettings::ConfigureNvidiaReflexSupport(false);
         return;
     }
     const VkSemaphoreTypeCreateInfo type{.sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO, .pNext = nullptr, .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE,
@@ -97,9 +87,12 @@ void Init(vk::Device device_, bool supported_) {
         semaphore = VK_NULL_HANDLE;
         supported = false;
         LOG_ERROR(Render_Vulkan, "vkb reflex: off, its semaphore could not be made");
+        TlgSettings::ConfigureNvidiaReflexSupport(false);
         return;
     }
-    LOG_INFO(Render_Vulkan, "vkb reflex: available ({})", EnvMode() < 0 ? "on while DLSS frame generation runs" : EnvMode() == 2 ? "on, boost" : "on");
+    TlgSettings::ConfigureNvidiaReflexSupport(true);
+    LOG_INFO(Render_Vulkan, "vkb reflex: available (NVIDIA Reflex setting {}; on in any case while DLSS frame generation runs)",
+             TlgSettings::Get().nvidia_reflex.load());
 }
 
 bool Supported() {
@@ -148,6 +141,7 @@ void SimStart() {
                 LOG_INFO(Render_Vulkan, "vkb reflex: low latency {}{} ({})", mode > 0 ? "on" : "off", mode == 2 ? " with boost" : "", vk::to_string(vk::Result{result}));
             }
             applied = mode;
+            TlgSettings::Get().nvidia_reflex_running = result == VK_SUCCESS ? mode : 0; // what the menu shows
             c_mode_sets.fetch_add(1, std::memory_order_relaxed);
         }
         if (mode == 0) {
@@ -257,6 +251,7 @@ nlohmann::json Report() {
     return {{"supported", supported},
             {"active", active.load()},
             {"mode", supported ? WantedMode() : 0},
+            {"setting", TlgSettings::Get().nvidia_reflex.load()},
             {"frames", frame_counter.load()},
             {"sleeps", sleeps},
             {"sleep_us_mean", sleeps ? static_cast<double>(c_sleep_us.load()) / static_cast<double>(sleeps) : 0.0},

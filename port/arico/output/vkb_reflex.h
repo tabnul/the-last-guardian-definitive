@@ -17,14 +17,13 @@
 /// frame the render thread is on (VkLatencySubmissionPresentIdNV).
 ///
 /// The sleep (vkLatencySleepNV, then a wait on its timeline semaphore) is at the tick's top on the game's main thread: the driver holds the next tick back so
-/// the game does not run ahead of the GPU (input read later, less delay). On by default while DLSS frame generation runs; TLG_REFLEX=0 off, 1 always on,
-/// boost (on + the driver's clock boost). The swapchain is made again on the present thread: every Reflex call holds one lock with it, and a waiter is released
-/// when it goes.
+/// the game does not run ahead of the GPU (input read later, less delay). The player's NVIDIA Reflex setting (tlg.ini nvidia_reflex, TLG_REFLEX at start) picks
+/// off, on or on + the driver's clock boost, live; while DLSS frame generation runs it is on whatever the choice. The extensions are asked for whenever the
+/// card has them, so the setting can change while the game runs. The swapchain is made again on the present thread: every Reflex call holds one lock with it,
+/// and a waiter is released when it goes.
 namespace VkbVulkan::Reflex {
 
-/// Device creation: the extensions are asked for (VK_NV_low_latency2 + VK_KHR_present_id with its feature) unless TLG_REFLEX=0
-[[nodiscard]] bool Requested();
-/// After device creation; `supported`: both extensions and the present id feature are on
+/// After device creation; `supported`: both extensions and the present id feature are on (device_hooks.cpp asks for them whenever the card has them)
 void Init(vk::Device device, bool supported);
 [[nodiscard]] bool Supported();
 /// Swapchain creation: the pNext (VkSwapchainLatencyCreateInfoNV) when supported, else null; then the handle made, or about to be destroyed
