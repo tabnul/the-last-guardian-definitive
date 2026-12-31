@@ -537,7 +537,14 @@
     "launcher.classic_notice_title": "Arico Engine",
     "launcher.classic_notice": "Die Klassische Engine ist nicht mehr Teil des Ports. Das Spiel läuft jetzt mit der Arico Engine. Deine anderen Einstellungen bleiben, wie sie waren.\n\nWenn etwas falsch aussieht oder schlecht läuft, melde es bitte mit dem Log, damit es behoben werden kann. Die letzte Version mit der Klassischen Engine ist {version}.",
     "launcher.row_disabled": "deaktiviert",
-    "launcher.old_version": "Spielversion {version}: Update 01.03 installieren, ohne es startet das Spiel nicht"
+    "launcher.old_version": "Spielversion {version}: Update 01.03 installieren, ohne es startet das Spiel nicht",
+    "launcher.nvidia_reflex": "NVIDIA Reflex",
+    "launcher.nvidia_reflex_hint": "Das Spiel wartet gerade so lange, dass es der Grafikkarte nicht vorausläuft. Es liest deine Eingabe später, so reagiert das Bild schneller. An + Boost hält zusätzlich den Takt der Karte hoch. Nur NVIDIA-Karten. Bleibt an, solange DLSS Frame Generation läuft, die es braucht. Auch im Spiel änderbar, sofort.",
+    "launcher.nvidia_reflex_off": "Aus",
+    "launcher.nvidia_reflex_on": "An",
+    "launcher.nvidia_reflex_boost": "An + Boost",
+    "launcher.nvidia_reflex_held": "An, solange DLSS Frame Generation läuft: Sie braucht NVIDIA Reflex. Deine Wahl gilt, wenn Frame Generation aus ist.",
+    "launcher.nvidia_reflex_none": "Nicht verfügbar: Das Spiel hat auf dieser Grafikkarte oder diesem Treiber kein NVIDIA Reflex gefunden."
   },
   "items": {
     "menu:sharpen": {
@@ -852,6 +859,15 @@
         "2": "Vollständig",
         "3": "Vollständig und leuchtend",
         "4": "Verblasst"
+      }
+    },
+    "menu:nvidia_reflex": {
+      "name": "NVIDIA Reflex",
+      "what": "Das Spiel wartet gerade so lange, dass es der Grafikkarte nicht vorausläuft. Es liest deine Eingabe später, so reagiert das Bild schneller. An + Boost hält zusätzlich den Takt der Karte hoch. Nur NVIDIA-Karten. Bleibt an, solange DLSS Frame Generation läuft, die es braucht. Auch im Spiel änderbar, sofort.",
+      "choices": {
+        "0": "Aus",
+        "1": "An",
+        "2": "An + Boost"
       }
     }
   },
@@ -1252,6 +1268,15 @@
     "TLG_RESOLUTION is set outside the game and wins at the next start:": "TLG_RESOLUTION ist außerhalb des Spiels gesetzt und gilt beim nächsten Start:",
     "Older release": "Alte Version",
     "The Arico Engine cannot run with this version of the game.\n\nUntil this is fixed you can play with an older release: %s is the last one with the Classic Engine.\n\nPlease report this, so it can be fixed: the Report button opens a form on GitHub.": "Die Arico Engine läuft nicht mit dieser Version des Spiels.\n\nBis das behoben ist, kannst du mit einer älteren Version der Portierung spielen: %s ist die letzte mit der Klassischen Engine.\n\nBitte melde das, damit es behoben werden kann: Die Schaltfläche „Melden“ öffnet ein Formular auf GitHub.",
-    "Report": "Melden"
+    "Report": "Melden",
+    "On": "An",
+    "On + Boost": "An + Boost",
+    "The game waits just long enough that it does not run ahead of the graphics card: it reads your input later, so the picture answers sooner. On + Boost also keeps the card's clock up. Changes apply at once.": "Das Spiel wartet gerade so lange, dass es der Grafikkarte nicht vorausläuft: Es liest deine Eingabe später, so reagiert das Bild schneller. An + Boost hält zusätzlich den Takt der Karte hoch. Änderungen gelten sofort.",
+    "NVIDIA Reflex": "NVIDIA Reflex",
+    "Not available": "Nicht verfügbar",
+    "Not available here: it needs an NVIDIA graphics card and driver with NVIDIA Reflex.": "Hier nicht verfügbar: Es braucht eine NVIDIA-Grafikkarte und einen Treiber mit NVIDIA Reflex.",
+    "On (frame generation)": "An (Frame Generation)",
+    "NVIDIA cards only.": "Nur NVIDIA-Karten.",
+    "On now: DLSS frame generation needs it and keeps it on. Your choice Off applies again when frame generation is off.": "Jetzt an: DLSS Frame Generation braucht es und hält es an. Deine Wahl Aus gilt wieder, sobald Frame Generation aus ist."
   }
 }

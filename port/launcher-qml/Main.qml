@@ -575,10 +575,11 @@ ApplicationWindow {
                                 label: "Frame generation"
                                 Seg { width: parent.width; key: "frame_generation"; enabled: launcher.revision >= 0 && String(launcher.value("frame_rate")) !== "30" }
                             }
-                            // NVIDIA Reflex: the game waits so it does not run ahead of the GPU (less input delay); Auto = on with DLSS frame generation.
+                            // NVIDIA Reflex: the game waits so it does not run ahead of the GPU (less input delay); on in any case
+                            // while DLSS frame generation runs, which needs it. Shared with the in-game menu (tlg.ini nvidia_reflex).
                             SettingRow {
                                 label: "NVIDIA Reflex"
-                                Seg { width: parent.width; key: "reflex" }
+                                Seg { width: parent.width; key: "nvidia_reflex" }
                             }
                             SettingRow { label: "Language"; Pick { width: parent.width; key: "game_language" } }
 

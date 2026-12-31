@@ -40,8 +40,8 @@ PRESETS = [("0", "DLAA"),("1", "Quality"), ("2", "Balanced"), ("3", "Performance
 # Frame generation (tlg.ini frame_generation: 0 off, 1 DLSS, 2 FSR, as the in-game menu): one made-up image between two game frames. Options carry a
 # third and fourth item when they can be greyed: usable, and why not (the files they need are missing)
 FRAME_GENERATION = [("0", "Off"), ("1", "DLSS"), ("2", "FSR")]
-# NVIDIA Reflex (settings.json reflex -> TLG_REFLEX): Auto = on while DLSS frame generation runs
-REFLEX = [("auto", "Auto"), ("on", "On"), ("boost", "Boost"), ("off", "Off")]
+# NVIDIA Reflex (tlg.ini nvidia_reflex, as the in-game menu): on in any case while DLSS frame generation runs, which needs it
+NVIDIA_REFLEX = [("0", "Off"), ("1", "On"), ("2", "On + Boost")]
 # Graphics quality (owner 2026-12-09, launcher only): one row that sets the shadows and textures together, in tlg.ini keys the game reads at the
 # start (tlg_settings.cpp). The game's Lua applies the lite shadows; the renderer reads the texture filtering
 # (issue 42); shadow resolution is the engine's own shadowMapSize (native_scene_cull.cpp). High = the defaults (a fresh tlg.ini).
@@ -60,7 +60,7 @@ QUALITY_ROWS = {
     "aniso": [("0", "Game"), ("2", "2×"), ("4", "4×"), ("8", "8×"), ("16", "16×")],
 }
 # keys kept in tlg.ini (the game's own file, also changed by the in-game menu); everything else is in settings.json
-INI_KEYS = ("aa", "upscaler", "preset", "frame_generation")
+INI_KEYS = ("aa", "upscaler", "preset", "frame_generation", "nvidia_reflex")
 
 
 def pretty_point(stage, area):
@@ -370,6 +370,9 @@ class Launcher(QObject):
         if key == "frame_generation":
             v = str(self._ini().get("frame_generation", "0"))
             return v if v in ("0", "1", "2") else "0"
+        if key == "nvidia_reflex":
+            v = str(self._ini().get("nvidia_reflex", "0"))
+            return v if v in tlg_run.NVIDIA_REFLEX else "0"
         if key == "hdr":
             # tlg.ini hdr (on by default, as the game: TlgSettings hdr{true}); the game outputs HDR10 only while Windows HDR is on for the screen
             return tlg_run.ini_int(self._ini(), "hdr", 1) != 0
@@ -421,8 +424,8 @@ class Launcher(QObject):
             path = tlg_run.user_dir() / "tlg.ini"; path.parent.mkdir(parents=True, exist_ok=True)
             if key == "preset":
                 tlg_run.update_ini(path, {"preset": int(val)})
-            elif key == "frame_generation":
-                tlg_run.update_ini(path, {"frame_generation": int(val)})
+            elif key in ("frame_generation", "nvidia_reflex"):
+                tlg_run.update_ini(path, {key: int(val)})
             elif key == "aa":
                 # the plain anti-aliasing: remembered apart (an upscaler takes tlg.ini's upscaler slot), written while no upscaler runs
                 self.settings["aa_plain"] = str(val); tlg_run.save_settings(self.settings)
@@ -473,7 +476,11 @@ class Launcher(QObject):
                 else:
                     rows.append([value, name])
             return rows
-        if key == "reflex": return [list(x) for x in REFLEX]
+        if key == "nvidia_reflex":
+            # greyed with the reason once the game found no NVIDIA Reflex on the card (tlg.ini nvidia_reflex_supported)
+            if self._ini().get("nvidia_reflex_supported") == "0":
+                return [[value, name, False, "the game found no NVIDIA Reflex on this graphics card or driver"] for value, name in NVIDIA_REFLEX]
+            return [list(x) for x in NVIDIA_REFLEX]
         if key == "graphics_quality":
             rows = [[value, name] for value, name, _w in QUALITY]
             return rows + [["custom", "Custom"]] if self._quality() == "custom" else rows

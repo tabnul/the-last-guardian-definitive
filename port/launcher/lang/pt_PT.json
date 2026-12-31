@@ -542,7 +542,14 @@
     "launcher.deck_sr2_edge_hint": "Por @thearturord, obrigado! Faz o passo de engate do Trico esperar até o jogo repor a sua tabela de objetos, para que os workers a dormir não possam mudar a ordem. Usa juntamente com \"Workers dormem enquanto esperam\".",
     "launcher.classic_notice_title": "Arico Engine",
     "launcher.classic_notice": "O motor clássico já não faz parte do port. O jogo funciona agora com a Arico Engine. As outras definições ficam como estavam.\n\nSe algo parecer errado ou correr mal, comunique o problema com o registo para que possa ser corrigido. A última versão com o motor clássico é a {version}.",
-    "launcher.row_disabled": "desativado"
+    "launcher.row_disabled": "desativado",
+    "launcher.nvidia_reflex": "NVIDIA Reflex",
+    "launcher.nvidia_reflex_hint": "O jogo espera apenas o necessário para não se adiantar à placa gráfica. Lê os seus comandos mais tarde, por isso a imagem responde mais depressa. Ligado + Boost também mantém a frequência da placa alta. Só placas NVIDIA. Fica ligado enquanto a geração de fotogramas DLSS funciona, pois precisa dele. Também pode ser alterado no jogo, de imediato.",
+    "launcher.nvidia_reflex_off": "Desligado",
+    "launcher.nvidia_reflex_on": "Ligado",
+    "launcher.nvidia_reflex_boost": "Ligado + Boost",
+    "launcher.nvidia_reflex_held": "Ligado enquanto a geração de fotogramas DLSS funciona: precisa do NVIDIA Reflex. A sua escolha aplica-se quando a geração de fotogramas estiver desligada.",
+    "launcher.nvidia_reflex_none": "Indisponível: o jogo não encontrou NVIDIA Reflex nesta placa gráfica ou controlador."
   },
   "items": {
     "menu:sharpen": {
@@ -857,6 +864,15 @@
         "2": "Completas",
         "3": "Completas e brilhantes",
         "4": "Desbotadas"
+      }
+    },
+    "menu:nvidia_reflex": {
+      "name": "NVIDIA Reflex",
+      "what": "O jogo espera apenas o necessário para não se adiantar à placa gráfica. Lê os seus comandos mais tarde, por isso a imagem responde mais depressa. Ligado + Boost também mantém a frequência da placa alta. Só placas NVIDIA. Fica ligado enquanto a geração de fotogramas DLSS funciona, pois precisa dele. Também pode ser alterado no jogo, de imediato.",
+      "choices": {
+        "0": "Desligado",
+        "1": "Ligado",
+        "2": "Ligado + Boost"
       }
     }
   },
@@ -1263,6 +1279,15 @@
     "TLG_RESOLUTION is set outside the game and wins at the next start:": "TLG_RESOLUTION está definido fora do jogo e prevalece no próximo arranque:",
     "Older release": "Versão anterior",
     "The Arico Engine cannot run with this version of the game.\n\nUntil this is fixed you can play with an older release: %s is the last one with the Classic Engine.\n\nPlease report this, so it can be fixed: the Report button opens a form on GitHub.": "O Arico Engine não funciona com esta versão do jogo.\n\nAté isto ser corrigido, podes jogar com uma versão anterior do port: %s é a última com o motor clássico.\n\nComunica isto para que possa ser corrigido: o botão \"Comunicar\" abre um formulário no GitHub.",
-    "Report": "Comunicar"
+    "Report": "Comunicar",
+    "On": "Ligado",
+    "On + Boost": "Ligado + Boost",
+    "The game waits just long enough that it does not run ahead of the graphics card: it reads your input later, so the picture answers sooner. On + Boost also keeps the card's clock up. Changes apply at once.": "O jogo espera apenas o necessário para não se adiantar à placa gráfica: lê os seus comandos mais tarde, por isso a imagem responde mais depressa. Ligado + Boost também mantém a frequência da placa alta. As alterações aplicam-se de imediato.",
+    "NVIDIA Reflex": "NVIDIA Reflex",
+    "Not available": "Indisponível",
+    "Not available here: it needs an NVIDIA graphics card and driver with NVIDIA Reflex.": "Indisponível aqui: é preciso uma placa gráfica NVIDIA e um controlador com NVIDIA Reflex.",
+    "On (frame generation)": "Ligado (geração de fotogramas)",
+    "NVIDIA cards only.": "Só placas NVIDIA.",
+    "On now: DLSS frame generation needs it and keeps it on. Your choice Off applies again when frame generation is off.": "Ligado agora: a geração de fotogramas DLSS precisa dele e mantém-no ligado. A sua escolha Desligado volta a aplicar-se quando a geração de fotogramas estiver desligada."
   }
 }

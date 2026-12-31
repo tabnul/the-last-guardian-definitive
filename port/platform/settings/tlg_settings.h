@@ -119,6 +119,10 @@ struct Values {
     std::atomic<int> frames_queued{1};
     /// Frame generation: 0 off, 1 DLSS, 2 FSR 3.1. Live; TLG_FG overrides it at start.
     std::atomic<int> frame_generation{0};
+    /// NVIDIA Reflex (arico/output/vkb_reflex.h; tlg.ini nvidia_reflex, env TLG_REFLEX
+    /// wins): 0 = off, 1 = on, 2 = on with the driver's clock boost. Live. While DLSS frame
+    /// generation runs it is on whatever the choice (frame generation needs it).
+    std::atomic<int> nvidia_reflex{0};
     /// Performance > Build shaders ahead (tlg.ini shader_prebuild, env TLG_SHADER_PREBUILD wins):
     /// at start the shader list next to the executable (ShaderList::Path) is built into the shader
     /// cache in the background, and a stage load waits for that build. On by default. Read at
@@ -251,6 +255,12 @@ struct Values {
     /// DLSS frame generation (NVIDIA RTX 40 or newer) can run: -1 not checked yet, 0 no, 1 yes.
     /// Set by the presenter on its first frame.
     std::atomic<int> dlss_fg_supported{-1};
+    /// NVIDIA Reflex can run: -1 not checked yet, 0 no (card or driver without it),
+    /// 1 yes. Set by the renderer once the device exists; kept in tlg.ini for the launcher.
+    std::atomic<int> nvidia_reflex_supported{-1};
+    /// Not a setting: the NVIDIA Reflex mode the renderer runs now (0 off, 1 on, 2 on with boost),
+    /// which is at least 1 while DLSS frame generation runs. The menu shows it.
+    std::atomic<int> nvidia_reflex_running{0};
 
     // Mouse and keyboard (src/runtime_pad.c through tlggpu_input_settings, src/mouse_stick.h):
     // the mouse turns the camera (directly, or as the right stick). Live from the menu.
@@ -343,6 +353,8 @@ void ConfigureDlssSupport(bool available, const char* problem, bool files_missin
 void ConfigureXessSupport(bool available, const char* problem, bool files_missing = false);
 /// The presenter's DLSS frame generation check; kept in tlg.ini (dlss_fg_supported) for the launcher.
 void ConfigureDlssFgSupport(bool available);
+/// The renderer's NVIDIA Reflex check; kept in tlg.ini (nvidia_reflex_supported) for the launcher.
+void ConfigureNvidiaReflexSupport(bool available);
 /// The frame rate settings rule frame generation out: the game runs at 30 FPS (launch mode or
 /// Frame rate limit), where the made-up images stay on screen too long. The menus grey the row out.
 bool FrameGenerationBlocked();

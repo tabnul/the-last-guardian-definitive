@@ -29,12 +29,11 @@ struct DlssHook final : Vk::DeviceExtensionHook {
     void OnDeviceReady(const Vk::Context& context) override { Vkb::DlssGlue::Initialize(context.GetInstance(), context.GetPhysicalDevice(), context.GetDevice()); }
 };
 
-/// VK_NV_low_latency2 with present ids (vkb_reflex.h); TLG_REFLEX=0: not asked for
+/// VK_NV_low_latency2 with present ids (vkb_reflex.h), asked for whenever the card has the present id feature: the NVIDIA Reflex setting changes live
 struct ReflexHook final : Vk::DeviceExtensionHook {
     ReflexHook() : DeviceExtensionHook{"Reflex", 20} {}
     void AppendExtensions(vk::Instance, vk::PhysicalDevice physical, std::vector<const char*>& extensions) override {
-        asked = VkbVulkan::Reflex::Requested() &&
-                physical.getFeatures2<vk::PhysicalDeviceFeatures2, vk::PhysicalDevicePresentIdFeaturesKHR>().get<vk::PhysicalDevicePresentIdFeaturesKHR>().presentId;
+        asked = physical.getFeatures2<vk::PhysicalDeviceFeatures2, vk::PhysicalDevicePresentIdFeaturesKHR>().get<vk::PhysicalDevicePresentIdFeaturesKHR>().presentId;
         if (asked) {
             extensions = {VK_KHR_PRESENT_ID_EXTENSION_NAME, VK_NV_LOW_LATENCY_2_EXTENSION_NAME};
         }

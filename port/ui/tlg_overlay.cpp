@@ -801,6 +801,43 @@ void PresetRows() {
     ImGui::PopID();
 }
 
+// NVIDIA Reflex (arico/output/vkb_reflex.h; tlg.ini nvidia_reflex, live). The row says what really runs: Not available on a card or driver
+// without it, and On while DLSS frame generation holds it on (the stored Off comes back when frame generation is off).
+void NvidiaReflexRow() {
+    auto& s = TlgSettings::Get();
+    const auto& d = Defaults();
+    static const char* const plain[] = {TR("Off"), TR("On"), TR("On + Boost")};
+    static const int values[] = {0, 1, 2};
+    static const char* const what = TR("The game waits just long enough that it does not run ahead of the graphics card: it reads your input later, "
+                                       "so the picture answers sooner. On + Boost also keeps the card's clock up. Changes apply at once.");
+    if (s.nvidia_reflex_supported == 0) {
+        Row(TR("NVIDIA Reflex"));
+        ImGui::BeginDisabled();
+        int none = 0;
+        static const char* const unavailable[] = {TR("Not available")};
+        StepCombo("##value", &none, unavailable, 1);
+        ImGui::EndDisabled();
+        static std::string help;
+        help = std::string(what) + ' ' + TR("Not available here: it needs an NVIDIA graphics card and driver with NVIDIA Reflex.");
+        Help(help.c_str(), {ChoiceLabel(plain, values, 3, d.nvidia_reflex), ""});
+        ImGui::PopID();
+        return;
+    }
+    // DLSS frame generation runs Reflex itself (it needs it): a stored Off shows as On then
+    const bool held = s.nvidia_reflex == 0 && s.nvidia_reflex_running > 0;
+    const char* const labels[] = {held ? TR("On (frame generation)") : plain[0], plain[1], plain[2]};
+    static std::string help;
+    help = std::string(what) + ' ' + TR("NVIDIA cards only.");
+    if (held) {
+        help += ' ';
+        help += TR("On now: DLSS frame generation needs it and keeps it on. Your choice Off applies again when frame generation is off.");
+    }
+    Row(TR("NVIDIA Reflex"));
+    Choice("##value", s.nvidia_reflex, labels, values, 3);
+    Help(help.c_str(), {ChoiceLabel(plain, values, 3, d.nvidia_reflex), ""});
+    ImGui::PopID();
+}
+
 void ImageTab() {
     namespace G = TlgGraphics;
     auto& s = TlgSettings::Get();
@@ -861,6 +898,7 @@ void ImageTab() {
             Help(fg_help.c_str(), {ChoiceLabel(fg_labels, fg_values, 3, d.frame_generation), ""});
             ImGui::PopID();
         }
+        NvidiaReflexRow();
         ImGui::EndTable();
     }
     // tlg: only spatial filters on the final image. The temporal upscalers (FSR 3/4, DLSS) work on

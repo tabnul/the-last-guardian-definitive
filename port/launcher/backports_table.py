@@ -60,6 +60,11 @@ MENU = [
           ('Shows one made-up image between two game frames: smoother motion, a little more input delay. '
            'DLSS needs NVIDIA RTX 40 or newer; FSR is not tied to one brand.'),
           choices=(('0', 'Off'), ('1', 'DLSS'), ('2', 'FSR 3.1'))),
+    _menu('Image', 'nvidia_reflex', 'choice', '0', 'NVIDIA Reflex',
+          ('The game waits just long enough that it does not run ahead of the graphics card. It reads your input '
+           "later, so the picture answers sooner. On + Boost also keeps the card's clock up. NVIDIA cards only. Stays on while "
+           'DLSS frame generation runs, which needs it. Can also be changed in the game, at once.'),
+          choices=(('0', 'Off'), ('1', 'On'), ('2', 'On + Boost'))),
     _menu('Image', 'hdr', 'bool', '1', 'HDR',
           "The game's own HDR10 output, used when HDR is on in Windows display settings. Recommended: on."),
     _menu('Effects', 'shadow_scale', 'choice', '1', 'Shadow resolution',

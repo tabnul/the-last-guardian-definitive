@@ -542,7 +542,14 @@
     "launcher.deck_sr2_edge_hint": "Door @thearturord, bedankt! Laat de koppelstap van Trico wachten tot de game zijn objecttabel heeft gereset, zodat de slapende workers de volgorde niet kunnen veranderen. Gebruik het samen met \"Workers slapen tijdens wachten\".",
     "launcher.classic_notice_title": "Arico Engine",
     "launcher.classic_notice": "De Klassieke engine zit niet meer in de port. De game draait nu op de Arico Engine. Je andere instellingen blijven zoals ze waren.\n\nZiet iets er verkeerd uit of loopt het slecht, meld het dan met het log, zodat het opgelost kan worden. De laatste versie met de Klassieke engine is {version}.",
-    "launcher.row_disabled": "uitgeschakeld"
+    "launcher.row_disabled": "uitgeschakeld",
+    "launcher.nvidia_reflex": "NVIDIA Reflex",
+    "launcher.nvidia_reflex_hint": "Het spel wacht net lang genoeg om niet voor te lopen op de grafische kaart. Het leest je invoer later, zodat het beeld sneller reageert. Aan + Boost houdt ook de klok van de kaart hoog. Alleen NVIDIA-kaarten. Blijft aan zolang DLSS-framegeneratie draait, want die heeft het nodig. Ook in het spel te wijzigen, meteen.",
+    "launcher.nvidia_reflex_off": "Uit",
+    "launcher.nvidia_reflex_on": "Aan",
+    "launcher.nvidia_reflex_boost": "Aan + Boost",
+    "launcher.nvidia_reflex_held": "Aan zolang DLSS-framegeneratie draait: die heeft NVIDIA Reflex nodig. Je keuze geldt als framegeneratie uit staat.",
+    "launcher.nvidia_reflex_none": "Niet beschikbaar: het spel vond geen NVIDIA Reflex op deze grafische kaart of driver."
   },
   "items": {
     "menu:sharpen": {
@@ -857,6 +864,15 @@
         "2": "Volledig",
         "3": "Volledig en gloeiend",
         "4": "Vervaagd"
+      }
+    },
+    "menu:nvidia_reflex": {
+      "name": "NVIDIA Reflex",
+      "what": "Het spel wacht net lang genoeg om niet voor te lopen op de grafische kaart. Het leest je invoer later, zodat het beeld sneller reageert. Aan + Boost houdt ook de klok van de kaart hoog. Alleen NVIDIA-kaarten. Blijft aan zolang DLSS-framegeneratie draait, want die heeft het nodig. Ook in het spel te wijzigen, meteen.",
+      "choices": {
+        "0": "Uit",
+        "1": "Aan",
+        "2": "Aan + Boost"
       }
     }
   },
@@ -1263,6 +1279,15 @@
     "TLG_RESOLUTION is set outside the game and wins at the next start:": "TLG_RESOLUTION is buiten de game ingesteld en gaat bij de volgende start voor:",
     "Older release": "Oudere versie",
     "The Arico Engine cannot run with this version of the game.\n\nUntil this is fixed you can play with an older release: %s is the last one with the Classic Engine.\n\nPlease report this, so it can be fixed: the Report button opens a form on GitHub.": "De Arico Engine werkt niet met deze versie van de game.\n\nTot dit is opgelost kun je met een oudere versie van de port spelen: %s is de laatste met de Klassieke engine.\n\nMeld dit, zodat het opgelost kan worden: de knop 'Melden' opent een formulier op GitHub.",
-    "Report": "Melden"
+    "Report": "Melden",
+    "On": "Aan",
+    "On + Boost": "Aan + Boost",
+    "The game waits just long enough that it does not run ahead of the graphics card: it reads your input later, so the picture answers sooner. On + Boost also keeps the card's clock up. Changes apply at once.": "Het spel wacht net lang genoeg om niet voor te lopen op de grafische kaart: het leest je invoer later, zodat het beeld sneller reageert. Aan + Boost houdt ook de klok van de kaart hoog. Wijzigingen gelden meteen.",
+    "NVIDIA Reflex": "NVIDIA Reflex",
+    "Not available": "Niet beschikbaar",
+    "Not available here: it needs an NVIDIA graphics card and driver with NVIDIA Reflex.": "Hier niet beschikbaar: er is een NVIDIA-grafische kaart en een driver met NVIDIA Reflex nodig.",
+    "On (frame generation)": "Aan (framegeneratie)",
+    "NVIDIA cards only.": "Alleen NVIDIA-kaarten.",
+    "On now: DLSS frame generation needs it and keeps it on. Your choice Off applies again when frame generation is off.": "Nu aan: DLSS-framegeneratie heeft het nodig en houdt het aan. Je keuze Uit geldt weer zodra framegeneratie uit staat."
   }
 }
