@@ -2802,22 +2802,42 @@ std::string GamePhotoButtons(bool xbox) {
 
 /// tlg: while the game's pause menu is open: the shortcuts with the player's own buttons, as a
 /// two-column list (buttons | action) like the photo mode help.
-// Where the game's 2D interface lands in the window (issue 346). The game places its menu rows in
-// 1920x1080 layout units spread over its whole interface canvas (measured, issue 346: the Options rows'
-// text starts at layout x 147.5, 7.7% of the width, on 16:9 and 16:10; the 21:9 number the label used
-// before, 199, is the same share of a 2592-wide canvas), and its height is a share of the canvas height
-// the same way. The canvas covers the picture, not the window (letterbox bars when the window has another
-// shape than the render resolution, public issue 151; the presenter reports it with SetPicture), also on
-// screens taller than 16:9 (the game's own taller canvas, TLG_UI_CANVAS; with TLG_VKB_UI_CANVAS=0 the
-// 1920x1080 interface stretched over the picture).
+// Where the game's menu layer lands in the window: its rows, title and cursor (the layer the PC Settings
+// row joins), in 1920x1080 layout units. The game spreads that layer's fixed 16:9 area over the frame; the
+// launcher's resolution patch gives that area the frame's shape (tlg_patches.py, menu layer),
+// so on a frame of another shape the layer keeps its proportions in the centred 16:9 box of the picture.
+// Taller than 16:9 that holds with the game's own taller canvas (TLG_UI_CANVAS); without it
+// (TLG_VKB_UI_CANVAS=0) the 1920x1080 interface is stretched over the whole picture. The picture, not the
+// window: letterbox bars when the window has another shape than the render resolution (public issue 151;
+// the presenter reports it with SetPicture).
 struct InterfaceArea {
     float x, y, w, h;
 };
 InterfaceArea GameInterfaceArea() {
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     const bool picture = picture_w > 0.0f && picture_h > 0.0f;
-    return {viewport->Pos.x + (picture ? picture_x : 0.0f), viewport->Pos.y + (picture ? picture_y : 0.0f),
-            picture ? picture_w : viewport->Size.x, picture ? picture_h : viewport->Size.y};
+    InterfaceArea area{viewport->Pos.x + (picture ? picture_x : 0.0f), viewport->Pos.y + (picture ? picture_y : 0.0f),
+                       picture ? picture_w : viewport->Size.x, picture ? picture_h : viewport->Size.y};
+    // The patch is in when the launcher applied the size patch (wider) or the taller canvas (taller).
+    static const bool wide_patch = [] {
+        const char* size = Core::Diag::Raw("TLG_RESOLUTION_PATCH");
+        int w = 0, h = 0;
+        return size && std::sscanf(size, "%dx%d", &w, &h) == 2 && w * 9 > h * 16;
+    }();
+    static const bool tall_canvas = [] {
+        const char* canvas = Core::Diag::Raw("TLG_UI_CANVAS");
+        return canvas && *canvas;
+    }();
+    if (area.w * 9.0f > area.h * 16.0f + 1.0f && wide_patch) {
+        const float w = area.h * 16.0f / 9.0f;
+        area.x += (area.w - w) * 0.5f;
+        area.w = w;
+    } else if (area.w * 9.0f < area.h * 16.0f - 1.0f && tall_canvas) {
+        const float h = area.w * 9.0f / 16.0f;
+        area.y += (area.h - h) * 0.5f;
+        area.h = h;
+    }
+    return area;
 }
 
 // The PC Settings row's text, at the game's own place of the row in its Options list (tlg_door_label,

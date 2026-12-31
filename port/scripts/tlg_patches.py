@@ -267,6 +267,14 @@ GUIDE_SCALE_EXPECTED = struct.pack('<4f', 1 / 1920, 1 / 1080, -32, 16 / 1920)
 # there) stretched the subtitle lines sideways on a wider canvas.
 SUBTITLE_SCALE = 0x24f1464
 SUBTITLE_SCALE_EXPECTED = struct.pack('<2f', 1 / 1920, 1 / 1080)
+# Menu layer: the routine that fills the per-object constants of a drawn object gives objects with
+# draw flag 0x1000 or 0x100000 (the menu words, title and cursor, the Controls picture, the start
+# texts) no camera, only the object's matrix with x times 2/1.92 and y times 2/1.08 (these two floats,
+# read only there): a fixed 16:9 area spread over the whole frame, so on 21:9 every menu word was 1.35
+# times too wide. On another frame shape x (wider) or y (taller) gets the frame aspect instead, and the
+# layer keeps its proportions in the centred 16:9 box, like the 2D interface's own canvas does.
+MENU_LAYER_SCALE = 0x24f1af8
+MENU_LAYER_SCALE_EXPECTED = bytes.fromhex('5655853f7b09ed3f')  # f32 1.0416666, 1.8518519
 # Guide (button hint box) list layout, 0x1bbbcf0: places the hint boxes from the guide's layout
 # parameters (a game data file, game/guide/GuideUIParameters), whose x values are 1920-layout
 # pixels; it is the only caller of the per-box position setter (0x1bc3210), and every part of a box
@@ -413,6 +421,10 @@ def resolution_writes(eboot, size, render=None, tall_ui=False, wide_hint=False, 
         subtitle = checked_offset(eboot, SUBTITLE_SCALE, SUBTITLE_SCALE_EXPECTED)
         writes.append((subtitle, struct.pack('<2f', 1 / ui_width, 1 / 1080),
                        f'UI: {SUBTITLE_SCALE:#x} subtitle scale 1920 -> {ui_width}'))
+        layer = checked_offset(eboot, MENU_LAYER_SCALE, MENU_LAYER_SCALE_EXPECTED)
+        scale_y = struct.unpack('<2f', MENU_LAYER_SCALE_EXPECTED)[1]
+        writes.append((layer, struct.pack('<2f', scale_y * height / width, scale_y),
+                       f'Menu layer: {MENU_LAYER_SCALE:#x} 16:9 area -> centred in {width}:{height}'))
         if wide_hint:
             try:
                 writes += guide_list_writes(eboot, ui_width)
@@ -449,6 +461,10 @@ def resolution_writes(eboot, size, render=None, tall_ui=False, wide_hint=False, 
             subtitle = checked_offset(eboot, SUBTITLE_SCALE, SUBTITLE_SCALE_EXPECTED)
             writes.append((subtitle, struct.pack('<2f', 1 / 1920, 1 / ui_height),
                            f'UI: {SUBTITLE_SCALE:#x} subtitle scale 1080 -> {ui_height}'))
+            layer = checked_offset(eboot, MENU_LAYER_SCALE, MENU_LAYER_SCALE_EXPECTED)
+            scale_x = struct.unpack('<2f', MENU_LAYER_SCALE_EXPECTED)[0]
+            writes.append((layer, struct.pack('<2f', scale_x, scale_x * width / height),
+                           f'Menu layer: {MENU_LAYER_SCALE:#x} 16:9 area -> centred in {width}:{height}'))
     return writes
 
 
