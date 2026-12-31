@@ -38,6 +38,7 @@
 #include "arico/frame/native_zpass_gen.h"
 #include "arico/binding/game_image.h"
 #include "arico/binding/native_hooks.h"
+#include "arico/device/map_copies.h"
 #include "arico/device/map_entries.h"
 #include "arico/device/resource_entries.h"
 #include "arico/device/texture_map.h"
@@ -65,6 +66,7 @@ namespace {
 
 void TakePendingDynamicMap() {
     Core::Device::FinishTextureMap(); // issue 259: a texture Map's block too
+    TakePendingMapCopies();           // and the copies of its other Maps
     if (t_dyn_map.resource == 0) [[likely]] {
         return;
     }
@@ -83,7 +85,7 @@ namespace {
 /// in the engine). The window is announced here, when the copy is done, not at the next frame start: until then an upload of the image sees the window's announcement lag behind its bytes.
 u64 PS4_SYSV_ABI DynTextureFill(u64 a0, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 ret) {
     (void)ret;
-    const u64 original = Core::GuestHooks::OriginalEntry("DynTextureFill");
+    static const u64 original = Core::GuestHooks::OriginalEntry("DynTextureFill");
     if (original != 0 && IsHeapPointer(a0)) [[unlikely]] {
         Core::Vkb::WorkCensus::Note("dyn_texture_fill", ret); // D2 census (debug)
         Core::Vkb::WorkCensus::Scope scope{"DynTextureFill"};
@@ -107,7 +109,7 @@ u64 PS4_SYSV_ABI RingDiscover(u64 allocator, u64 a1, u64 a2, u64 a3, u64 a4, u64
     u64 allocated = 0;
     bool ran = false;
     if (allocator != 0) {
-        if (const u64 original = Core::GuestHooks::OriginalEntry("AllocFrameGarlic"); original != 0) {
+        if (static const u64 original = Core::GuestHooks::OriginalEntry("AllocFrameGarlic"); original != 0) {
             allocated = LockedFrameAlloc(original, allocator, a1, a2);
             ran = true;
         }
@@ -562,7 +564,7 @@ u64 PS4_SYSV_ABI TagMap(u64 ctx, u64 resource, u64 subresource, u64 type, u64 a4
             t_dyn_map = {};
         }
         // the engine's Map runs here; the pointer it hands out is the buffer's own memory (in place) or another block (the frame ring)
-        const u64 original_map = Core::GuestHooks::OriginalEntry("Map");
+        static const u64 original_map = Core::GuestHooks::OriginalEntry("Map");
         const u64 out_map = StackArgument<u64>(caller_rsp, 0);
         if (original_map != 0 && out_map != 0 && (out_map & 7) == 0) {
             const u64 result = reinterpret_cast<GuestMap7>(original_map)(ctx, resource, subresource, type, a4, size, out_map);
@@ -579,7 +581,7 @@ u64 PS4_SYSV_ABI TagMap(u64 ctx, u64 resource, u64 subresource, u64 type, u64 a4
         TextureUsage(resource) == 3) {
         // A staging texture mapped for reading (the CPU's auto-exposure reads a 16x16 R32F luminance texture this way every frame). The engine's Map runs and hands
         // out the texture's memory and row pitch; the result of our copy into it is written there before the caller reads it
-        const u64 original_map = Core::GuestHooks::OriginalEntry("Map");
+        static const u64 original_map = Core::GuestHooks::OriginalEntry("Map");
         const u64 out_map = StackArgument<u64>(caller_rsp, 0);
         if (original_map != 0 && out_map != 0 && (out_map & 7) == 0) {
             Core::Device::DriverWork::Held copies;
@@ -603,7 +605,7 @@ u64 PS4_SYSV_ABI TagMap(u64 ctx, u64 resource, u64 subresource, u64 type, u64 a4
         // the surface info) and records a GPU copy of that block into the texture in the game's command buffer, which nobody runs. The
         // game fills small dynamic textures this way every frame (the water height maps the wetness pass reads: without them every vertex under the water's rest
         // height turned wet). The engine's function runs; the block is copied into our image when the CPU is done with it (device/texture_map.h).
-        const u64 original_map = Core::GuestHooks::OriginalEntry("Map");
+        static const u64 original_map = Core::GuestHooks::OriginalEntry("Map");
         const u64 out_map = StackArgument<u64>(caller_rsp, 0);
         if (original_map != 0 && out_map != 0 && (out_map & 7) == 0) {
             Core::Device::DriverWork::Held copies;

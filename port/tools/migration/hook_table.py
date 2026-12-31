@@ -22,7 +22,7 @@ import cppscan  # noqa: E402
 PORT = Path(__file__).resolve().parents[2]
 BASELINE = PORT / 'tests/data/arico_hooks.json'
 JUMP = 5  # bytes every hook and every fix of probe.c overwrites at least
-MODES = ('call', 'mid', 'count', 'args', 'snap')
+MODES = ('call', 'mid', 'count', 'args', 'snap', 'replace')
 
 
 class Hook:

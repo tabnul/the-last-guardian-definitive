@@ -106,6 +106,19 @@ MENU = [
           ('Redraws the far shadow maps less often: the nearest every frame, the next every 2nd '
            'frame, the far ones every 3rd. A few FPS more on the Steam Deck; far shadows can trail moving objects '
            'by a frame. Every frame is as shipped.')),
+    _menu('Effects', 'feather_count', 'choice', '100', 'Feathers',
+          ('Draws every feather of Trico (and other fur), every second or every third, in the picture and '
+           'in the shadows. The others still move, they are only not seen. For graphics inside the processor; Trico looks thinner.'),
+          choices=(('100', 'All'), ('50', 'Half'), ('33', 'A third'))),
+    _menu('Effects', 'fog_detail', 'choice', '100', 'Fog detail',
+          ("Applies after a restart. How finely light and fog are worked out across the picture: the game's "
+           '128 x 72 or half of both. Half is for graphics inside the processor; light shafts get softer.'),
+          choices=(('100', 'Full'), ('50', 'Half'))),
+    _menu('Effects', 'engine_preset', 'choice', 'auto', 'Engine mode',
+          ('Applies after a restart. How the engine spreads its work, never how the game looks. Automatic goes '
+           'by the graphics card in use. Dedicated card does more at the same time and keeps threads awake; Integrated graphics '
+           'saves power that the processor and the graphics chip share.'),
+          choices=(('auto', 'Automatic'), ('dedicated', 'Dedicated card'), ('integrated', 'Integrated graphics'))),
     _menu('Color', 'color_adjust', 'bool', '1', 'Color adjustments',
           'Turns on the brightness, contrast, saturation and gamma sliders below (SDR only). Default on; off is the game as shipped.'),
     _menu('Color', 'color_brightness', 'float', '0', 'Brightness',

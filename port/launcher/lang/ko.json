@@ -812,6 +812,32 @@
       "name": "가벼운 그림자",
       "what": "게임의 그림자 레이어 네 개 중 카메라에 가장 가까운 것을 뺍니다. 게임도 일부 지역에서 직접 그렇게 합니다. 오래된 CPU와 Steam Deck에서 FPS가 몇 % 오르고, 카메라 가까운 그림자가 조금 부드러워집니다. 끔은 출시 그대로입니다."
     },
+    "menu:feather_count": {
+      "name": "깃털",
+      "what": "트리코의 깃털(과 다른 털)을 전부, 두 개 중 하나, 또는 세 개 중 하나만 화면과 그림자에 그립니다. 나머지도 계속 움직이며 보이지 않을 뿐입니다. 프로세서 내장 그래픽용이며, 트리코가 더 듬성해 보입니다.",
+      "choices": {
+        "100": "전부",
+        "50": "절반",
+        "33": "3분의 1"
+      }
+    },
+    "menu:fog_detail": {
+      "name": "안개 디테일",
+      "what": "다시 시작한 뒤 적용됩니다. 화면 전체의 빛과 안개를 얼마나 세밀하게 계산할지 정합니다: 게임의 128 x 72 또는 둘 다 절반. 절반은 프로세서 내장 그래픽용이며, 빛줄기가 더 부드러워집니다.",
+      "choices": {
+        "100": "전체",
+        "50": "절반"
+      }
+    },
+    "menu:engine_preset": {
+      "name": "엔진 모드",
+      "what": "다시 시작한 뒤 적용됩니다. 엔진이 작업을 나누는 방식만 바꾸며 게임의 모습은 바뀌지 않습니다. 자동은 사용 중인 그래픽 카드를 따릅니다. 외장 그래픽 카드는 더 많은 일을 동시에 하고 스레드를 깨워 둡니다. 내장 그래픽은 프로세서와 그래픽 칩이 함께 쓰는 전력을 아낍니다.",
+      "choices": {
+        "auto": "자동",
+        "dedicated": "외장 그래픽 카드",
+        "integrated": "내장 그래픽"
+      }
+    },
     "menu:leaf_ao": {
       "name": "사실적인 나무 그늘",
       "what": "나무 수관이 평평하고 너무 밝게 보입니다. 안쪽의 빛에 잎 층 사이의 그림자가 없습니다. 이 설정은 수관 안쪽의 빛을 어둡게 합니다.",
@@ -1271,6 +1297,19 @@
     "%s could not start. Updating the graphics driver may help. Anti-aliasing is now set to FSR 3.1.": "%s을(를) 시작할 수 없습니다. 그래픽 드라이버를 업데이트하면 해결될 수 있습니다. 안티앨리어싱이 FSR 3.1로 설정되었습니다.",
     "%s stopped working. FSR 3.1 is used until the game is restarted.": "%s이(가) 작동을 멈췄습니다. 게임을 다시 시작할 때까지 FSR 3.1을 사용합니다.",
     "Shadow timing": "그림자 타이밍",
+    "Feathers": "깃털",
+    "All (default)": "전부 (기본값)",
+    "Half": "절반",
+    "A third": "3분의 1",
+    "Draws every feather of Trico (and other fur), every second or every third, in the picture and in the shadows. The others still move, they are only not seen. For graphics inside the processor; Trico looks thinner.": "트리코의 깃털(과 다른 털)을 전부, 두 개 중 하나, 또는 세 개 중 하나만 화면과 그림자에 그립니다. 나머지도 계속 움직이며 보이지 않을 뿐입니다. 프로세서 내장 그래픽용이며, 트리코가 더 듬성해 보입니다.",
+    "Fog detail": "안개 디테일",
+    "Full (default)": "전체 (기본값)",
+    "Applies after a restart. How finely light and fog are worked out across the picture: the game's 128 x 72 or half of both. Half is for graphics inside the processor; light shafts get softer.": "다시 시작한 뒤 적용됩니다. 화면 전체의 빛과 안개를 얼마나 세밀하게 계산할지 정합니다: 게임의 128 x 72 또는 둘 다 절반. 절반은 프로세서 내장 그래픽용이며, 빛줄기가 더 부드러워집니다.",
+    "Engine mode": "엔진 모드",
+    "Automatic (default)": "자동 (기본값)",
+    "Dedicated card": "외장 그래픽 카드",
+    "Integrated graphics": "내장 그래픽",
+    "Applies after a restart. How the engine spreads its work, never how the game looks. Automatic goes by the graphics card in use. Dedicated card does more at the same time and keeps threads awake; Integrated graphics saves power that the processor and the graphics chip share.": "다시 시작한 뒤 적용됩니다. 엔진이 작업을 나누는 방식만 바꾸며 게임의 모습은 바뀌지 않습니다. 자동은 사용 중인 그래픽 카드를 따릅니다. 외장 그래픽 카드는 더 많은 일을 동시에 하고 스레드를 깨워 둡니다. 내장 그래픽은 프로세서와 그래픽 칩이 함께 쓰는 전력을 아낍니다.",
     "Staggered (faster)": "분산 (더 빠름)",
     "Redraws the far shadow maps less often: the nearest every frame, the next every 2nd frame, the far ones every 3rd. A few FPS more on the Steam Deck; far shadows can trail moving objects by a frame. Every frame is as shipped.": "먼 그림자 맵을 덜 자주 다시 그립니다: 가장 가까운 것은 매 프레임, 그다음은 2프레임마다, 먼 것은 3프레임마다. Steam Deck에서 FPS가 조금 오릅니다. 먼 그림자가 움직이는 물체보다 한 프레임 늦을 수 있습니다. 매 프레임이 출시 상태 그대로입니다.",
     "It works on top of an anti-aliasing (DLAA, FSR or TAA) or an upscaler: it uses their depth and motion.": "안티앨리어싱(DLAA, FSR 또는 TAA)이나 업스케일러 위에서 동작하며, 그 깊이와 움직임을 사용합니다.",

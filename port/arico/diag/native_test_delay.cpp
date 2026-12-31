@@ -3,6 +3,13 @@
 
 #include "arico/diag/switch_reader.h"
 #include "arico/diag/native_test_delay.h"
+#include "platform/settings/tlg_settings.h"
+#include "arico/diag/native_answer_trace.h"
+#include "arico/diag/picks.h"
+#include "platform/settings/engine_preset.h"
+#include "arico/diag/trims.h"
+#include "arico/systems/native_frame_rates.h"
+#include "arico/systems/native_game_time.h"
 
 #include <algorithm>
 #include <array>
@@ -53,6 +60,7 @@ std::atomic<u64> d_render{Core::Diag::U64("TLG_TEST_DELAY_RENDER_US", 0)};
 std::atomic<u64> d_resolver{Core::Diag::U64("TLG_TEST_DELAY_RESOLVER_US", 0)};
 std::atomic<u64> d_record{Core::Diag::U64("TLG_TEST_DELAY_RECORD_US", 0)};
 std::atomic<u64> d_gpu{Core::Diag::U64("TLG_TEST_DELAY_GPU_US", 0)};
+std::atomic<u64> d_gpu_groups{1}; ///< groups of that work: 1 keeps one unit of the card busy, some thousands fill all of them
 std::atomic<u64> d_present{Core::Diag::U64("TLG_TEST_DELAY_PRESENT_US", 0)};
 
 constexpr u32 MaxTaskIds = 4096;
@@ -100,6 +108,31 @@ std::atomic<bool> job_times_on{false};
 std::atomic<u32> xshots_extra{0}, xshots_real{0}, xshots_total{0};
 std::atomic<bool> gbuf_half{false};
 std::atomic<bool> gskip{false};
+std::atomic<int> par_sun{-1};
+std::atomic<bool> skip_list{true};
+std::atomic<bool> card_waves{true};
+std::atomic<int> card_parts{31};
+std::atomic<int> present_mode{0};
+/// TLG_CARD_LANES: 1 (default) = the lanes are on while the card is the limit, 2 = their queues are there and the page switches them, 3 = always on, 0 = no lanes
+char LanesAsked() {
+    const char* e = Core::Diag::Raw("TLG_CARD_LANES");
+    return e == nullptr || e[0] == 0 ? '1' : e[0];
+}
+std::atomic<bool> card_lanes{LanesAsked() == '3'};
+std::atomic<bool> card_auto{LanesAsked() == '1'};
+std::atomic<u64> c_card_on{0}, c_card_off{0}, card_behind_pct{0};
+std::atomic<bool> lanes_check{[] { const char* e = Core::Diag::Raw("TLG_CARD_LANES_CHECK"); return e != nullptr && e[0] == '1'; }()};
+std::atomic<int> compute_thread{-1};
+// how long (pause instructions) a thread of ours looks for work before it sleeps
+std::atomic<u32> resolver_spin{[] { const char* e = Core::Diag::Raw("TLG_VKB_RESOLVER_SPIN"); return e != nullptr ? static_cast<u32>(std::strtoul(e, nullptr, 10)) : 500u; }()};
+std::atomic<u32> compute_spin{2000}, question_spin{20000};
+std::atomic<u32> wait_nap{[] { const char* e = Core::Diag::Raw("TLG_WAIT_NAP"); return e != nullptr ? static_cast<u32>(std::strtoul(e, nullptr, 10)) : 1u; }()};
+const u32 release_mode_default = [] { const char* e = Core::Diag::Raw("TLG_VKB_RELEASE_AT_SUBMIT"); return e != nullptr && e[0] == '1' ? 1u : 2u; }();
+std::atomic<u32> release_mode{release_mode_default};
+std::atomic<bool> question_first{[] { const char *e = Core::Diag::Raw("TLG_VKB_QUESTION_FIRST"); return e != nullptr && e[0] != 0 ? e[0] == '1' : Core::EnginePreset::NewEngine(); }()}; // on with the new engine
+std::atomic<u32> question_ways{[] { const char* e = Core::Diag::Raw("TLG_VKB_QUESTION_WAYS"); return e != nullptr && e[0] != 0 ? static_cast<u32>(std::atoi(e)) : question_first.load() ? 121u + 512u + 2048u : 0u; }()};
+std::atomic<bool> question_check{false};
+std::atomic<bool> card_of_its_own{false}; ///< the dedicated engine preset is in force (QuestionCardKnown)
 std::atomic<bool> splice_ahead{Core::Diag::On("TLG_VKB_SPLICE_AHEAD", true)}; // DEFAULT since 2026-12-02 (owner)
 std::atomic<u32> gchunks{Core::Diag::IsSet("TLG_VKB_PAR_GCHUNKS") ? static_cast<u32>(Core::Diag::Int("TLG_VKB_PAR_GCHUNKS", 0)) : 2u};
 std::atomic<bool> gsplit{Core::Diag::On("TLG_VKB_PAR_GSPLIT", true)};
@@ -201,6 +234,18 @@ void SlotPop() {
     }
 }
 
+} // namespace
+bool TaskProfiling() {
+    return task_profiling.load(std::memory_order_relaxed);
+}
+void ProfileJob(u32 function) {
+    SlotPush(function);
+}
+void ProfileJobEnd() {
+    SlotPop();
+}
+namespace {
+
 // K4: the game's kernel semaphores (src/runtime_sema.c): meters in TSC cycles and the spin-before-sleep setting, handed over at boot
 void (*sema_meters_fn)(u64*, int) = nullptr;
 volatile u64* sema_spin_cycles = nullptr;
@@ -216,6 +261,15 @@ double TscPerUs() {
     }();
     return rate;
 }
+/// src/runtime.h, RUNTIME_WAIT_*: how the game's threads wait
+enum : u32 { WaitSpin, WaitSpinHavok, WaitSpinMutex, WaitDirectSema };
+std::atomic<u32> havok_spin_us{0};
+void SetHavokSpin(u32 us) {
+    havok_spin_us.store(us, std::memory_order_relaxed);
+    if (sema_spin_cycles != nullptr) {
+        sema_spin_cycles[WaitSpinHavok] = us != 0 ? static_cast<u64>(static_cast<double>(us) * TscPerUs()) : 0;
+    }
+}
 void SetSemaSpin(u64 us) {
     sema_spin_us.store(us, std::memory_order_relaxed);
     if (sema_spin_cycles != nullptr) {
@@ -225,6 +279,11 @@ void SetSemaSpin(u64 us) {
 nlohmann::json SemaJson() {
     nlohmann::json j;
     j["spin_us"] = sema_spin_us.load();
+    if (sema_spin_cycles != nullptr) {
+        j["havok_spin_us"] = havok_spin_us.load();
+        j["mutex_looks"] = sema_spin_cycles[WaitSpinMutex];
+        j["direct"] = sema_spin_cycles[WaitDirectSema];
+    }
     if (sema_meters_fn == nullptr) {
         j["meters"] = "not connected";
         return j;
@@ -347,6 +406,12 @@ void RecordSpin(vk::CommandBuffer cmd, u64 us) {
         us = SpinMaxUs;
     }
     std::scoped_lock lock{spin_mutex};
+    const u32 groups = static_cast<u32>(std::clamp<u64>(d_gpu_groups.load(std::memory_order_relaxed), 1, 65535));
+    if (static u32 before = 1; before != groups) { // measured anew, from a careful guess (too long a step loses the device)
+        before = groups;
+        spin_ns_per_step = groups == 1 ? 25.0 : 25.0 + groups / 4.0;
+        spin_slot_steps.fill(0);
+    }
     const u32 slot = spin_next;
     spin_next = (spin_next + 1) % SpinSlots;
     if (const u32 steps = spin_slot_steps[slot]; steps != 0) { // this slot's last spin, frames ago: its time per step
@@ -376,7 +441,7 @@ void RecordSpin(vk::CommandBuffer cmd, u64 us) {
     const vk::WriteDescriptorSet write{.dstBinding = 0, .descriptorCount = 1, .descriptorType = vk::DescriptorType::eStorageBuffer, .pBufferInfo = &sink_info};
     cmd.pushDescriptorSetKHR(vk::PipelineBindPoint::eCompute, spin_layout, 0, write);
     cmd.pushConstants(spin_layout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(steps), &steps);
-    cmd.dispatch(1, 1, 1);
+    cmd.dispatch(groups, 1, 1);
     cmd.writeTimestamp(vk::PipelineStageFlagBits::eBottomOfPipe, spin_stamps, 2 * slot + 1);
     cmd.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands, vk::PipelineStageFlagBits::eAllCommands, {}, all, {}, {});
     c_gpu.fetch_add(1, std::memory_order_relaxed);
@@ -526,6 +591,9 @@ nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
             v->store(0, std::memory_order_relaxed);
         }
         no_capture.store(false, std::memory_order_relaxed);
+        release_mode.store(release_mode_default, std::memory_order_relaxed);
+        Core::Picks::bits.store(Core::Picks::at_start, std::memory_order_relaxed);
+        Core::Trims::bits.store(Core::Trims::at_start, std::memory_order_relaxed);
         no_cs_waw.store(false, std::memory_order_relaxed);
         sched_all.store(false, std::memory_order_relaxed);
         drop_count.store(0, std::memory_order_release);
@@ -565,6 +633,17 @@ nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
     if (const auto it = p.find("sema_spin"); it != p.end()) {
         SetSemaSpin(std::strtoull(it->second.c_str(), nullptr, 10));
     }
+    if (const auto it = p.find("havok_spin"); it != p.end()) {
+        SetHavokSpin(static_cast<u32>(std::strtoul(it->second.c_str(), nullptr, 10)));
+    }
+    if (sema_spin_cycles != nullptr) {
+        if (const auto it = p.find("mutex_looks"); it != p.end()) {
+            sema_spin_cycles[WaitSpinMutex] = std::strtoul(it->second.c_str(), nullptr, 10);
+        }
+        if (const auto it = p.find("sema_direct"); it != p.end()) {
+            sema_spin_cycles[WaitDirectSema] = it->second == "1" ? 1 : 0;
+        }
+    }
     if (const auto it = p.find("sema_spin_main"); it != p.end()) { // K8: only the engine's task manager thread ("main") spins
         const u64 us = std::strtoull(it->second.c_str(), nullptr, 10);
         sema_spin_us.store(us, std::memory_order_relaxed);
@@ -602,6 +681,72 @@ nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
     }
     if (const auto it = p.find("ahead"); it != p.end()) {
         splice_ahead.store(it->second == "1", std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("picks"); it != p.end()) {
+        Core::Picks::bits.store(static_cast<u32>(std::atoi(it->second.c_str())), std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("trims"); it != p.end()) {
+        Core::Trims::bits.store(static_cast<u32>(std::atoi(it->second.c_str())), std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("wind_step"); it != p.end()) {
+        Core::NativeFrameRates::SetWindStep(it->second == "1");
+    }
+    if (const auto it = p.find("question_first"); it != p.end()) {
+        question_first.store(it->second == "1", std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("question_ways"); it != p.end()) {
+        question_ways.store(static_cast<u32>(std::atoi(it->second.c_str())), std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("question_check"); it != p.end()) {
+        question_check.store(it->second == "1", std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("release"); it != p.end()) {
+        release_mode.store(it->second == "1" ? 1u : 2u, std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("compute_thread"); it != p.end()) {
+        compute_thread.store(std::atoi(it->second.c_str()), std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("wait_nap"); it != p.end()) {
+        wait_nap.store(static_cast<u32>(std::strtoul(it->second.c_str(), nullptr, 10)), std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("resolver_spin"); it != p.end()) {
+        resolver_spin.store(static_cast<u32>(std::strtoul(it->second.c_str(), nullptr, 10)), std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("compute_spin"); it != p.end()) {
+        compute_spin.store(static_cast<u32>(std::strtoul(it->second.c_str(), nullptr, 10)), std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("question_spin"); it != p.end()) {
+        question_spin.store(static_cast<u32>(std::strtoul(it->second.c_str(), nullptr, 10)), std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("skip_list"); it != p.end()) {
+        skip_list.store(it->second == "1", std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("par_sun"); it != p.end()) {
+        par_sun.store(std::atoi(it->second.c_str()), std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("card_waves"); it != p.end()) {
+        card_waves.store(it->second == "1", std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("feathers"); it != p.end()) { // (the setting feather_count: 100, 50, 33; not saved)
+        TlgSettings::Get().feather_count = std::clamp(std::atoi(it->second.c_str()), 0, 100);
+    }
+    if (const auto it = p.find("window_mode"); it != p.end()) { // (0 window, 1 borderless, 2 exclusive full screen; the window follows it within a picture)
+        TlgSettings::Get().display_mode = std::clamp(std::atoi(it->second.c_str()), 0, 2);
+    }
+    if (const auto it = p.find("present_mode"); it != p.end()) {
+        present_mode.store(std::atoi(it->second.c_str()), std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("card_parts"); it != p.end()) {
+        card_parts.store(std::atoi(it->second.c_str()), std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("card_lanes"); it != p.end()) {
+        card_auto.store(it->second == "auto", std::memory_order_relaxed);
+        if (it->second != "auto") {
+            card_lanes.store(it->second == "1", std::memory_order_relaxed);
+        }
+    }
+    if (const auto it = p.find("lanes_check"); it != p.end()) {
+        lanes_check.store(it->second == "1", std::memory_order_relaxed);
     }
     if (const auto it = p.find("gskip"); it != p.end()) {
         gskip.store(it->second == "1", std::memory_order_relaxed);
@@ -690,6 +835,7 @@ nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
     set("resolver", d_resolver);
     set("record", d_record);
     set("gpu", d_gpu);
+    set("gpu_groups", d_gpu_groups);
     set("present", d_present);
     if (const auto it = p.find("task"); it != p.end()) {
         std::scoped_lock lock{task_names_mutex};
@@ -794,9 +940,91 @@ nlohmann::json LayoutEndpoint(const Core::DebugServer::Params& p) {
     return j;
 }
 
+#ifdef _WIN32
+// The scripts inside the samples (/task_profile?lua=1). The script machine keeps a record per call (state + 0x18 first, + 0x28 the running one, 0x18 bytes: {the
+// caller's base, the caller's place}); the function lies in the slot below its base; function + 0x10 its text: + 0x20 the instructions, + 0x48 where it comes from
+// {line, last line, count, + 0x10 a line per instruction, + 0x28 the file, + 0x30 the name}. Read through the system: a wrong pointer only ends the walk.
+template <class T>
+T Peek(u64 address) {
+    T value{};
+    SIZE_T got = 0;
+    return ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(address), &value, sizeof(T), &got) != 0 && got == sizeof(T) ? value : T{};
+}
+constexpr u64 LuaRunFrom = Binding::At::ScriptExecute, LuaRunTo = Binding::At::ScriptExecute + 30912; ///< and its size
+u64 LuaState() {
+    const u64 app = Peek<u64>(NativeDraw::ImageBase() + (Binding::At::App - 0x1000000));
+    const u64 holder = app != 0 ? Peek<u64>(Peek<u64>(app + 0x40) + 0x20) : 0;
+    return holder != 0 ? Peek<u64>(holder + 8) : 0;
+}
+struct LuaFrame {
+    u64 text = 0; ///< the function's text; 0 = a function of the game
+    s32 line = 0;
+};
+u32 LuaFrames(const CONTEXT& ctx, std::array<LuaFrame, 24>& out, s32& op) {
+    const u64 state = LuaState();
+    const u64 first = Peek<u64>(state + 0x18), last = Peek<u64>(state + 0x28);
+    if (state == 0 || last < first || last - first > 0x18 * 400) {
+        return 0;
+    }
+    op = -1;
+    u64 base = Peek<u64>(state + 0x50), place = 0; // (the running function's place is only in a register)
+    u32 n = 0;
+    for (u64 record = last; record > first && n < out.size(); record -= 0x18) {
+        LuaFrame f{};
+        if ((Peek<u32>(base - 0x10) & 0xf) == 9) {
+            f.text = Peek<u64>(Peek<u64>(base - 8) + 0x10);
+            const u64 code = Peek<u64>(f.text + 0x20), from = Peek<u64>(f.text + 0x48);
+            const u32 count = Peek<u32>(from + 8);
+            const u64 in = place;
+            if (n == 0) {
+                for (const u64 r : {ctx.Rax, ctx.Rbx, ctx.Rcx, ctx.Rdx, ctx.Rsi, ctx.Rdi, ctx.R8, ctx.R9, ctx.R10, ctx.R11, ctx.R12, ctx.R13, ctx.R14, ctx.R15}) {
+                    if (r >= code && r < code + 4ull * count && (r & 3) == (code & 3)) {
+                        place = r;
+                        break;
+                    }
+                }
+                op = place != 0 ? static_cast<s32>(Peek<u32>(place) >> 25) : -1;
+            }
+            const u64 at = n == 0 ? place : in;
+            f.line = at >= code && at < code + 4ull * count ? Peek<s32>(Peek<u64>(from + 0x10) + ((at - code) & ~3ull)) : 0;
+        }
+        out[n++] = f;
+        base = Peek<u64>(record);
+        place = Peek<u64>(record + 8) - 4;
+    }
+    return n;
+}
+std::string LuaText(u64 string) {
+    std::array<char, 200> text{};
+    for (u32 i = 0; string != 0 && i + 1 < text.size(); ++i) {
+        if ((text[i] = Peek<char>(string + 0x14 + i)) == 0) {
+            break;
+        }
+    }
+    for (char& c : text) {
+        c = c != 0 && (c < 32 || c > 126) ? '?' : c;
+    }
+    return text.data();
+}
+#endif
+
 nlohmann::json TaskProfile(const Core::DebugServer::Params& p) {
     nlohmann::json j;
 #ifdef _WIN32
+    u32 stacks_of = p.contains("stacks") ? static_cast<u32>(std::strtoul(p.at("stacks").c_str(), nullptr, 16)) : 0u; // a job's callback: its samples with the chain of callers
+    if (p.contains("stacks") && p.at("stacks").find_first_not_of("0123456789abcdefABCDEF") != std::string::npos) { // or a task by its name: its samples the same way
+        std::scoped_lock lock{task_names_mutex};
+        stacks_of = ~0u - 1; // (a name nobody has: no samples)
+        for (u32 id = 0; id < MaxTaskIds; ++id) {
+            if (task_names[id] == "Task:" + p.at("stacks") || task_names[id] == p.at("stacks")) {
+                stacks_of = id;
+                break;
+            }
+        }
+    }
+    const bool lua = p.contains("lua"); // every sample inside the game's script machine, with the script functions that called each other
+    auto stacks = nlohmann::json::array(), scripts = nlohmann::json::array();
+    std::unordered_map<u64, u32> texts;
     const double seconds = p.contains("seconds") ? std::atof(p.at("seconds").c_str()) : 8.0;
     const u32 hz = p.contains("hz") ? static_cast<u32>(std::strtoul(p.at("hz").c_str(), nullptr, 10)) : 1000u;
     const u64 base = Core::GuestHooks::EbootBase();
@@ -823,14 +1051,55 @@ nlohmann::json TaskProfile(const Core::DebugServer::Params& p) {
                 continue;
             }
             CONTEXT ctx{};
-            ctx.ContextFlags = CONTEXT_CONTROL;
+            ctx.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
             const bool ok = GetThreadContext(handles[i], &ctx) != 0;
             const u32 task = task_slots[i].task.load(std::memory_order_relaxed);
+            std::array<u64, 40> chain{};
+            u32 links = 0;
+            std::array<LuaFrame, 24> frames{};
+            u32 depth = 0;
+            s32 op = -1;
+            if (ok && ((lua && task != ~0u) || (stacks_of != 0 && task == stacks_of)) && stacks.size() < (lua ? 200000u : 30000u)) { // (the game keeps frame pointers; read through the system, a wrong one only ends the chain)
+                chain[links++] = ctx.Rip;
+                for (u64 frame = ctx.Rbp, two[2]; links < chain.size(); frame = two[0]) {
+                    SIZE_T got = 0;
+                    if (frame < 0x10000 || (frame & 7) != 0 || ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(frame), two, 16, &got) == 0 || got != 16) {
+                        break;
+                    }
+                    chain[links++] = two[1];
+                    if (two[0] <= frame) {
+                        break;
+                    }
+                }
+            }
+            if (lua && std::any_of(chain.begin(), chain.begin() + links, [&](u64 at) { return at - base >= LuaRunFrom - 0x1000000 && at - base < LuaRunTo - 0x1000000; })) {
+                depth = LuaFrames(ctx, frames, op);
+            }
             ResumeThread(handles[i]);
+            if (lua) {
+                links = depth != 0 ? links : 0;
+                if (depth != 0) {
+                    auto one = nlohmann::json::array({task < MaxTaskIds ? task_names[task] : fmt::format("job {:08x}", task), op});
+                    for (u32 k = 0; k < depth; ++k) {
+                        one.push_back({frames[k].text != 0 ? static_cast<s32>(texts.try_emplace(frames[k].text, static_cast<u32>(texts.size())).first->second) : -1, frames[k].line});
+                    }
+                    scripts.push_back(std::move(one));
+                }
+            }
             if (!ok) {
                 continue;
             }
             const u64 off = ctx.Rip >= base && ctx.Rip - base < 0x8000000ull ? ctx.Rip - base : 0xffffffffull;
+            if (links != 0) {
+                auto one = nlohmann::json::array();
+                for (u32 k = 0; k < links; ++k) {
+                    if (lua && k > 0 && chain[k - 1] - base >= LuaRunFrom - 0x1000000 && chain[k - 1] - base < LuaRunTo - 0x1000000) {
+                        break; // (what calls the script machine is not looked at)
+                    }
+                    one.push_back(chain[k] >= base && chain[k] - base < 0x8000000ull ? chain[k] - base + 0x1000000 : 0);
+                }
+                stacks.push_back(std::move(one));
+            }
             ++counts[(static_cast<u64>(task) << 32) | off];
             if (off == 0xffffffffull) {
                 ++host[task][ctx.Rip];
@@ -854,6 +1123,17 @@ nlohmann::json TaskProfile(const Core::DebugServer::Params& p) {
         per_total[static_cast<u32>(k >> 32)] += c;
     }
     j["samples"] = samples;
+    j["stacks"] = std::move(stacks);
+    if (lua) { // per sample of `stacks`: [task, instruction, [function, line] from the running one outwards]
+        std::vector<nlohmann::json> names(texts.size());
+        for (const auto& [text, index] : texts) {
+            const u64 from = Peek<u64>(text + 0x48);
+            names[index] = {LuaText(Peek<u64>(from + 0x28)), Peek<s32>(from), Peek<s32>(from + 4), LuaText(Peek<u64>(from + 0x30))};
+        }
+        j["scripts"] = std::move(scripts);
+        j["lua_state"] = LuaState();
+        j["script_functions"] = names;
+    }
     j["threads"] = n_slots;
     j["seconds"] = seconds;
     j["hz"] = hz;
@@ -862,7 +1142,7 @@ nlohmann::json TaskProfile(const Core::DebugServer::Params& p) {
     std::scoped_lock lock{task_names_mutex};
     for (auto& [task, list] : per) {
         std::sort(list.begin(), list.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
-        const std::string name = task == ~0u ? std::string{"(none)"} : task < MaxTaskIds && !task_names[task].empty() ? task_names[task] : fmt::format("span {}", task);
+        const std::string name = task == ~0u ? std::string{"(none)"} : task < MaxTaskIds && !task_names[task].empty() ? task_names[task] : task >= MaxTaskIds ? fmt::format("job {:08x}", task) : fmt::format("span {}", task);
         auto& t = tasks[name];
         t["samples"] = per_total[task];
         auto& top = t["top"] = nlohmann::json::array();
@@ -901,13 +1181,108 @@ nlohmann::json TaskProfile(const Core::DebugServer::Params& p) {
 void RegisterEndpoint() {
     static std::once_flag once;
     std::call_once(once, [] {
+        Core::DebugServer::Register("/picks", "the four small savings of picks.h (/test_delay?picks=BITS): which are on, what they did", [](const Core::DebugServer::Params&) -> nlohmann::json {
+            using namespace Core::Picks;
+            nlohmann::json who = nlohmann::json::array();
+            {
+                const std::scoped_lock lock{check_mutex};
+                for (const auto& [r, n] : readers) {
+                    who.push_back({{"site", fmt::format("{:08x}", r.site)}, {"size", {r.width, r.height}}, {"row_pitch", r.row_pitch}, {"same_thread", r.same_thread},
+                                   {"same_layout", r.same_layout}, {"direct", r.direct}, {"reads", n}});
+                }
+            }
+            return {{"readers", who}, {"wet_lists_same", wet_lists_same.load()}, {"wet_lists_different", wet_lists_different.load()}, {"wet_lists_unseen", wet_lists_unseen.load()},
+                    {"wet_list_uploaded_by_another_thread", wet_other_thread.load()}, {"bits", bits.load()}, {"wet_lists", wet_lists.load()}, {"wet_lists_where_no_force_acts", wet_lists_idle.load()}, {"wet_steps_run", wet_steps.load()},
+                    {"wet_steps_left_out", wet_left_out.load()}, {"reads_direct", reads_direct.load()}, {"reads_copied", reads_copied.load()}, {"searches_checked", searches_checked.load()}, {"searches_different", searches_different.load()}};
+        });
+        Core::DebugServer::Register("/engine_preset", "the engine preset in force (engine_preset.h) and the settings that hang on it", [](const Core::DebugServer::Params&) -> nlohmann::json {
+            return {{"preset", Core::EnginePreset::Name()}, {"by_hand", Core::EnginePreset::by_hand.load()}, {"depth_scans_together", Core::Trims::On(Core::Trims::ScanTogether)},
+                    {"question_ways", question_ways.load()}, {"workers_sleep", Core::EnginePreset::WorkersSleep()}, {"trico_order", Core::EnginePreset::TricoOrder()},
+                    {"threads_stay_awake", card_of_its_own.load() && std::thread::hardware_concurrency() >= 12}, {"lanes", CardAutoJson()}};
+        });
+        Core::DebugServer::Register("/trims", "the small savings of trims.h (/test_delay?trims=BITS): which are on, how often each engine lock was found taken, window clears", [](const Core::DebugServer::Params&) -> nlohmann::json {
+            using namespace Core::Trims;
+            constexpr const char* Names[] = {"animation", "scripts", "post_effects", "loading"};
+            nlohmann::json locks = nlohmann::json::object();
+            for (std::size_t i = 0; i < places.size(); ++i) {
+                const PlaceCount& c = places[i];
+                locks[Names[i]] = {{"found_taken", c.waits.load()}, {"tries", c.steps.load()}, {"waited_us", c.ns.load() / 1000}, {"longest_us", c.longest_ns.load() / 1000}};
+            }
+            return {{"bits", bits.load()}, {"locks", locks}, {"window_clears", clears.load()}, {"window_clears_left_out", clears_left_out.load()}};
+        });
+        Core::DebugServer::Register("/step_list", "?ms=60[&every=1]: every job of the next pictures with its shader, time marks on the card, waits and the memory it reads and writes", [](const Core::DebugServer::Params& p) -> nlohmann::json {
+            const auto it = p.find("ms");
+            return Stream::StepList(it != p.end() ? static_cast<u32>(std::atoi(it->second.c_str())) : 60u, p.contains("every"));
+        });
+        Core::DebugServer::Register("/card_lanes", "two lanes on the card: what went where, and what one lane waited for (the list starts over)", [](const Core::DebugServer::Params&) -> nlohmann::json { return Stream::LanesReport(true); });
+        Core::DebugServer::Register("/answer_trace", "?on=0|1: times of the game's physics questions (native_answer_trace.h); without arguments the last ones", [](const Core::DebugServer::Params& p) -> nlohmann::json {
+            namespace T = Core::AnswerTrace;
+            if (const auto it = p.find("on"); it != p.end()) {
+                T::uses_on.store(it->second == "1" && p.contains("uses"));
+                T::jobs_on.store(it->second == "1" && p.contains("jobs"));
+                {
+                    const std::scoped_lock lock{T::jobs_mutex};
+                    T::card_jobs.clear();
+                }
+                T::on.store(it->second == "1");
+                return {{"on", T::On()}};
+            }
+            nlohmann::json list = nlohmann::json::array();
+            for (const T::Asked& a : T::asked) {
+                const u64 v = a.value.load();
+                if (v == ~0ull) { // (went first, in a parcel of its own)
+                    if (a.card_end.load() != 0) {
+                        list.push_back({{"first", true}, {"queue", a.queue.load()}, {"made", a.made.load()}, {"taken", a.taken.load()}, {"sent", a.sent.load()}, {"done", a.done.load()}, {"told", a.told.load()},
+                                        {"card_first", a.card_first.load()}, {"card_unit", a.card_unit.load()}, {"card_end", a.card_end.load()}, {"jobs", a.jobs.load()}, {"popped", a.popped.load()}, {"recorded", a.before.load()}, {"longest", a.longest.load()}, {"longest_job", a.longest_job.load()}, {"busy", a.busy.load()}, {"line", a.line.load()}, {"doing", a.doing.load()}, {"doing_since", a.doing_since.load()}, {"before_jobs", a.before_jobs.load()}, {"before_longest", a.before_longest.load()}, {"before_longest_kind", a.before_longest_kind.load()},
+                                        {"sub_in", a.sub_in.load()}, {"sub_freed", a.sub_freed.load()}, {"sub_ended", a.sub_ended.load()}, {"sub_call", a.sub_call.load()}, {"sub_called", a.sub_called.load()}, {"sub_waits", a.sub_waits.load()}, {"first_begin", a.first_begin.load()}});
+                    }
+                    continue;
+                }
+                const T::Sent &s = T::sent[v % T::Kept], &b = T::sent[(v - 1) % T::Kept];
+                if (v < 2 || s.value.load() != v || b.value.load() != v - 1 || s.end.load() == 0 || b.end.load() == 0) {
+                    continue;
+                }
+                list.push_back({{"value", v}, {"made", a.made.load()}, {"taken", a.taken.load()}, {"closed", a.closed.load()}, {"sent", s.sent.load()}, {"queue", a.queue.load()}, {"popped", a.popped.load()}, {"before", a.before.load()}, {"done", a.done.load()},
+                                {"told", a.told.load()}, {"card_first", s.first.load()}, {"card_unit", s.unit.load()}, {"card_end", s.end.load()}, {"card_before_first", b.first.load()},
+                                {"card_before_end", b.end.load()}, {"before_sent", b.sent.load()}, {"jobs", s.jobs.load()}, {"jobs_before_unit", s.jobs_before_unit.load()}, {"stage_first", s.stage_first.load()}, {"stage_end", s.stage_end.load()}, {"buffers", s.stage_bytes.load()}});
+            }
+            nlohmann::json asks = nlohmann::json::array(), reads = nlohmann::json::array(); // (the question's two ends)
+            for (const T::Ask& a : T::asks) {
+                if (a.end.load() != 0) {
+                    asks.push_back({{"begin", a.begin.load()}, {"end", a.end.load()}, {"ours", a.ours.load()}, {"dispatches", a.dispatches.load()}});
+                }
+            }
+            for (const T::Read& r : T::reads) {
+                if (r.done.load() != 0) {
+                    reads.push_back({{"collect", r.collect.load()}, {"enter", r.enter.load()}, {"waited", r.waited.load()}, {"rays_done", r.rays_done.load()}, {"boxes_done", r.boxes_done.load()}, {"done", r.done.load()},
+                                     {"rays", r.rays.load()}, {"boxes", r.boxes.load()}, {"items", r.items.load()}});
+                }
+            }
+            nlohmann::json shared = nlohmann::json::array(), works = nlohmann::json::object();
+            const std::scoped_lock lock{T::uses_mutex};
+            for (const auto& [k, f] : T::shared_uses) {
+                shared.push_back({{"back", std::get<0>(k)}, {"how", std::get<1>(k)}, {"queue", std::get<2>(k)}, {"work", std::get<3>(k)}, {"shader", fmt::format("{:x}", std::get<4>(k))},
+                                  {"questions", std::get<0>(f)}, {"bytes", std::get<1>(f)}, {"buffer", fmt::format("{:x}", std::get<2>(f))}});
+            }
+            for (const auto& [w, n] : T::unit_works) {
+                works[std::to_string(w)] = n;
+            }
+            nlohmann::json card = nlohmann::json::array();
+            {
+                const std::scoped_lock jobs_lock{T::jobs_mutex};
+                for (const T::CardJob& c : T::card_jobs) {
+                    card.push_back({{"shader", fmt::format("{:x}", c.tag)}, {"work", c.work}, {"seen", c.seen}, {"waits", c.waits}, {"ns", c.seen != 0 ? c.ns / c.seen : 0}});
+                }
+            }
+            return {{"asks", asks}, {"reads", reads}, {"card_jobs", card}, {"asked", T::asked_count.load()}, {"questions", list}, {"question_first", Core::Vkb::Stream::QuestionReport()}, {"shared", shared}, {"uses", {{"questions", T::uses_questions}, {"nothing_shared_in_its_submission", T::uses_clean}, {"nothing_shared_4_back", T::uses_clean_all}, {"physics_uses_by_work", works}}}};
+        });
         Core::DebugServer::Register("/test_delay",
                                     "sensitivity test delays: ?render=us&resolver=us&record=us&gpu=us&present=us&task=name@us+name@us, ?off=1; no arguments: the state",
                                     Endpoint);
         Core::DebugServer::Register("/test_layout",
                                     "K1 / K6 thread layout test: ?render=mask&backend=mask&engine=mask&havok=mask&other=mask (logical CPU bits), ?prio_<group>=-2..2 (thread priority), ?off=1; no arguments: the state",
                                     LayoutEndpoint);
-        Core::DebugServer::Register("/task_profile", "?seconds=8&hz=1000: samples every thread that runs engine task spans; per task the game-image addresses (spans file on)",
+        Core::DebugServer::Register("/task_profile", "?seconds=8&hz=1000: samples every thread that runs engine task spans; per task the game-image addresses (spans file on); jobs by their callback; ?stacks=<callback, hex, or a task's name>: that job's or task's samples with their callers",
                                     TaskProfile);
         if (d_render.load() + d_resolver.load() + d_record.load() + d_gpu.load() + d_present.load() != 0 || !tasks_asked.empty()) {
             LOG_WARNING(Core, "TEST DELAY ON at start: render {} us, resolver {} us, record {} us, gpu {} us, present {} us, tasks '{}'", d_render.load(),
@@ -944,7 +1319,7 @@ void AtGraphicsSubmit() {
         return;
     }
     if (const u64 us = d_resolver.load(std::memory_order_relaxed); us != 0) {
-        Stream::DeferPrepared(Stream::Work::Other,
+        Stream::DeferPrepared(Stream::Work::Other, {},
                               [us] {
                                   BusyWaitUs(us);
                                   c_resolver.fetch_add(1, std::memory_order_relaxed);
@@ -995,6 +1370,9 @@ void RegisterTask(u32 id, const char* name) {
     }
 }
 
+bool SkipList() {
+    return skip_list.load(std::memory_order_relaxed);
+}
 bool SkipDispatch(u64 groups, bool indirect, u64 hash) {
     const u64 below = skip_below.load(std::memory_order_relaxed);
     if (below == 0 || indirect || groups >= below) {
@@ -1181,6 +1559,18 @@ u32 GChunks() {
     return gchunks.load(std::memory_order_relaxed);
 }
 
+bool QuestionFirst() {
+    return question_first.load(std::memory_order_relaxed);
+}
+u32 QuestionWays() {
+    return question_ways.load(std::memory_order_relaxed);
+}
+bool QuestionCheck() {
+    return question_check.load(std::memory_order_relaxed);
+}
+u32 ReleaseMode() {
+    return release_mode.load(std::memory_order_relaxed);
+}
 bool GSplit() {
     return gsplit.load(std::memory_order_relaxed);
 }
@@ -1191,6 +1581,116 @@ bool SpliceAhead() {
 
 bool GSkip() {
     return gskip.load(std::memory_order_relaxed);
+}
+int ComputeThread() {
+    return compute_thread.load(std::memory_order_relaxed);
+}
+/// The waits that stay awake, by themselves. The card is chosen while the GPU library starts, the game's loader hands over its settings only later (tlggpu_set_sema_test): called by both, does
+/// its work once both have been
+static void AwakeWaits() {
+    // Between the parts of a physics step the next work comes within tens of microseconds: a Havok thread that stays awake that long starts it sooner, for some processor time.
+    // Not on a small or shared processor: there the waiting thread takes time and power from the ones that work
+    const auto open = [](Core::Diag::Name name) { const char* v = Core::Diag::Raw(name); return v == nullptr || v[0] == 0; };
+    if (card_of_its_own.load() && std::thread::hardware_concurrency() >= 12 && sema_spin_cycles != nullptr && open("TLG_HAVOK_SPIN_US") && open("TLG_MUTEX_LOOKS")) {
+        SetHavokSpin(50);
+        sema_spin_cycles[WaitSpinMutex] = 300;
+        if (open("TLG_DIRECT_WAIT")) { // (set to anything: the loader's own reading of it counts)
+            sema_spin_cycles[WaitDirectSema] = 1;
+        }
+    }
+}
+void QuestionCardKnown(bool inside_the_processor) {
+    const char* e = Core::Diag::Raw("TLG_VKB_QUESTION_WAYS");
+    if (inside_the_processor && (e == nullptr || e[0] == 0)) {
+        question_ways.fetch_and(~QuestionLane, std::memory_order_relaxed); // (its own queue brings nothing there)
+    } else if (!inside_the_processor && std::thread::hardware_concurrency() >= 12 && (e == nullptr || e[0] == 0) && question_first.load()) {
+        question_ways.fetch_or(QuestionWatch | QuestionPastRuns, std::memory_order_relaxed); // (the answer is there sooner; costs a thread that looks while the card works on it)
+        // (QuestionPastRuns: with the compute thread on, the question need not stand behind its open runs)
+    }
+    card_of_its_own.store(!inside_the_processor);
+    AwakeWaits();
+}
+/// Lanes on the card on graphics inside the processor: left out by default. Such a chip is busy without them, and handing work from lane to lane only adds processor time
+bool LanesCardKnown(bool inside_the_processor) {
+    const char asked = LanesAsked();
+    return asked >= '1' && asked <= '3' && !(asked == '1' && inside_the_processor);
+}
+void NoLanes() {
+    card_auto.store(false);
+    card_lanes.store(false);
+}
+u32 WaitNap() {
+    return wait_nap.load(std::memory_order_relaxed);
+}
+u32 ResolverSpin() {
+    return resolver_spin.load(std::memory_order_relaxed);
+}
+u32 ComputeSpin() {
+    return compute_spin.load(std::memory_order_relaxed);
+}
+u32 QuestionSpin() {
+    return question_spin.load(std::memory_order_relaxed);
+}
+bool CardWaves() {
+    return card_waves.load(std::memory_order_relaxed);
+}
+int PresentMode() {
+    return present_mode.load(std::memory_order_relaxed);
+}
+int CardParts() {
+    return card_parts.load(std::memory_order_relaxed);
+}
+nlohmann::json CardAutoJson() {
+    return {{"auto", card_auto.load()}, {"lanes", card_lanes.load()}, {"behind_pct", card_behind_pct.load()}, {"switched_on", c_card_on.load()}, {"switched_off", c_card_off.load()}};
+}
+void CardFinished(u64 made_ns, u64 done_ns) {
+    static u64 first = 0, behind = 0;
+    static u32 pictures = 0, same = 0;
+    static u32 patience = 8, since_off = ~0u; ///< windows of 32 pictures
+    if (first == 0 || made_ns < first || made_ns - first > 2'000'000'000ull) { // (the first one, or a loading screen between)
+        first = made_ns, behind = 0, pictures = 0, same = 0;
+        return;
+    }
+    behind += done_ns - made_ns;
+    if (++pictures < 32) {
+        return;
+    }
+    const u64 pct = behind * 100 / std::max<u64>(made_ns - first, 1);
+    first = made_ns, behind = 0, pictures = 0;
+    card_behind_pct.store(pct, std::memory_order_relaxed);
+    if (!card_auto.load(std::memory_order_relaxed)) {
+        same = 0, patience = 8, since_off = ~0u;
+        return;
+    }
+    const auto turn = [](bool on) {
+        same = 0;
+        card_lanes.store(on, std::memory_order_relaxed);
+        (on ? c_card_on : c_card_off).fetch_add(1, std::memory_order_relaxed);
+    };
+    if (!card_lanes.load(std::memory_order_relaxed)) {
+        since_off += since_off != ~0u ? 1u : 0u;
+        same = pct >= 80 ? same + 1 : 0;
+        if (same >= 3) {
+            patience = since_off <= 6 ? std::min(patience * 2, 256u) : 8u; // (needed again at once: the next look comes later)
+            turn(true);
+        }
+        return;
+    }
+    // With the lanes the card may get ahead because of them, or because it has little to do: only a look without them tells
+    same = pct < 50 ? same + 1 : 0;
+    if (same >= patience) {
+        since_off = 0;
+        turn(false);
+    }
+}
+bool CardLanes() {
+    return card_lanes.load(std::memory_order_relaxed);
+}
+bool LanesCheck() {
+    return lanes_check.load(std::memory_order_relaxed);
+}
+int ParSun() {
+    return par_sun.load(std::memory_order_relaxed);
 }
 
 bool GbufHalf() {
@@ -1433,7 +1933,11 @@ void AtTaskEnd(u32 id) {
 
 } // namespace Core::TestDelay
 
-extern "C" void tlggpu_set_sema_test(void (*meters)(u64* out, int n), volatile u64* spin_cycles) {
+extern "C" void tlggpu_set_sema_test(void (*meters)(u64* out, int n), volatile u64* settings) {
     Core::TestDelay::sema_meters_fn = meters;
-    Core::TestDelay::sema_spin_cycles = spin_cycles;
+    Core::TestDelay::sema_spin_cycles = settings;
+    const auto number = [](Core::Diag::Name name) { const char* e = Core::Diag::Raw(name); return e != nullptr ? static_cast<u32>(std::strtoul(e, nullptr, 10)) : 0u; };
+    Core::TestDelay::SetHavokSpin(number("TLG_HAVOK_SPIN_US"));
+    settings[Core::TestDelay::WaitSpinMutex] = number("TLG_MUTEX_LOOKS");
+    Core::TestDelay::AwakeWaits();
 }

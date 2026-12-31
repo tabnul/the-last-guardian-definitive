@@ -12,10 +12,13 @@ namespace Core::Binding {
 
 struct FrameRing {
     u32 bytes;
-    u8 unused_004[0x14];
+    u8 unused_004[4];
+    u32 frame_index; ///< 0 to 2, moves at the end of a frame
+    u8 unused_00c[0xc];
     u64 start; ///< address of the ring's memory; ours once it is placed
 };
 static_assert(offsetof(FrameRing, bytes) == 0x0);
+static_assert(offsetof(FrameRing, frame_index) == 0x8);
 static_assert(offsetof(FrameRing, start) == 0x18);
 
 } // namespace Core::Binding

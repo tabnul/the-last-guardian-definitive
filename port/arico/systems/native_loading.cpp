@@ -3,6 +3,7 @@
 
 #include "arico/binding/game_addresses.h"
 #include "platform/native_intrin.h"
+#include "arico/diag/trims.h"
 #ifndef _WIN32
 #include <strings.h>
 #define _stricmp strcasecmp // the same ASCII case-blind compare
@@ -62,12 +63,13 @@ std::atomic<u64> by_extension[8]{};
 /// The engine's lock words here: 0 -> 1, else a 100 us wait and again; released 1 -> 0.
 void Lock(u64 word) {
     std::atomic_ref<u32> lock(*reinterpret_cast<u32*>(word));
+    Core::Trims::LockWait wait{Core::Trims::Place::Loading};
     for (;;) {
         u32 expected = 0;
         if (lock.compare_exchange_strong(expected, 1)) {
             return;
         }
-        std::this_thread::sleep_for(std::chrono::microseconds(100));
+        wait.Step();
     }
 }
 void Unlock(u64 word) {

@@ -9,6 +9,7 @@
 #include <vector>
 #include "base/types.h"
 #include "arico/device/bindings.h"
+#include "arico/vk/vk_common.h"
 
 namespace Core::Device::Dispatches {
 struct Program;
@@ -40,6 +41,31 @@ void NoteTimed(u64 shader, u64 hash, u32 stamp, u32 x, u32 y, u32 z, bool indire
 /// The pipeline warm-up (native_vkb_pipeline_warm.h): makes the pipeline of a stored compute stage before the game's first dispatch of it, which then
 /// takes it. For stages without an image with a dynamic mip index (that one needs the dispatch's user data). False: it could not be made
 bool Warm(const Core::Program::StageInfo& info, std::vector<u32> spv);
+
+/// The player's setting for fewer feathers (feather_count): the culling program that visits only every second or third one, always the same ones, in the game's own order (it runs as the
+/// one group the game asks for). Null: this program is not the culling one, or all feathers are drawn.
+[[nodiscard]] vk::Pipeline FewerFeathers(u64 program);
+
+/// The constant buffer `buffer` was just updated from `source` (the game gave it new memory and a new version): the particle block's (0x1f0 bytes) record count and first record are kept
+/// for the dispatches that follow on this thread. The memory they went to is slow to read right after.
+void NoteConstants(u64 buffer, u64 source);
+/// They were noted for the buffer with this id, in this memory
+[[nodiscard]] bool NotedConstants(u64 buffer_id, u64 address, u32& count, u32& first);
+
+/// The same for a dispatch that is recorded later, on another thread: asked at the game's call, given to that thread while it records (null: over)
+struct GivenConstants {
+    bool known{};
+    u32 count{}, first{};
+};
+[[nodiscard]] GivenConstants NotedFor(const Core::Device::Dispatches::Program& program, const Core::Device::StageBindings& stage);
+void GiveConstants(const GivenConstants* constants);
+
+/// The two programs of the game's physics question (rays and boxes): the game waits for their answers
+[[nodiscard]] constexpr bool IsQuestion(u64 hash) {
+    return hash == 0xe15f3156 || hash == 0x9369a7f3;
+}
+/// The debug dump of a frame's images is asked for
+[[nodiscard]] bool FrameDumpArmed();
 
 /// After the frame's submission has finished (SubmitGraphics): the GPU time of its dispatches, by shader
 void FrameDone();

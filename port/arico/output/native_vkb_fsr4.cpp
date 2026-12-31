@@ -7,7 +7,6 @@
 #include <cstdlib>
 #include <deque>
 #include <fstream>
-#include <mutex>
 #include <utility>
 #include <vector>
 
@@ -20,7 +19,6 @@
 #include "arico/vk/frame_work.h"
 #include "arico/output/output_barrier.h"
 #include "arico/vk/vk_context.h"
-#include "arico/vk/vk_queue_lock.h"
 #include "platform/settings/tlg_settings.h"
 
 namespace Core::Vkb::Fsr4 {
@@ -130,9 +128,7 @@ bool EnsureInputs(u32 w, u32 h, vk::Format color_format, vk::Format depth_format
         return true;
     }
     if (input_color != VK_NULL_HANDLE || input_depth != VK_NULL_HANDLE) {
-        // earlier frames may still read them; every queue must be left alone during the wait (Vulkan), so it holds the queue lock
-        std::scoped_lock queue_lock{Core::Vk::queue_mutex};
-        (void)device_of->GetDevice().waitIdle();
+        (void)Core::Vk::FrameWork::WaitForCard(device_of->GetDevice()); // earlier frames may still read them
         DestroyInputs();
     }
     if (!MakeCopyImage(w, h, color_format, vk::ImageAspectFlagBits::eColor, input_color, input_color_alloc, input_color_view) ||

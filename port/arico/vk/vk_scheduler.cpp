@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "arico/vk/vk_scheduler.h"
+#include "arico/tracker/native_vkb_stream.h"
 
 #include "base/check.h"
 #include "base/log.h"
@@ -53,6 +54,7 @@ void Scheduler::Flush(SubmitInfo& info) {
     };
     {
         std::scoped_lock lock{submit_mutex};
+        Core::Vkb::Stream::SendHeld();
         const vk::Result result = instance.GetGraphicsQueue().submit(submit, info.fence);
         if (result == vk::Result::eErrorDeviceLost) {
             LOG_CRITICAL(Render_Vulkan, "vkb scheduler: device lost at submit");

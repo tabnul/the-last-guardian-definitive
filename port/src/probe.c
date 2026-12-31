@@ -2459,6 +2459,11 @@ static int door_stub(uint64_t site, unsigned length, const unsigned char *setup,
     return 1;
 }
 
+/* Does the game's code at `at` differ from `bytes`? The two functions for names are only called here, so a hook at their start is fine: it was made after the same check. */
+static int code_differs(uint64_t at, const unsigned char *bytes, unsigned n) {
+    if ((at == door_sym_hash || at == door_sym_intern) && image[at] == 0xe9) return 0;
+    return memcmp(image + at, bytes, n) != 0;
+}
 static void install_pc_door(Segment *segments, uint64_t count) {
     static const unsigned char list_b[7] = {0x4c,0x89,0xb5,0xa0,0xef,0xff,0xff},    /* mov [rbp-1060h], r14 */
         helper_b[7] = {0x4c,0x8b,0x3d,0x70,0x20,0xdc,0x00},                         /* mov r15, [rip+..] */
@@ -2477,7 +2482,7 @@ static void install_pc_door(Segment *segments, uint64_t count) {
         {door_box_arg, NULL, 8}, {door_width_c, NULL, 8}};
     for (size_t i = 0; i < sizeof checks / sizeof *checks; i++)
         if (!mapped(segments, count, checks[i].at, checks[i].n) ||
-            (checks[i].bytes && memcmp(image + checks[i].at, checks[i].bytes, checks[i].n))) {
+            (checks[i].bytes && code_differs(checks[i].at, checks[i].bytes, checks[i].n))) {
             printf("PC Settings: no row in the Options menu (code signature mismatch at 0x%" PRIx64 ")\n", checks[i].at);
             return;
         }
@@ -2520,7 +2525,7 @@ static void install_pause_quit(Segment *segments, uint64_t count) {
         {pq_snd_cursor, cursor_b, 7}, {pq_snd_decide, decide_b, 7}};
     for (size_t i = 0; i < sizeof checks / sizeof *checks; i++)
         if (!mapped(segments, count, checks[i].at, checks[i].n) ||
-            (checks[i].bytes && memcmp(image + checks[i].at, checks[i].bytes, checks[i].n))) {
+            (checks[i].bytes && code_differs(checks[i].at, checks[i].bytes, checks[i].n))) {
             printf("Exit row: none in the pause menu (code signature mismatch at 0x%" PRIx64 ")\n", checks[i].at);
             return;
         }
@@ -2747,7 +2752,7 @@ static void install_title_quit(Segment *segments, uint64_t count) {
         {tq_lists[0].list, NULL, 8}, {tq_lists[1].list, NULL, 8}, {tq_lists[2].list, NULL, 12}};
     for (size_t i = 0; i < sizeof checks / sizeof *checks; i++)
         if (!mapped(segments, count, checks[i].at, checks[i].n) ||
-            (checks[i].bytes && memcmp(image + checks[i].at, checks[i].bytes, checks[i].n))) {
+            (checks[i].bytes && code_differs(checks[i].at, checks[i].bytes, checks[i].n))) {
             printf("Exit row: none in the start menu (code signature mismatch at 0x%" PRIx64 ")\n", checks[i].at);
             return;
         }

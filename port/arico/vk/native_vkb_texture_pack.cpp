@@ -330,7 +330,9 @@ bool UploadImage(Pending& p) {
         .samples = vk::SampleCountFlagBits::e1,
         .tiling = vk::ImageTiling::eOptimal,
         .usage = vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst,
-        .sharingMode = vk::SharingMode::eExclusive,
+        .sharingMode = instance->ImageSharing(),
+        .queueFamilyIndexCount = instance->ImageFamilyCount(),
+        .pQueueFamilyIndices = instance->ImageFamilies(),
         .initialLayout = vk::ImageLayout::eUndefined,
     };
     const VkImageCreateInfo ci_raw = static_cast<VkImageCreateInfo>(ci);

@@ -73,8 +73,9 @@ VmaPool Pool(const VkBufferCreateInfo& ci) {
 }
 
 Card Make(u64 bytes) {
-    const VkBufferCreateInfo ci{.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = bytes, .usage = AnyUse, .sharingMode = VK_SHARING_MODE_EXCLUSIVE};
-    VmaAllocator const vma = Vkb::Device::Instance().GetAllocator();
+    const auto& card_now = Vkb::Device::Instance();
+    const VkBufferCreateInfo ci{.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = bytes, .usage = AnyUse, .sharingMode = card_now.BufferSharing(), .queueFamilyIndexCount = card_now.BufferFamilyCount(), .pQueueFamilyIndices = card_now.BufferFamilies()};
+    VmaAllocator const vma = card_now.GetAllocator();
     VmaAllocationCreateInfo want{.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, .pool = Pool(ci)};
     Card card;
     const FrameCosts::Timer timer{FrameCosts::Kind::CardMemory};
@@ -109,6 +110,14 @@ void RecordFill(vk::CommandBuffer cmd, Storage::Memory from, vk::Buffer to, u64 
         cmd.fillBuffer(to, 0, VK_WHOLE_SIZE, 0);
     }
 }
+/// What RecordFill reads and writes (a copy of the game's memory is taken by the processor: no buffer of the card)
+std::vector<Stream::Use> FillUses(const Storage::Memory& from, vk::Buffer to, u64 bytes) {
+    std::vector<Stream::Use> uses{Stream::BufferUse(to, 0, bytes, true)};
+    if (from.game == nullptr && from.buffer) {
+        uses.push_back(Stream::BufferUse(from.buffer, from.offset, bytes, false));
+    }
+    return uses;
+}
 Storage::Memory FirstContents(const MemoryRange& memory, bool recording) {
     const Storage::Memory from = GameContents(memory, recording);
     if (!from.Found() && first_contents_missing.fetch_add(1, std::memory_order_relaxed) < 64) {
@@ -134,10 +143,15 @@ void FillCopy(const Table::Part& copy, bool recording) {
             Changed();
         }
     };
-    Stream::DeferPrepared(Work::Upload, ran, [ran, from, to, bytes = copy.bytes](vk::CommandBuffer cmd) {
+    Stream::DeferPrepared(Work::Upload, FillUses(from, to, copy.bytes), ran, [ran, from, to, bytes = copy.bytes](vk::CommandBuffer cmd) {
         ran(); // with one recording thread there is no preparation
         RecordFill(cmd, from, to, bytes);
     });
+    if (Stream::PlaceNow() == 0) {
+        const u64 place = Stream::NextPlace();
+        const std::scoped_lock lock{mutex};
+        table.FillPlaced(copy.begin, copy.card, place);
+    }
 }
 
 Part ToPart(const Table::Part& part) {
@@ -199,7 +213,9 @@ bool Create(const BufferDescription& buffer) {
     Count(own_made);
     Count(own_bytes, bytes);
     Stream::NoteBytes(Work::UploadInitial, bytes);
-    Stream::Defer(Work::UploadInitial, [from = FirstContents(buffer.memory, false), to = vk::Buffer{card.buffer}, bytes = bytes](vk::CommandBuffer cmd) { RecordFill(cmd, from, to, bytes); });
+    const Storage::Memory from = FirstContents(buffer.memory, false);
+    const vk::Buffer to{card.buffer};
+    Stream::DeferSaid(Work::UploadInitial, FillUses(from, to, bytes), [from, to, bytes = bytes](vk::CommandBuffer cmd) { RecordFill(cmd, from, to, bytes); });
     return true;
 }
 
@@ -249,7 +265,7 @@ bool Locate(const MemoryRange& range, bool output, bool partly, Storage::Memory&
         return true;
     }
     const u64 worker = Stream::RunnerSeq();
-    const Table::Asker asker{.recording = Stream::OnRecorder() && Stream::RecorderOn(), .worker = worker, .ahead = worker == 0 ? Stream::AheadSeqNow() : 0};
+    const Table::Asker asker{.recording = Stream::OnRecorder() && Stream::RecorderOn(), .worker = worker, .ahead = worker == 0 ? Stream::AheadSeqNow() : 0, .place = Stream::PlaceNow()};
     Table::Answer answer;
     {
         const std::scoped_lock lock{mutex};

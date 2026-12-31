@@ -42,6 +42,8 @@
 #include "arico/frame/native_scene_cull.h"
 #include "platform/settings/tlg_settings.h"
 #include "base/log.h"
+#include "arico/systems/new_engine/engine.h"
+#include "arico/systems/new_engine/workers.h"
 
 namespace Core::NativeSceneCull {
 using namespace Core::Binding;
@@ -913,6 +915,7 @@ void CullRange(u64 p, u64 j) {
         const u64 v = R<u64>(j + offsetof(CullJobWork, view));
         const u64 list_at = v + offsetof(CullView, draw_lists) + sizeof(GameArray) * static_cast<s64>(cat);
         const bool by_field = static_cast<u32>(cat - 6) <= 5;
+        u64 added = 0; // (counted once for the whole job)
         for (s64 i = start;; ++i) {
             const u64 o = R<u64>(R<u64>(R<u64>(j + offsetof(CullJobWork, objects))) + 8 * i);
             [&] {
@@ -1020,12 +1023,13 @@ void CullRange(u64 p, u64 j) {
                 const u64 data = R<u64>(list_at);
                 W<u64>(data + sizeof(DrawListEntry) * static_cast<s64>(at), o);
                 W<float>(data + sizeof(DrawListEntry) * static_cast<s64>(at) + offsetof(DrawListEntry, distance), key);
-                objects_added.fetch_add(1, std::memory_order_relaxed);
+                ++added;
             }();
             if (!(i < R<s32>(j + offsetof(CullJobWork, last)))) {
                 break;
             }
         }
+        objects_added.fetch_add(added, std::memory_order_relaxed);
     }
     std::atomic_ref<s32>(*reinterpret_cast<s32*>(R<u64>(j + offsetof(CullJobWork, pending_counter)))).fetch_sub(1);
 }
@@ -1959,6 +1963,48 @@ void Sort(u64 base, u32 n, u64 compare) {
     CallA(At::Sort, base, u64{n}, u64{16}, order);
 }
 
+/// Waits for the view's cull jobs (pending counters + 0x5d0); a list keeps at most what its job saw (+ 0x624) for the category it filled
+/// (+ 0x678).
+void FinishView(u64 w) {
+    for (u32 j = 0; j < R<u32>(w + offsetof(CullView, job_category_count)); ++j) {
+        u32 tries = 0;
+        while (std::atomic_ref<u32>(*reinterpret_cast<u32*>(w + offsetof(CullView, pending_jobs) + 4ull * j)).load(std::memory_order_acquire) != 0) {
+            Backoff(tries);
+        }
+        const s32 list = R<s32>(w + offsetof(CullView, job_categories) + 4ull * j);
+        const u32 seen = R<u32>(w + offsetof(CullView, kept_objects) + 4ull * j);
+        const u64 at = w + offsetof(CullView, draw_lists[0].count) + sizeof(GameArray) * static_cast<s64>(list);
+        if (R<u32>(at) > seen) {
+            W<u32>(at, seen);
+        }
+    }
+}
+
+/// The lists of view `w` to sort and their orders, by the view's kind (+ 0x6d0): 1 extra camera / light, 2 the camera view (front to back
+/// for the first camera view unless the render world asks otherwise, plus its six material lists), 3 cascade.
+template <class F>
+void ListsOf(u64 p, u64 w, F&& list) {
+    const u32 kind = R<u32>(w + offsetof(CullView, view_kind));
+    if (kind == 1 || kind == 2) {
+        const u64 settings = R<u64>(R<u64>(R<u64>(Global(At::App)) + offsetof(GameApp, world)) + offsetof(World, settings_resource));
+        if (R<u32>(settings + offsetof(ViewEnvironment, sort_by_distance)) == 0 && R<u64>(p + offsetof(Scene, first_camera_view)) == w) {
+            list(R<u64>(w + offsetof(CullView, draw_lists[0].data)), R<u32>(w + offsetof(CullView, draw_lists[0].count)), At::CompareByMaterialName);
+        } else if (R<u32>(w + offsetof(CullView, draw_lists[0].count)) >= 2) {
+            list(R<u64>(w + offsetof(CullView, draw_lists[0].data)), R<u32>(w + offsetof(CullView, draw_lists[0].count)), At::CompareNearFirst);
+        }
+        if (kind == 2) {
+            for (u32 k = 0; k < 6; ++k) {
+                const u64 l = w + offsetof(CullView, draw_lists[6]) + sizeof(GameArray) * k;
+                if (R<u32>(l + offsetof(GameArray, count)) >= 2) {
+                    list(R<u64>(l), R<u32>(l + offsetof(GameArray, count)), At::CompareViews);
+                }
+            }
+        }
+    } else if (kind == 3 && R<u32>(w + offsetof(CullView, draw_lists[0].count)) >= 2) {
+        list(R<u64>(w + offsetof(CullView, draw_lists[0].data)), R<u32>(w + offsetof(CullView, draw_lists[0].count)), At::CompareByPriority);
+    }
+}
+
 void CullViews(u64 p) {
     body_runs.fetch_add(1, std::memory_order_relaxed);
     SpinLock(p);
@@ -2088,42 +2134,11 @@ void CullViews(u64 p) {
         }
     }
 
-    // Wait for every view's cull jobs (pending counters + 0x5d0); a list keeps at most what its job saw (+ 0x624) for the category it
-    // filled (+ 0x678). Then the draw lists are sorted by the view's kind (+ 0x6d0): 1 extra camera / light, 2 the camera view (front
-    // to back for the first camera view unless the render world asks otherwise, plus its six material lists), 3 cascade.
+    // Wait for every view's cull jobs, then the draw lists are sorted (FinishView, ListsOf).
     for (u32 vi = 0; vi < R<u32>(p + offsetof(Scene, view_count)); ++vi) {
         const u64 w = p + ViewBase + ViewStride * vi;
-        for (u32 j = 0; j < R<u32>(w + offsetof(CullView, job_category_count)); ++j) {
-            u32 tries = 0;
-            while (std::atomic_ref<u32>(*reinterpret_cast<u32*>(w + offsetof(CullView, pending_jobs) + 4ull * j)).load(std::memory_order_acquire) != 0) {
-                Backoff(tries);
-            }
-            const s32 list = R<s32>(w + offsetof(CullView, job_categories) + 4ull * j);
-            const u32 seen = R<u32>(w + offsetof(CullView, kept_objects) + 4ull * j);
-            const u64 at = w + offsetof(CullView, draw_lists[0].count) + sizeof(GameArray) * static_cast<s64>(list);
-            if (R<u32>(at) > seen) {
-                W<u32>(at, seen);
-            }
-        }
-        const u32 kind = R<u32>(w + offsetof(CullView, view_kind));
-        if (kind == 1 || kind == 2) {
-            const u64 settings = R<u64>(R<u64>(R<u64>(Global(At::App)) + offsetof(GameApp, world)) + offsetof(World, settings_resource));
-            if (R<u32>(settings + offsetof(ViewEnvironment, sort_by_distance)) == 0 && R<u64>(p + offsetof(Scene, first_camera_view)) == w) {
-                Sort(R<u64>(w + offsetof(CullView, draw_lists[0].data)), R<u32>(w + offsetof(CullView, draw_lists[0].count)), At::CompareByMaterialName);
-            } else if (R<u32>(w + offsetof(CullView, draw_lists[0].count)) >= 2) {
-                Sort(R<u64>(w + offsetof(CullView, draw_lists[0].data)), R<u32>(w + offsetof(CullView, draw_lists[0].count)), At::CompareNearFirst);
-            }
-            if (kind == 2) {
-                for (u32 k = 0; k < 6; ++k) {
-                    const u64 l = w + offsetof(CullView, draw_lists[6]) + sizeof(GameArray) * k;
-                    if (R<u32>(l + offsetof(GameArray, count)) >= 2) {
-                        Sort(R<u64>(l), R<u32>(l + offsetof(GameArray, count)), At::CompareViews);
-                    }
-                }
-            }
-        } else if (kind == 3 && R<u32>(w + offsetof(CullView, draw_lists[0].count)) >= 2) {
-            Sort(R<u64>(w + offsetof(CullView, draw_lists[0].data)), R<u32>(w + offsetof(CullView, draw_lists[0].count)), At::CompareByPriority);
-        }
+        FinishView(w);
+        ListsOf(p, w, [](u64 base, u32 n, u64 compare) { Sort(base, n, compare); });
     }
     SpinUnlock(p);
 }

@@ -4,6 +4,7 @@
 #include "arico/binding/native_guest.h"
 #include "arico/binding/game_addresses.h"
 #include "platform/native_intrin.h"
+#include "arico/diag/trims.h"
 
 #include <array>
 #include <atomic>
@@ -39,6 +40,8 @@
 #include "arico/systems/native_frame_rates.h"
 #include "arico/binding/game_image.h"
 #include "arico/binding/native_hooks.h"
+#include "arico/systems/new_engine/after_physics.h"
+#include "arico/systems/new_engine/engine.h"
 
 namespace Core::NativeAnimation {
 using namespace Core::Binding;
@@ -77,12 +80,13 @@ void Call1(u64 address, u64 a) {
 /// The engine's spin lock word: 0 -> 1, else a 100 us sleep and again.
 void SpinLock(u64 word) {
     std::atomic_ref<u32> lock(*reinterpret_cast<u32*>(word));
+    Core::Trims::LockWait wait{Core::Trims::Place::Animation};
     for (;;) {
         u32 expected = 0;
         if (lock.compare_exchange_strong(expected, 1)) {
             return;
         }
-        std::this_thread::sleep_for(std::chrono::microseconds(100));
+        wait.Step();
     }
 }
 void SpinUnlock(u64 word) {
@@ -554,6 +558,7 @@ u64 PS4_SYSV_ABI PostPhysicsBody(GuestHooks::MidContext* c) {
     if ((R<u8>(x + offsetof(CharacterAnimation, flags)) & 8) != 0) {
         step = R<float>(R<u64>(Global(At::App)) + offsetof(GameApp, real_step));
     }
+    const NewEngine::Piece piece{"after physics", x, R<u32>(x + offsetof(CharacterAnimation, stage)), R<u32>(x + offsetof(CharacterAnimation, flags))};
     CallEach(R<u64>(x + offsetof(CharacterAnimation, before_post_physics.data)), R<u32>(x + offsetof(CharacterAnimation, before_post_physics.count)), offsetof(AnimationListenerFunctions, step));
     if (std::fabs(step) >= R<float>(Global(At::PoseMinStep)) && R<u64>(x + offsetof(CharacterAnimation, new_graph)) != 0 && R<u64>(x + offsetof(CharacterAnimation, graph)) != 0 && R<u32>(x + offsetof(CharacterAnimation, enabled)) != 0 &&
         (R<u16>(x + offsetof(CharacterAnimation, flags)) & 0x1001) == 0) {
@@ -753,11 +758,13 @@ u64 PS4_SYSV_ABI PostPhysicsBody(GuestHooks::MidContext* c) {
             flags = R<u32>(x + offsetof(CharacterAnimation, flags));
         }
         if ((flags & 0x10) != 0) {
-            W<u32>(x + offsetof(CharacterAnimation, flags), (flags & ~0x12u) | 1);
+            W<u32>(x + offsetof(CharacterAnimation, flags), (flags & ~0x10u) | 1); // and 0xffffffee, or 1 (015a3ce8); bit 1 (on the query lock list) stays
         }
         W<u64>(ThreadAllocatorPlace(tcb), saved_allocator);
     }
-    CallEach(R<u64>(x + offsetof(CharacterAnimation, after_post_physics.data)), R<u32>(x + offsetof(CharacterAnimation, after_post_physics.count)), offsetof(AnimationListenerFunctions, step));
+    if (const u64 skins = R<u64>(x + offsetof(CharacterAnimation, after_post_physics.data)); !NewEngine::AfterPhysics::Skins(skins, R<u32>(x + offsetof(CharacterAnimation, after_post_physics.count)))) {
+        CallEach(skins, R<u32>(x + offsetof(CharacterAnimation, after_post_physics.count)), offsetof(AnimationListenerFunctions, step));
+    }
     body_runs.fetch_add(1, std::memory_order_relaxed);
     return Global(At::ReturnOnly); // a bare `ret`: back to the caller
 }
@@ -822,6 +829,7 @@ void SetCounted(u64 slot, u64 value) {
 /// its hooks.json entry must stay BEFORE K2_TaskObject (K2 runs first, returns 0, then this).
 u64 PS4_SYSV_ABI ActiveTick(GuestHooks::MidContext* c) {
     const u64 x = c->rdi;
+    const NewEngine::Piece piece{"animation", x, R<u32>(x + 0x54), R<u32>(x + 0x4c)};
     const auto t0 = std::chrono::steady_clock::now();
     struct Timer {
         std::chrono::steady_clock::time_point t;

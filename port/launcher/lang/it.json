@@ -812,6 +812,32 @@
       "name": "Ombre leggere",
       "what": "Toglie il più vicino dei quattro livelli d'ombra del gioco, come fa il gioco stesso in alcune zone. Qualche % di FPS in più su CPU vecchie e su Steam Deck; le ombre vicine alla telecamera diventano un po' più morbide. No è come all'uscita."
     },
+    "menu:feather_count": {
+      "name": "Piume",
+      "what": "Disegna tutte le piume di Trico (e il resto del pelo), una su due o una su tre, nell’immagine e nelle ombre. Le altre continuano a muoversi, semplicemente non si vedono. Per la grafica integrata nel processore; Trico appare più rado.",
+      "choices": {
+        "100": "Tutte",
+        "50": "Metà",
+        "33": "Un terzo"
+      }
+    },
+    "menu:fog_detail": {
+      "name": "Dettaglio della nebbia",
+      "what": "Ha effetto dopo il riavvio. Quanto finemente vengono calcolate luce e nebbia sull’immagine: le 128 x 72 del gioco o la metà di entrambe. Metà è per la grafica integrata nel processore; i raggi di luce diventano più morbidi.",
+      "choices": {
+        "100": "Pieno",
+        "50": "Metà"
+      }
+    },
+    "menu:engine_preset": {
+      "name": "Modalità del motore",
+      "what": "Ha effetto dopo il riavvio. Come il motore distribuisce il lavoro, mai l’aspetto del gioco. Automatica segue la scheda grafica in uso. Scheda dedicata fa più cose insieme e tiene svegli i thread; Grafica integrata risparmia l’energia condivisa tra processore e chip grafico.",
+      "choices": {
+        "auto": "Automatica",
+        "dedicated": "Scheda dedicata",
+        "integrated": "Grafica integrata"
+      }
+    },
     "menu:leaf_ao": {
       "name": "Ombra realistica degli alberi",
       "what": "Le chiome degli alberi sembrano piatte e troppo chiare: la luce al loro interno non ha ombra tra gli strati di foglie. Questo scurisce la luce dentro le chiome.",
@@ -1271,6 +1297,19 @@
     "%s could not start. Updating the graphics driver may help. Anti-aliasing is now set to FSR 3.1.": "%s non è riuscito ad avviarsi. Aggiornare il driver grafico può aiutare. L'antialiasing ora è impostato su FSR 3.1.",
     "%s stopped working. FSR 3.1 is used until the game is restarted.": "%s ha smesso di funzionare. Viene usato FSR 3.1 fino al riavvio del gioco.",
     "Shadow timing": "Tempistica ombre",
+    "Feathers": "Piume",
+    "All (default)": "Tutte (predefinito)",
+    "Half": "Metà",
+    "A third": "Un terzo",
+    "Draws every feather of Trico (and other fur), every second or every third, in the picture and in the shadows. The others still move, they are only not seen. For graphics inside the processor; Trico looks thinner.": "Disegna tutte le piume di Trico (e il resto del pelo), una su due o una su tre, nell’immagine e nelle ombre. Le altre continuano a muoversi, semplicemente non si vedono. Per la grafica integrata nel processore; Trico appare più rado.",
+    "Fog detail": "Dettaglio della nebbia",
+    "Full (default)": "Pieno (predefinito)",
+    "Applies after a restart. How finely light and fog are worked out across the picture: the game's 128 x 72 or half of both. Half is for graphics inside the processor; light shafts get softer.": "Ha effetto dopo il riavvio. Quanto finemente vengono calcolate luce e nebbia sull’immagine: le 128 x 72 del gioco o la metà di entrambe. Metà è per la grafica integrata nel processore; i raggi di luce diventano più morbidi.",
+    "Engine mode": "Modalità del motore",
+    "Automatic (default)": "Automatica (predefinito)",
+    "Dedicated card": "Scheda dedicata",
+    "Integrated graphics": "Grafica integrata",
+    "Applies after a restart. How the engine spreads its work, never how the game looks. Automatic goes by the graphics card in use. Dedicated card does more at the same time and keeps threads awake; Integrated graphics saves power that the processor and the graphics chip share.": "Ha effetto dopo il riavvio. Come il motore distribuisce il lavoro, mai l’aspetto del gioco. Automatica segue la scheda grafica in uso. Scheda dedicata fa più cose insieme e tiene svegli i thread; Grafica integrata risparmia l’energia condivisa tra processore e chip grafico.",
     "Staggered (faster)": "Scaglionato (più veloce)",
     "Redraws the far shadow maps less often: the nearest every frame, the next every 2nd frame, the far ones every 3rd. A few FPS more on the Steam Deck; far shadows can trail moving objects by a frame. Every frame is as shipped.": "Ridisegna meno spesso le mappe d'ombra lontane: la più vicina a ogni frame, la successiva ogni 2 frame, quelle lontane ogni 3. Qualche FPS in più su Steam Deck; le ombre lontane possono restare un frame indietro rispetto agli oggetti in movimento. Ogni frame è come il gioco originale.",
     "It works on top of an anti-aliasing (DLAA, FSR or TAA) or an upscaler: it uses their depth and motion.": "Funziona sopra un anti-aliasing (DLAA, FSR o TAA) o un upscaler: ne usa la profondità e il movimento.",

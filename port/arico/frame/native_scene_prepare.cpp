@@ -29,6 +29,7 @@
 #include "arico/binding/native_guest.h"
 #include "arico/binding/native_hooks.h"
 #include "arico/frame/native_scene_prepare.h"
+#include "arico/diag/picks.h"
 
 namespace Core::NativeScenePrepare {
 using namespace Core::Binding;

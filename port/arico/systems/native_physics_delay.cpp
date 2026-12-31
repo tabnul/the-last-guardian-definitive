@@ -27,6 +27,8 @@
 #include "arico/binding/native_hooks.h"
 #include "arico/binding/system_functions.h"
 #include "arico/systems/native_physics_delay.h"
+#include "arico/diag/picks.h"
+#include "arico/diag/native_answer_trace.h"
 
 namespace Core::NativePhysicsDelay {
 using namespace Core::NativeGuest;
@@ -253,14 +255,27 @@ void VerifyGather(u64 d) {
 /// then the gather side's lock (+ 0x130) released.
 void ComputeFrame(u64 d) {
     SpinLock(d + offsetof(DelayedTasks, tasks_lock));
+    Core::AnswerTrace::Ask* ask = nullptr;
+    if (Core::AnswerTrace::On()) [[unlikely]] {
+        ask = &Core::AnswerTrace::asks[Core::AnswerTrace::ask_count.fetch_add(1) % Core::AnswerTrace::asks.size()];
+        ask->end.store(0), ask->ours.store(0), ask->dispatches.store(0), ask->begin.store(Core::AnswerTrace::NowNs());
+        Core::AnswerTrace::t_ask = ask;
+    }
     const u64 compute = R<u64>(R<u64>(Global(At::App)) + offsetof(GameApp, graphics));
     reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64)>(Vcall(compute, offsetof(GraphicsFunctions, compute_work)))(compute, R<u64>(d + offsetof(DelayedTasks, current_view)), 1);
+    if (ask != nullptr) [[unlikely]] {
+        ask->end.store(Core::AnswerTrace::NowNs());
+        Core::AnswerTrace::t_ask = nullptr;
+    }
     SpinUnlock(d + offsetof(DelayedTasks, gather_lock));
     SpinUnlock(d + offsetof(DelayedTasks, tasks_lock));
 }
 /// Task:DelayPostPhysicsCollectComputeResults: one job (CollectJob, its data *(RenderDevice) + 0x2c0, last word 1) made and handed
 /// to the pool.
 void CollectResults(u64 d) {
+    if (Core::AnswerTrace::On()) [[unlikely]] {
+        Core::AnswerTrace::collect_at.store(Core::AnswerTrace::NowNs());
+    }
     SpinLock(d + offsetof(DelayedTasks, tasks_lock));
     struct alignas(8) Description {
         u64 function;

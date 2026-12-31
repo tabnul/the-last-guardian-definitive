@@ -20,8 +20,10 @@
 #include <cstring>
 #include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <set>
+#include <shared_mutex>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -71,6 +73,7 @@
 #include "arico/diag/native_test_delay.h"
 #include "arico/diag/switch_reader.h"
 #include "platform/native_linux.h" // Linux side of the Windows calls (empty on Windows)
+#include "arico/diag/picks.h"
 #include <fmt/format.h>
 #include <nlohmann/json.hpp>
 #include "base/log.h"
@@ -106,6 +109,7 @@
 #include "arico/device/frame_features.h"
 #include "arico/device/frame_stream.h"
 #include "base/guest_memory.h"
+#include "arico/diag/trims.h"
 #include <chrono>
 #include <condition_variable>
 #include <deque>
@@ -204,6 +208,57 @@ struct Step {
     u8 lane{0};     // P1: 0 the engine's thread draws it, 1 the worker, 2 the worker draws it and the engine's thread sets its state (the pass's last primitive: the context's end state)
 };
 
+/// A pass's plan (Plan and its sisters), one for each thread, used again from pass to pass: the vectors keep their memory (they grew from empty at every pass), every other field
+/// starts new. A pass inside a pass gets a plan of its own.
+template <class P>
+class KeptPlan {
+    struct Slot {
+        P plan;
+        bool taken{};
+    };
+    static Slot& Mine() {
+        static thread_local Slot slot;
+        return slot;
+    }
+    std::unique_ptr<P> own;
+    P* plan{};
+    bool* taken{};
+
+public:
+    KeptPlan() {
+        Slot& slot = Mine();
+        if (slot.taken) {
+            own = std::make_unique<P>();
+            plan = own.get();
+            return;
+        }
+        slot.taken = true;
+        taken = &slot.taken;
+        plan = &slot.plan;
+        P fresh{};
+        const auto keep = [](auto& kept, auto& into) {
+            kept.clear();
+            into.swap(kept);
+        };
+        if constexpr (requires { fresh.reasons; }) { keep(slot.plan.reasons, fresh.reasons); }
+        if constexpr (requires { fresh.batches; }) { keep(slot.plan.batches, fresh.batches); }
+        if constexpr (requires { fresh.steps; }) { keep(slot.plan.steps, fresh.steps); }
+        if constexpr (requires { fresh.nodes; }) { keep(slot.plan.nodes, fresh.nodes); }
+        if constexpr (requires { fresh.culled; }) { keep(slot.plan.culled, fresh.culled); }
+        slot.plan = std::move(fresh);
+    }
+    ~KeptPlan() {
+        if (taken != nullptr) {
+            *taken = false;
+        }
+    }
+    KeptPlan(const KeptPlan&) = delete;
+    KeptPlan& operator=(const KeptPlan&) = delete;
+    P& Get() {
+        return *plan;
+    }
+};
+
 struct Plan {
     bool scanned{false};
     std::vector<const char*> reasons;
@@ -245,8 +300,10 @@ struct ViewStats {
 struct State {
     std::mutex mutex;
     std::map<u32, ViewStats> views;
+    std::shared_mutex table_mutex; // table and cache_seen: every scan reads them side by side, only a grown cache and the learning take it alone. Always after `mutex`
     std::unordered_map<u64, TableEntry> table;
     std::vector<u64> cache_seen;
+    std::mutex classes_mutex; // special_classes: a scan on a pass worker may count one
     u64 table_resets{0}, learned{0}, conflicts{0}, learn_not_in_cache{0}, learn_faults{0}, scan_faults{0};
     std::map<std::string, u64> mismatch_kinds;
     std::map<std::string, u64> special_classes;
@@ -296,6 +353,7 @@ struct Target {
     bool worker{false}; // P1: the worker's run (a private copy of the context; lanes 1 and 2; no engine-visible side effects but its draws)
     bool split{false};  // P1: the engine's thread's run of a handed-over pass (lanes 0 and 2's state)
     u32 refused{0};     // P1: worker draws not drawn (a binding it cannot make)
+    u32 special_left{0}; // batches with a vertex modifier entry the worker left out
     bool step_failed{false}; // P1b: the worker could not make this primitive's binding (the draw is left out)
     u8* ring{nullptr};       // P1b: the worker's block of the frame ring (taken by the engine's thread at the hand-over), for the matrices and instance data
     u64 arena_size{0}, arena_used{0}, arena_need{0};
@@ -659,7 +717,12 @@ void ScanImpl(ScanArgs& args) {
         plan.Decline("batch list unreadable");
         return;
     }
-    std::unordered_map<u64, MatInfo> materials;
+    // (one for each thread, its nodes used again: a pass asked the heap for one per material)
+    static thread_local std::unordered_map<u64, MatInfo> materials;
+    static thread_local std::vector<std::unordered_map<u64, MatInfo>::node_type> spare_materials;
+    while (!materials.empty()) {
+        spare_materials.push_back(materials.extract(materials.begin()));
+    }
     for (u32 b = 0; b < batch_count; ++b) {
         const u64 batch = R<u64>(batch_array + u64{b} * 8);
         if (batch == 0) {
@@ -695,7 +758,10 @@ void ScanImpl(ScanArgs& args) {
             // reference counted handle, net zero over the loop's sequence), +0x50 (special + 0x40 != 0) and +0x58 (the resource table fill inside BindMaterialResources, the engine's own)
             const u64 vtable = R<u64>(special);
             if (Binding::GameAddressOf(vtable) != At::VertexModifierFunctions) {
-                S().special_classes[fmt::format("vtable {:#x}", Binding::GameAddressOf(vtable))]++;
+                {
+                    std::scoped_lock classes{S().classes_mutex};
+                    S().special_classes[fmt::format("vtable {:#x}", Binding::GameAddressOf(vtable))]++;
+                }
                 plan.Decline("batch with a special entry of an unknown class");
                 continue;
             }
@@ -787,7 +853,16 @@ void ScanImpl(ScanArgs& args) {
             const u64 material = R<u64>(record + offsetof(InstanceRecord, material));
             auto found = materials.find(material);
             if (found == materials.end()) {
-                found = materials.emplace(material, ReadMaterial(material, default_kind)).first;
+                const MatInfo read = ReadMaterial(material, default_kind);
+                if (spare_materials.empty()) {
+                    found = materials.emplace(material, read).first;
+                } else {
+                    auto node = std::move(spare_materials.back());
+                    spare_materials.pop_back();
+                    node.key() = material;
+                    node.mapped() = read;
+                    found = materials.insert(std::move(node)).position;
+                }
             }
             const MatInfo& info = found->second;
             if (!info.ok) {
@@ -884,6 +959,7 @@ void Generate(Target& t, const Plan& plan) {
     bool raster_flag = false; // bVar15: which of the two raster state objects the last primitive asked for
     for (const BatchLevel& level : plan.batches) {
         if (t.worker && level.special != 0) {
+            ++t.special_left; // this list goes to the engine's thread from the next pass on (ParListHasSpecial)
             ++t.refused; // P1b: the vertex modifier entry binds through the engine's own function (it reads the global device): not on the worker (none in the cascades)
             continue;
         }
@@ -1082,6 +1158,40 @@ void CheckCacheImpl(CacheArgs& args) {
             s.cache_seen[i] = R<u64>(array + u64{i} * 8);
         }
     }
+}
+
+/// The table held for a scan: shared, so the render thread and the pass workers scan at the same time. The cache is compared first and brought up to date alone when it moved.
+std::shared_lock<std::shared_mutex> HoldTable(State& s, u64 render_device, bool* faulted = nullptr) {
+    std::shared_lock lock{s.table_mutex};
+    struct Same {
+        const State* state;
+        u64 render_device;
+        bool same;
+    } q{&s, render_device, false};
+    (void)NativeDraw::GuardedCall(
+        [](void* p) {
+            auto* a = static_cast<Same*>(p);
+            const u64 array = R<u64>(a->render_device + offsetof(RenderDevice, stored_shader_variants.data));
+            const std::vector<u64>& seen = a->state->cache_seen;
+            bool same = array != 0 && R<u32>(a->render_device + offsetof(RenderDevice, stored_shader_variants.count)) == seen.size();
+            for (size_t i = 0; same && i < seen.size(); ++i) {
+                same = R<u64>(array + i * 8) == seen[i];
+            }
+            a->same = same;
+        },
+        &q);
+    if (!q.same) {
+        lock.unlock();
+        {
+            std::unique_lock alone{s.table_mutex};
+            CacheArgs cache_args{&s, render_device};
+            if (!NativeDraw::GuardedCall([](void* p) { CheckCacheImpl(*static_cast<CacheArgs*>(p)); }, &cache_args) && faulted != nullptr) {
+                *faulted = true;
+            }
+        }
+        lock.lock();
+    }
+    return lock;
 }
 
 // ------------------------------------------------------------------------------------------------------------------------------- the G-buffer loop (N6.6)
@@ -3707,7 +3817,8 @@ void GenerateWet(Target& t, const WetPlan& p) {
     const u64 ring = static_cast<u64>(static_cast<s64>(R<s32>(Wsys + offsetof(WetSystemList, ring_index))) ^ 1);
     const u64 list_count_at = Wsys + offsetof(WetSystemList, surfaces[0].count) + ring * sizeof(GameArray);
     // the objects with render data that is in use (the list the engine builds before it starts)
-    std::vector<u64> wet_objects;
+    static thread_local std::vector<u64> wet_objects; // (keeps its memory from pass to pass)
+    wet_objects.clear();
     if (const u32 n = R<u32>(list_count_at); n != 0) {
         const u64 array = R<u64>(Wsys + offsetof(WetSystemList, surfaces) + ring * sizeof(GameArray));
         for (u32 i = 0; i < n; ++i) {
@@ -3841,6 +3952,18 @@ void GenerateWet(Target& t, const WetPlan& p) {
     const u64 water = R<u64>(F + offsetof(FrameData, particle_index_buffer));
     if (water != 0 && R<s32>(water + offsetof(GpuBufferObject, used_count)) != 0 && system_count != 0) {
         const u64 def = R<u64>(R<u64>(G + offsetof(GameApp, resource_manager)) + offsetof(ResourceManager, default_object));
+        // picks.h bit 2: no force in the list can act, so the step's dispatches would write back what they read. The list is the one the upload is made from
+        const u64 forces = R<u64>(water + offsetof(GpuBufferObject, memory));
+        const u32 force_count = R<u32>(water + offsetof(GpuBufferObject, used_count));
+        const bool no_force_acts = live && Core::Picks::WetNoForceActs(forces, force_count);
+        if (live) {
+            Core::Picks::wet_lists.fetch_add(1, std::memory_order_relaxed);
+            Core::Picks::wet_lists_idle.fetch_add(no_force_acts ? 1 : 0, std::memory_order_relaxed);
+            if (Core::Picks::On(Core::Picks::Check)) [[unlikely]] {
+                const u64 holder = R<u64>(water + offsetof(GpuBufferObject, buffer));
+                Core::Picks::CheckWetList(holder != 0 ? R<u64>(holder + offsetof(MappedBufferHolder, buffer)) : 0, forces, force_count);
+            }
+        }
         bool any = false;
         for (u32 i = 0; i < system_count; ++i) {
             const u64 s = R<u64>(systems + u64{i} * 8);
@@ -3891,7 +4014,14 @@ void GenerateWet(Target& t, const WetPlan& p) {
                     wet_system = s;
                     wet_water = water;
                     wet_block = s + offsetof(WetSystem, force_constants);
-                    dispatch((static_cast<u32>(amount) + 0xffu) >> 8, At::AfterWetForceDispatch);
+                    if (no_force_acts && Core::Picks::On(Core::Picks::WetForce)) {
+                        Core::Picks::wet_left_out.fetch_add(1, std::memory_order_relaxed);
+                    } else {
+                        dispatch((static_cast<u32>(amount) + 0xffu) >> 8, At::AfterWetForceDispatch);
+                        if (live) {
+                            Core::Picks::wet_steps.fetch_add(1, std::memory_order_relaxed);
+                        }
+                    }
                 }
                 if (live) {
                     reinterpret_cast<std::atomic<s32>*>(s + offsetof(WetSystem, user_count))->fetch_sub(1, std::memory_order_acq_rel);
@@ -3906,6 +4036,7 @@ void GenerateWet(Target& t, const WetPlan& p) {
                 lock_list(s);
                 const u32 jobs = R<u32>(s + offsetof(WetSystem, jobs.count));
                 const u64 list = R<u64>(s + offsetof(WetSystem, jobs.data));
+                bool left_out = false; // a job without its buffers yet (the request came between two steps): the request stays for the next frame
                 for (u32 j = 0; live && j < jobs; ++j) {
                     const u64 e = list + u64{j} * sizeof(WetJob);
                     const u64 object = R<u64>(e);
@@ -3922,6 +4053,7 @@ void GenerateWet(Target& t, const WetPlan& p) {
                     const u32 dwords = R<u32>(e + offsetof(WetJob, value_count));
                     const u64 rd_s = staging != 0 ? render_data(staging) : 0;
                     if (rd_c == 0 || rd_s == 0 || destination == 0) {
+                        left_out = true;
                         continue;
                     }
                     wet_dispatches[3].fetch_add(1, std::memory_order_relaxed);
@@ -3933,7 +4065,7 @@ void GenerateWet(Target& t, const WetPlan& p) {
                         vcall(offsetof(ContextFunctions, unmap), R<u64>(rd_s + offsetof(GpuBuffer, buffer)), 0, 0, 0, 0);
                     }
                 }
-                if (live) {
+                if (live && !left_out) {
                     W<u8>(s + offsetof(WetSystem, readback_flags), static_cast<u8>(R<u8>(s + offsetof(WetSystem, readback_flags)) & 0xfbu));
                 }
                 unlock_list(s);
@@ -4492,6 +4624,13 @@ struct ParState {
     std::mutex g_serial_mutex;
     std::vector<u64> g_serial;
     std::atomic<u64> g_held{0}, g_learn_asked{0};
+    std::mutex special_mutex; ///< draw lists (by their header) the worker found a vertex modifier batch in: ParKick keeps them on the engine's thread
+    struct SpecialList {
+        u64 list;
+        u32 clean; ///< passes in a row without one
+    };
+    std::vector<SpecialList> special_lists;
+    std::atomic<u32> special_count{0};
     std::array<std::atomic<u64>, 16> need{};
     std::atomic<s64> pend_draws{0}, pend_triangles{0};
     std::atomic<u64> calls{0}, passes{0}, no_slot{0}, copy_faults{0}, scan_faults{0}, worker_faults{0}, learn_frames{0}, views_off{0};
@@ -4603,6 +4742,15 @@ void ParDone(const Target& t, const ParTask& task, u64 steps) {
     if (t.refused != 0 || t.arena_need > t.arena_size) {
         ParNoteRefused(t, task);
     }
+    if (t.special_left != 0 && task.kind == 0) {
+        if (const u64 list = ps.lists[task.slot].live_list; list != 0) {
+            std::scoped_lock lock{ps.special_mutex};
+            if (std::none_of(ps.special_lists.begin(), ps.special_lists.end(), [&](const ParState::SpecialList& s) { return s.list == list; }) && ps.special_lists.size() < 64) {
+                ps.special_lists.push_back({list, 0});
+                ps.special_count.store(static_cast<u32>(ps.special_lists.size()), std::memory_order_relaxed);
+            }
+        }
+    }
     ps.steps.fetch_add(steps, std::memory_order_relaxed);
     ps.drawn.fetch_add(static_cast<u64>(t.draws), std::memory_order_relaxed);
     ps.refused.fetch_add(t.refused, std::memory_order_relaxed);
@@ -4616,7 +4764,8 @@ void ParWorkG(ParTask& task, u32 index) {
     if (Core::TestDelay::GSkip()) [[unlikely]] { // bound test: no walk, no jobs (the caller still closes the placeholder and frees the slot)
         return;
     }
-    GPlan plan;
+    KeptPlan<GPlan> kept_plan;
+    GPlan& plan = kept_plan.Get();
     plan.mode = static_cast<u32>(task.mode);
     plan.flags = static_cast<u32>(task.flags);
     plan.query_mode = static_cast<u32>(task.query_mode);
@@ -4672,13 +4821,16 @@ void ParWork(ParTask& task, u32 index) {
     }
     ParState& ps = PS();
     State& s = S();
-    Plan plan;
+    KeptPlan<Plan> kept_plan;
+    Plan& plan = kept_plan.Get();
     const u64 rd = reinterpret_cast<u64>(ps.rd_snapshots[task.slot].data()); // the render device as the hand-over left it
     ScanArgs scan_args{&plan, rd, ParListFor(task.slot, true), &s.table, true};
     {
-        std::scoped_lock lock{s.mutex};
-        CacheArgs cache_args{&s, rd};
-        (void)NativeDraw::GuardedCall([](void* p) { CheckCacheImpl(*static_cast<CacheArgs*>(p)); }, &cache_args);
+        std::unique_lock whole{s.mutex, std::defer_lock};
+        if (!Core::Trims::On(Core::Trims::ScanTogether)) { // (as it was: the render thread and the other worker wait until this scan is over)
+            whole.lock();
+        }
+        const auto table = HoldTable(s, rd);
         if (!NativeDraw::GuardedCall([](void* p) { ScanImpl(*static_cast<ScanArgs*>(p)); }, &scan_args)) {
             plan.scanned = false;
         }
@@ -4839,6 +4991,9 @@ void ParPublishGroups(u64 list, u32 stamp) {
         },
         &args);
 }
+/// The words of the context a draw reads and leaves behind lie at its two ends (all offsets of the draw path: below 0x4800, and 0x130c8, 0x130e0); between them is the engine's
+/// constant update engine, which only its own PrepareDraw uses (never on a worker)
+constexpr size_t ParCtxFront = 0x5000, ParCtxBack = 0x12f00;
 /// A free context copy slot with the context copied into it (ParSlots: none)
 u32 ParSnapshot(u64 ctx, u64 rd) {
     ParState& ps = PS();
@@ -4868,12 +5023,17 @@ u32 ParSnapshot(u64 ctx, u64 rd) {
         u8* rd_dst;
         u64 rd;
         u8* rs_dst;
-        bool ok;
-    } copy{snap.data(), ctx, rd_snap.data(), rd, ps.rs_objects[slot].data(), false};
+        bool ok, small;
+    } copy{snap.data(), ctx, rd_snap.data(), rd, ps.rs_objects[slot].data(), false, Core::Trims::On(Core::Trims::Ahead)};
     if (!NativeDraw::GuardedCall(
             [](void* p) {
                 auto* c = static_cast<CopyArgs*>(p);
-                std::memcpy(c->dst, reinterpret_cast<const void*>(c->src), ParCtxBytes);
+                if (c->small) {
+                    std::memcpy(c->dst, reinterpret_cast<const void*>(c->src), ParCtxFront);
+                    std::memcpy(c->dst + ParCtxBack, reinterpret_cast<const void*>(c->src + ParCtxBack), ParCtxBytes - ParCtxBack);
+                } else {
+                    std::memcpy(c->dst, reinterpret_cast<const void*>(c->src), ParCtxBytes);
+                }
                 std::memcpy(c->rd_dst, reinterpret_cast<const void*>(c->rd), ParRdBytes);
                 if (const u64 rs_buffer = R<u64>(c->rd + offsetof(RenderDevice, frame_constants) + offsetof(ResourceBindings, buffer)); rs_buffer != 0) {
                     std::memcpy(c->rs_dst, reinterpret_cast<const void*>(rs_buffer), ConstantBufferCopyBytes);
@@ -5381,6 +5541,52 @@ bool ParKickG(u64 rd, u64 mode, u64 list, u64 args, u64 flags, u64 query_mode) {
     }
     return true;
 }
+/// A draw list the worker found a batch with an entry at + 0x48 in (the vertex modifier: a water mesh), which only the engine's thread can draw. Such a list stays on
+/// this thread as long as it holds one; only the lists in the (normally empty) set are read here. A list leaves the set after 1,000 passes without one, so a mesh that comes and
+/// goes loses its shadow only the first time.
+bool ParListHasSpecial(u64 desc) {
+    ParState& ps = PS();
+    if (ps.special_count.load(std::memory_order_relaxed) == 0) {
+        return false;
+    }
+    struct Args {
+        u64 desc, list;
+        bool special;
+    } a{desc, 0, false};
+    (void)NativeDraw::GuardedCall([](void* p) { auto* a = static_cast<Args*>(p); a->list = R<u64>(a->desc); }, &a);
+    std::scoped_lock lock{ps.special_mutex};
+    const auto it = std::find_if(ps.special_lists.begin(), ps.special_lists.end(), [&](const ParState::SpecialList& s) { return s.list == a.list; });
+    if (it == ps.special_lists.end()) {
+        return false;
+    }
+    (void)NativeDraw::GuardedCall(
+        [](void* p) {
+            auto* a = static_cast<Args*>(p);
+            const u64 array = R<u64>(a->list);
+            const u32 count = R<u32>(a->list + offsetof(GameArray, count));
+            for (u32 b = 0; array != 0 && count <= 100000 && b < count && !a->special; ++b) {
+                const u64 batch = R<u64>(array + u64{b} * 8);
+                a->special = batch != 0 && R<u64>(batch + offsetof(BatchHead, instance_source)) != 0;
+            }
+        },
+        &a);
+    if (a.special) {
+        it->clean = 0;
+    } else if (++it->clean >= 1000) {
+        ps.special_lists.erase(it);
+        ps.special_count.store(static_cast<u32>(ps.special_lists.size()), std::memory_order_relaxed);
+    }
+    return a.special;
+}
+/// The sun's two near shadow maps (view types 5 and 6: cascade i has type i + 5, native_render_scene.cpp S1) go to a pass worker too. The types 1 and 2 below are the first two
+/// slots of the spot light atlas: indoors they are most of the shadow work, outdoors (s03_Canyon) it is type 6 with half of all draws of a picture, and that stayed on the engine's
+/// thread. Type 7 stays there: its result is kept over many pictures (view + 0xa28), so a piece left out once would stay out.
+/// At that place, 1080p: this thread 6.7 to 5.0 ms a picture, +17.6 % pictures, a frozen moment the same bit for bit. TLG_VKB_PAR_SUN=0: off, live: /test_delay?par_sun=
+bool ParSunOn() {
+    static const bool env = Core::Diag::On("TLG_VKB_PAR_SUN", true);
+    const s32 live = Core::TestDelay::ParSun();
+    return live >= 0 ? live != 0 : env;
+}
 /// The engine's thread: hand the pass to the worker. False: nothing done (the caller runs the pass as before).
 bool ParKick(u64 rd, u64 desc, u32 view) {
     ParState& ps = PS();
@@ -5392,17 +5598,21 @@ bool ParKick(u64 rd, u64 desc, u32 view) {
     }
     struct Head {
         u64 rd, desc, ctx;
+        u32 kind; ///< of the pass: 3 a spot light's shadow (with the visibility cache), 0 the sun's
         bool ok;
-    } head{rd, desc, 0, false};
+    } head{rd, desc, 0, view >= 5 ? 0u : 3u, false};
     // what the scan would refuse for the whole pass, read here (the worker has no way back once the pass is handed over)
     if (!NativeDraw::GuardedCall(
             [](void* p) {
                 auto* h = static_cast<Head*>(p);
                 h->ctx = R<u64>(h->rd + offsetof(RenderDevice, context));
-                h->ok = h->ctx != 0 && R<u64>(h->desc) != 0 && R<u32>(h->desc + offsetof(PassDescription, pass_kind)) == 3 && R<u64>(h->rd + offsetof(RenderDevice, checkerboard_targets[0])) == 0;
+                h->ok = h->ctx != 0 && R<u64>(h->desc) != 0 && R<u32>(h->desc + offsetof(PassDescription, pass_kind)) == h->kind && R<u64>(h->rd + offsetof(RenderDevice, checkerboard_targets[0])) == 0;
             },
             &head) ||
         !head.ok) {
+        return false;
+    }
+    if (ParListHasSpecial(desc)) {
         return false;
     }
     const u32 slot = ParSnapshot(head.ctx, rd);
@@ -5432,6 +5642,9 @@ bool ParKick(u64 rd, u64 desc, u32 view) {
     task.desc = desc;
     task.kind = 0;
     task.view = view;
+    if (view >= 5 && PS().need[view].load(std::memory_order_relaxed) == 0) {
+        task.arena_bytes = ParArenaMax; // the first time nobody knows what it takes, and it is a large pass (about 1,000 draws)
+    }
     task.slot = slot;
     ParSend(task);
     return true;
@@ -5449,13 +5662,15 @@ bool HandlePass(u64 render_device, u64 desc, u64 original_loop) {
             u64 desc;
             u32 view;
         } va{desc, 0xffffffffu};
-        if (NativeDraw::GuardedCall([](void* p) { auto* v = static_cast<ViewArgs*>(p); v->view = static_cast<u32>(R<u64>(v->desc + offsetof(PassDescription, view_type))); }, &va) && (va.view == 1 || va.view == 2) &&
+        if (NativeDraw::GuardedCall([](void* p) { auto* v = static_cast<ViewArgs*>(p); v->view = static_cast<u32>(R<u64>(v->desc + offsetof(PassDescription, view_type))); }, &va) &&
+            (va.view == 1 || va.view == 2 || ((va.view == 5 || va.view == 6) && ParSunOn())) &&
             cfg.views[va.view] && ParKick(render_device, desc, va.view)) {
             return true;
         }
     }
     State& s = S();
-    Plan plan;
+    KeptPlan<Plan> kept_plan;
+    Plan& plan = kept_plan.Get();
     ScanArgs scan_args{&plan, render_device, desc, &s.table};
     // the scan and the learning read the engine's objects: guarded, and under the state lock for the table
     bool handled_view = false;
@@ -5474,8 +5689,9 @@ bool HandlePass(u64 render_device, u64 desc, u64 original_loop) {
         if (!handled_view) {
             return false;
         }
-        CacheArgs cache_args{&s, render_device};
-        if (!NativeDraw::GuardedCall([](void* p) { CheckCacheImpl(*static_cast<CacheArgs*>(p)); }, &cache_args)) {
+        bool cache_faulted = false;
+        const auto table = HoldTable(s, render_device, &cache_faulted);
+        if (cache_faulted) {
             ++s.scan_faults;
         }
         ViewStats& vs = s.views[view];
@@ -5531,6 +5747,7 @@ bool HandlePass(u64 render_device, u64 desc, u64 original_loop) {
         std::scoped_lock lock{s.mutex};
         ++stats->loop_passes;
         if (plan.scanned && !plan.steps.empty()) {
+            std::unique_lock alone{s.table_mutex};
             CacheArgs cache_args{&s, render_device};
             if (!NativeDraw::GuardedCall([](void* p) { CheckCacheImpl(*static_cast<CacheArgs*>(p)); }, &cache_args)) {
                 ++s.scan_faults;
@@ -5560,7 +5777,8 @@ bool HandleGBuffer(u64 render_device, u64 mode, u64 list, u64 args, u64 flags, u
     }
     State& s = S();
     GStats& gs = GS();
-    GPlan plan;
+    KeptPlan<GPlan> kept_plan;
+    GPlan& plan = kept_plan.Get();
     plan.mode = static_cast<u32>(mode);
     plan.flags = static_cast<u32>(flags);
     plan.query_mode = static_cast<u32>(query_mode);
@@ -5619,7 +5837,8 @@ bool HandleForward(u64 render_device, u64 a1, u64 a2, u64 list, u64 mode, u64 or
     using Loop = void(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64);
     State& s = S();
     FStats& fs = FS();
-    FPlan plan;
+    KeptPlan<FPlan> kept_plan;
+    FPlan& plan = kept_plan.Get();
     plan.render_device = render_device;
     plan.a1 = a1;
     plan.a2 = a2;
@@ -5680,7 +5899,8 @@ bool HandleDecal(u64 render_device, u64 view, u64 a3, u64 a4, u64 desc, u32 flag
     };
     State& s = S();
     DStats& ds = DS();
-    DPlan plan;
+    KeptPlan<DPlan> kept_plan;
+    DPlan& plan = kept_plan.Get();
     plan.render_device = render_device;
     plan.view = view;
     plan.a3 = a3;
@@ -5748,7 +5968,8 @@ bool HandleSkin(u64 system, u64 scene, u64 async_flag, u64 original_loop) {
     using Loop = void(PS4_SYSV_ABI*)(u64, u64, u64);
     State& s = S();
     SStats& ss = SS();
-    SkinPlan plan;
+    KeptPlan<SkinPlan> kept_plan;
+    SkinPlan& plan = kept_plan.Get();
     plan.system = system;
     plan.scene = scene;
     plan.async = (async_flag & 0xff) != 0;
@@ -5811,7 +6032,8 @@ bool HandleWet(u64 system, u64 ctx, u64 scene, u64 original_loop) {
     using Loop = void(PS4_SYSV_ABI*)(u64, u64, u64);
     State& s = S();
     WStats& ws = WS();
-    WetPlan plan;
+    KeptPlan<WetPlan> kept_plan;
+    WetPlan& plan = kept_plan.Get();
     plan.system = system;
     plan.ctx = ctx;
     plan.scene = scene;
@@ -5930,6 +6152,8 @@ bool HandleInst(u64 holder, u64 scene, u64 original_loop) {
 nlohmann::json Report() {
     auto& s = S();
     std::scoped_lock lock{s.mutex};
+    const std::shared_lock table{s.table_mutex};
+    const std::scoped_lock classes{s.classes_mutex};
     const Config& cfg = Cfg();
     nlohmann::json out = nlohmann::json::object();
     out["enabled"] = cfg.on;

@@ -807,6 +807,32 @@
       "name": "軽量シャドウ",
       "what": "ゲームの4つの影レイヤーのうち、カメラに最も近いものを省きます。ゲーム自体も一部のエリアでそうしています。古いCPUやSteam DeckでFPSが数%上がり、カメラ近くの影が少しやわらかくなります。オフは発売時のままです。"
     },
+    "menu:feather_count": {
+      "name": "羽根",
+      "what": "トリコの羽根（ほかの毛も）を、すべて、2本に1本、または3本に1本、画面と影の両方に描きます。残りも動き続け、見えないだけです。プロセッサー内蔵グラフィックス向けで、トリコは少し薄く見えます。",
+      "choices": {
+        "100": "すべて",
+        "50": "半分",
+        "33": "3分の1"
+      }
+    },
+    "menu:fog_detail": {
+      "name": "霧の細かさ",
+      "what": "再起動後に反映されます。画面上の光と霧を計算する細かさ：ゲーム本来の128 x 72、または縦横とも半分。半分はプロセッサー内蔵グラフィックス向けで、光の筋がやわらかくなります。",
+      "choices": {
+        "100": "最大",
+        "50": "半分"
+      }
+    },
+    "menu:engine_preset": {
+      "name": "エンジンモード",
+      "what": "再起動後に反映されます。エンジンの作業の割り振り方を変えるもので、ゲームの見た目は変わりません。「自動」は使用中のグラフィックスカードに合わせます。「専用グラフィックスカード」は同時により多く処理し、スレッドを待機させたままにします。「内蔵グラフィックス」はプロセッサーとグラフィックスチップが分け合う電力を節約します。",
+      "choices": {
+        "auto": "自動",
+        "dedicated": "専用グラフィックスカード",
+        "integrated": "内蔵グラフィックス"
+      }
+    },
     "menu:leaf_ao": {
       "name": "リアルな木の陰影",
       "what": "木の葉の茂みが平たく明るすぎて見えます。内部の光に、葉の重なりによる影がありません。この設定は茂みの内部の光を暗くします。",
@@ -1260,6 +1286,19 @@
     "%s could not start. Updating the graphics driver may help. Anti-aliasing is now set to FSR 3.1.": "%s を開始できませんでした。グラフィックドライバーを更新すると解決する場合があります。アンチエイリアスは FSR 3.1 に設定されました。",
     "%s stopped working. FSR 3.1 is used until the game is restarted.": "%s が動作しなくなりました。ゲームを再起動するまで FSR 3.1 を使用します。",
     "Shadow timing": "影のタイミング",
+    "Feathers": "羽根",
+    "All (default)": "すべて（標準）",
+    "Half": "半分",
+    "A third": "3分の1",
+    "Draws every feather of Trico (and other fur), every second or every third, in the picture and in the shadows. The others still move, they are only not seen. For graphics inside the processor; Trico looks thinner.": "トリコの羽根（ほかの毛も）を、すべて、2本に1本、または3本に1本、画面と影の両方に描きます。残りも動き続け、見えないだけです。プロセッサー内蔵グラフィックス向けで、トリコは少し薄く見えます。",
+    "Fog detail": "霧の細かさ",
+    "Full (default)": "最大（標準）",
+    "Applies after a restart. How finely light and fog are worked out across the picture: the game's 128 x 72 or half of both. Half is for graphics inside the processor; light shafts get softer.": "再起動後に反映されます。画面上の光と霧を計算する細かさ：ゲーム本来の128 x 72、または縦横とも半分。半分はプロセッサー内蔵グラフィックス向けで、光の筋がやわらかくなります。",
+    "Engine mode": "エンジンモード",
+    "Automatic (default)": "自動（標準）",
+    "Dedicated card": "専用グラフィックスカード",
+    "Integrated graphics": "内蔵グラフィックス",
+    "Applies after a restart. How the engine spreads its work, never how the game looks. Automatic goes by the graphics card in use. Dedicated card does more at the same time and keeps threads awake; Integrated graphics saves power that the processor and the graphics chip share.": "再起動後に反映されます。エンジンの作業の割り振り方を変えるもので、ゲームの見た目は変わりません。「自動」は使用中のグラフィックスカードに合わせます。「専用グラフィックスカード」は同時により多く処理し、スレッドを待機させたままにします。「内蔵グラフィックス」はプロセッサーとグラフィックスチップが分け合う電力を節約します。",
     "Staggered (faster)": "ずらす（高速）",
     "Redraws the far shadow maps less often: the nearest every frame, the next every 2nd frame, the far ones every 3rd. A few FPS more on the Steam Deck; far shadows can trail moving objects by a frame. Every frame is as shipped.": "遠くのシャドウマップの再描画を減らします：最も近いものは毎フレーム、次は2フレームごと、遠いものは3フレームごと。Steam Deck で数FPS向上します。遠くの影が動く物体より1フレーム遅れることがあります。毎フレームは出荷時のままです。",
     "It works on top of an anti-aliasing (DLAA, FSR or TAA) or an upscaler: it uses their depth and motion.": "アンチエイリアス（DLAA、FSR、TAA）またはアップスケーラーの上で動作し、それらの深度と動きを使います。",

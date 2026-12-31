@@ -46,6 +46,14 @@ struct QueueScope {
 };
 /// The queue the jobs this thread makes now belong to (NoQueue outside a QueueScope)
 [[nodiscard]] u8 CurrentQueue();
+/// The jobs this thread makes inside it read memory the game may still write: they wait for the game's submit
+struct LateDataScope {
+    LateDataScope();
+    ~LateDataScope();
+    LateDataScope(const LateDataScope&) = delete;
+    LateDataScope& operator=(const LateDataScope&) = delete;
+};
+[[nodiscard]] bool LateDataNow();
 /// Issue 74: the engine made `queue` wait (on the GPU) until `label` holds its fence value (the async context's fence wait, the device context's inline waits)
 void QueueWait(u32 queue, u64 label);
 

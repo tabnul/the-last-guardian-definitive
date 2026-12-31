@@ -812,6 +812,32 @@
       "name": "輕量陰影",
       "what": "去掉遊戲四層陰影中離鏡頭最近的一層,遊戲自己在某些區域也這樣做。在較舊的 CPU 和 Steam Deck 上 FPS 高幾個百分點;鏡頭附近的陰影會稍微柔和一些。關閉為發售時的原樣。"
     },
+    "menu:feather_count": {
+      "name": "羽毛",
+      "what": "在畫面與陰影中繪製 Trico 的每一根羽毛（及其他毛髮）、每兩根中的一根或每三根中的一根。其餘的照常活動，只是看不見。適用於處理器內建顯示晶片；Trico 會顯得稀疏一些。",
+      "choices": {
+        "100": "全部",
+        "50": "一半",
+        "33": "三分之一"
+      }
+    },
+    "menu:fog_detail": {
+      "name": "霧效細節",
+      "what": "重新啟動後生效。畫面中光與霧的計算精細度：遊戲原本的 128 x 72，或兩者各減半。減半適用於處理器內建顯示晶片；光束會更柔和。",
+      "choices": {
+        "100": "完整",
+        "50": "一半"
+      }
+    },
+    "menu:engine_preset": {
+      "name": "引擎模式",
+      "what": "重新啟動後生效。只改變引擎分配工作的方式，絕不改變遊戲畫面。「自動」依使用中的顯示卡決定。「獨立顯示卡」同時處理更多工作並讓執行緒保持喚醒；「內建顯示晶片」節省處理器與繪圖晶片共用的電力。",
+      "choices": {
+        "auto": "自動",
+        "dedicated": "獨立顯示卡",
+        "integrated": "內建顯示晶片"
+      }
+    },
     "menu:leaf_ao": {
       "name": "真實樹蔭",
       "what": "樹冠看起來扁平且過亮：內部的光線在層層樹葉之間沒有陰影。此選項會讓樹冠內部的光線變暗。",
@@ -1271,6 +1297,19 @@
     "%s could not start. Updating the graphics driver may help. Anti-aliasing is now set to FSR 3.1.": "%s 無法啟動。更新顯示卡驅動程式可能會有幫助。反鋸齒現已設為 FSR 3.1。",
     "%s stopped working. FSR 3.1 is used until the game is restarted.": "%s 已停止運作。在重新啟動遊戲前將使用 FSR 3.1。",
     "Shadow timing": "陰影時序",
+    "Feathers": "羽毛",
+    "All (default)": "全部（預設）",
+    "Half": "一半",
+    "A third": "三分之一",
+    "Draws every feather of Trico (and other fur), every second or every third, in the picture and in the shadows. The others still move, they are only not seen. For graphics inside the processor; Trico looks thinner.": "在畫面與陰影中繪製 Trico 的每一根羽毛（及其他毛髮）、每兩根中的一根或每三根中的一根。其餘的照常活動，只是看不見。適用於處理器內建顯示晶片；Trico 會顯得稀疏一些。",
+    "Fog detail": "霧效細節",
+    "Full (default)": "完整（預設）",
+    "Applies after a restart. How finely light and fog are worked out across the picture: the game's 128 x 72 or half of both. Half is for graphics inside the processor; light shafts get softer.": "重新啟動後生效。畫面中光與霧的計算精細度：遊戲原本的 128 x 72，或兩者各減半。減半適用於處理器內建顯示晶片；光束會更柔和。",
+    "Engine mode": "引擎模式",
+    "Automatic (default)": "自動（預設）",
+    "Dedicated card": "獨立顯示卡",
+    "Integrated graphics": "內建顯示晶片",
+    "Applies after a restart. How the engine spreads its work, never how the game looks. Automatic goes by the graphics card in use. Dedicated card does more at the same time and keeps threads awake; Integrated graphics saves power that the processor and the graphics chip share.": "重新啟動後生效。只改變引擎分配工作的方式，絕不改變遊戲畫面。「自動」依使用中的顯示卡決定。「獨立顯示卡」同時處理更多工作並讓執行緒保持喚醒；「內建顯示晶片」節省處理器與繪圖晶片共用的電力。",
     "Staggered (faster)": "錯開（更快）",
     "Redraws the far shadow maps less often: the nearest every frame, the next every 2nd frame, the far ones every 3rd. A few FPS more on the Steam Deck; far shadows can trail moving objects by a frame. Every frame is as shipped.": "減少遠處陰影貼圖的重繪：最近的每幀重繪，下一級每 2 幀，遠處的每 3 幀。在 Steam Deck 上多幾 FPS；遠處陰影可能比移動物體慢一幀。每幀即為原版效果。",
     "It works on top of an anti-aliasing (DLAA, FSR or TAA) or an upscaler: it uses their depth and motion.": "它在反鋸齒（DLAA、FSR 或 TAA）或超解析度之上運作：使用它們的深度和運動資訊。",

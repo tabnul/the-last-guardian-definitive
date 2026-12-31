@@ -53,6 +53,8 @@
 #include "arico/systems/native_systems.h"
 #include "arico/systems/native_spatial.h"
 #include "arico/systems/native_world.h"
+#include "arico/systems/new_engine/engine.h"
+#include "arico/systems/new_engine/positions.h"
 
 namespace Core::NativeWorld {
 using namespace Core::Binding;
@@ -295,6 +297,12 @@ u64 PS4_SYSV_ABI WorldTransform(u64, u64, u64, u64, u64, u64, u64, u64) {
     }
     WorldReadLock(world);
     W<u32>(world + offsetof(World, transforms_done), static_cast<u32>(CallA(At::RefreshDirtyTransforms, world)));
+    if (NewEngine::Has(NewEngine::Part::Places)) { // new engine: the flat list, only what changed
+        const s32 changed = static_cast<s32>(NewEngine::Positions::Places(world));
+        std::atomic_ref<s32>(*reinterpret_cast<s32*>(world + offsetof(World, transforms_done))).fetch_add(changed);
+        WorldReadUnlock(world);
+        return 1ull << 63;
+    }
     // the transform roots (+ 0x40): small trees whole; a big root (+ 0x28 above 1000 nodes) split into its children, its own node done here
     std::vector<u64> nodes;
     nodes.reserve(0x200);
@@ -365,10 +373,15 @@ u64 PS4_SYSV_ABI WorldVolumes(u64, u64, u64, u64, u64, u64, u64, u64) {
     const u64 world = R<u64>(R<u64>(Global(At::App)) + offsetof(GameApp, world));
     WorldReadLock(world);
     W<u32>(world + offsetof(World, shown), ~(R<u32>(world + offsetof(World, state_bits)) >> 9) & 1);
+    const bool listed = NewEngine::Has(NewEngine::Part::Places); // new engine: the flat list, only what changed
+    if (listed) {
+        W<u32>(world + offsetof(World, node_count), NewEngine::Positions::Boxes(world));
+        WorldReadUnlock(world);
+    }
     // the trees to update: small roots whole, big roots (over 1000 nodes) by their children; each held while listed
     std::vector<u64> nodes, big;
     nodes.reserve(0x200);
-    {
+    if (!listed) {
         const u32 n = R<u32>(world + offsetof(World, roots.count));
         const u64 roots = R<u64>(world + offsetof(World, roots));
         for (u32 i = 0; i < n; ++i) {
@@ -399,44 +412,46 @@ u64 PS4_SYSV_ABI WorldVolumes(u64, u64, u64, u64, u64, u64, u64, u64) {
     }
     volume_nodes.fetch_add(nodes.size(), std::memory_order_relaxed);
     volume_big.fetch_add(big.size(), std::memory_order_relaxed);
-    // three helper jobs (RefreshTreesJob) and this thread take trees from the back of the list (RefreshNodeTree(node, 0)), counts summed
-    struct alignas(8) Shared {
-        u64 data;
-    } shared{reinterpret_cast<u64>(nodes.data())};
-    alignas(4) s32 remaining = static_cast<s32>(nodes.size()), done = -1, started = -1, sum = 0;
     struct alignas(8) Description {
         u64 function, zero0, group, zero2;
     } description{Global(At::RefreshTreesJob), 0, 0, 0};
-    for (int j = 0; j < 3; ++j) {
-        const u64 job = CallA(At::NewJob, reinterpret_cast<u64>(&description));
-        W<u64>(job + offsetof(JobRecord, group_id), 0);
-        W<u64>(job + offsetof(JobRecord, payload_functions), Global(At::WorldSharedJobFunctions));
-        W<u64>(job + offsetof(JobRecord, payload), reinterpret_cast<u64>(&shared));
-        W<u64>(job + offsetof(JobRecord, payload[1]), reinterpret_cast<u64>(&remaining));
-        W<u64>(job + offsetof(JobRecord, payload[2]), reinterpret_cast<u64>(&done));
-        W<u64>(job + offsetof(JobRecord, payload[3]), reinterpret_cast<u64>(&started));
-        W<u64>(job + offsetof(JobRecord, payload[4]), reinterpret_cast<u64>(&sum));
-        const u64 owner = R<u64>(job + offsetof(JobRecord, group));
-        W<u64>(job + offsetof(JobRecord, group_id), owner != 0 ? (u64{R<u32>(owner + offsetof(JobOwner, handle_high))} << 32) | R<u32>(owner + offsetof(JobOwner, handle_low)) : 0);
-        SubmitJob(job);
-    }
-    std::atomic_ref<s32> remaining_ref(remaining), done_ref(done), started_ref(started), sum_ref(sum);
-    started_ref.fetch_add(1);
-    for (s32 i; (i = remaining_ref.fetch_sub(1)) > 0;) {
-        sum_ref.fetch_add(static_cast<s32>(CallA(At::RefreshNodeTree, nodes[static_cast<u32>(i) - 1], u64{0})));
-    }
-    done_ref.fetch_add(1);
-    if (started_ref.load() != 0) {
-        WaitUntil([&] { return done_ref.load() == started_ref.load(); });
-    }
-    WorldReadUnlock(world);
-    WaitUntil([&] { return done_ref.load() == 3; });
-    W<u32>(world + offsetof(World, node_count), static_cast<u32>(sum_ref.load()) + static_cast<u32>(big.size()));
-    // the big roots' own nodes (RefreshNodeTree(root, 1))
-    for (const u64 root : big) {
-        AddRef(root);
-        CallA(At::RefreshNodeTree, root, u64{1});
-        Release(root);
+    if (!listed) {
+        // three helper jobs (RefreshTreesJob) and this thread take trees from the back of the list (RefreshNodeTree(node, 0)), counts summed
+        struct alignas(8) Shared {
+            u64 data;
+        } shared{reinterpret_cast<u64>(nodes.data())};
+        alignas(4) s32 remaining = static_cast<s32>(nodes.size()), done = -1, started = -1, sum = 0;
+        for (int j = 0; j < 3; ++j) {
+            const u64 job = CallA(At::NewJob, reinterpret_cast<u64>(&description));
+            W<u64>(job + offsetof(JobRecord, group_id), 0);
+            W<u64>(job + offsetof(JobRecord, payload_functions), Global(At::WorldSharedJobFunctions));
+            W<u64>(job + offsetof(JobRecord, payload), reinterpret_cast<u64>(&shared));
+            W<u64>(job + offsetof(JobRecord, payload[1]), reinterpret_cast<u64>(&remaining));
+            W<u64>(job + offsetof(JobRecord, payload[2]), reinterpret_cast<u64>(&done));
+            W<u64>(job + offsetof(JobRecord, payload[3]), reinterpret_cast<u64>(&started));
+            W<u64>(job + offsetof(JobRecord, payload[4]), reinterpret_cast<u64>(&sum));
+            const u64 owner = R<u64>(job + offsetof(JobRecord, group));
+            W<u64>(job + offsetof(JobRecord, group_id), owner != 0 ? (u64{R<u32>(owner + offsetof(JobOwner, handle_high))} << 32) | R<u32>(owner + offsetof(JobOwner, handle_low)) : 0);
+            SubmitJob(job);
+        }
+        std::atomic_ref<s32> remaining_ref(remaining), done_ref(done), started_ref(started), sum_ref(sum);
+        started_ref.fetch_add(1);
+        for (s32 i; (i = remaining_ref.fetch_sub(1)) > 0;) {
+            sum_ref.fetch_add(static_cast<s32>(CallA(At::RefreshNodeTree, nodes[static_cast<u32>(i) - 1], u64{0})));
+        }
+        done_ref.fetch_add(1);
+        if (started_ref.load() != 0) {
+            WaitUntil([&] { return done_ref.load() == started_ref.load(); });
+        }
+        WorldReadUnlock(world);
+        WaitUntil([&] { return done_ref.load() == 3; });
+        W<u32>(world + offsetof(World, node_count), static_cast<u32>(sum_ref.load()) + static_cast<u32>(big.size()));
+        // the big roots' own nodes (RefreshNodeTree(root, 1))
+        for (const u64 root : big) {
+            AddRef(root);
+            CallA(At::RefreshNodeTree, root, u64{1});
+            Release(root);
+        }
     }
     // the pending ring (+ 0x328, 4096 counted entries; read + 0x8328, write + 0x832c, lock + 0x8330): under the world write lock each taken
     // and finished by class (NamedClass: EndHeldObject; AttachmentTargetClass: the end of life EmitterDetach)

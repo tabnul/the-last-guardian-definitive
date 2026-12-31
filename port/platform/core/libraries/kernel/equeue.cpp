@@ -14,9 +14,12 @@
 #include "switches.h"
 #include "tlg_freeze.h"
 #include "base/threads.h"
+#include "platform/native_intrin.h"
+#include "arico/systems/new_engine/waits.h"
 #include <cstdlib>
 #include <deque>
 #include <mutex>
+#include <shared_mutex>
 #include <string>
 
 namespace Libraries::Kernel {
@@ -25,18 +28,42 @@ extern boost::asio::io_context io_context;
 extern void KernelSignalRequest();
 
 static std::unordered_map<s32, EqueueInternal*> kqueues;
+// The game makes its event queues on several threads while others already wait on theirs: a table that grows under a reader crashed the start (seen once).
+static std::shared_mutex kqueues_mutex;
+
+/// The queue of a handle, nullptr: none. (A queue the game deletes while it is used is the game's own mistake, as on the console.)
+static EqueueInternal* FindQueue(s32 eq) {
+    std::shared_lock lock{kqueues_mutex};
+    const auto it = kqueues.find(eq);
+    return it != kqueues.end() ? it->second : nullptr;
+}
+static void AddQueue(s32 eq, EqueueInternal* queue) {
+    std::unique_lock lock{kqueues_mutex};
+    kqueues[eq] = queue;
+}
+static EqueueInternal* TakeQueue(s32 eq) {
+    std::unique_lock lock{kqueues_mutex};
+    const auto it = kqueues.find(eq);
+    if (it == kqueues.end()) {
+        return nullptr;
+    }
+    EqueueInternal* const queue = it->second;
+    kqueues.erase(it);
+    return queue;
+}
 static constexpr auto HrTimerSpinlockThresholdNs = 1200000u;
 
 EqueueInternal* GetEqueue(OrbisKernelEqueue eq) {
-    if (!kqueues.contains(eq)) {
+    EqueueInternal* const queue = FindQueue(eq);
+    if (queue == nullptr) {
         return nullptr;
     }
-    return kqueues[eq];
+    return queue;
 }
 
 static void HrTimerCallback(OrbisKernelEqueue eq, const OrbisKernelEvent& kevent) {
-    if (kqueues.contains(eq)) {
-        kqueues[eq]->TriggerEvent(kevent.ident, OrbisKernelEvent::Filter::HrTimer, kevent.udata);
+    if (EqueueInternal* const queue = FindQueue(eq); queue != nullptr) {
+        queue->TriggerEvent(kevent.ident, OrbisKernelEvent::Filter::HrTimer, kevent.udata);
     }
 }
 
@@ -297,6 +324,21 @@ int EqueueInternal::WaitForSmallTimer(OrbisKernelEvent* ev, int num, u32 micros)
 int EqueueInternal::WaitForSmallTimerImpl(OrbisKernelEvent* ev, int num, u32 micros) {
 
     auto curr_clock = std::chrono::steady_clock::now();
+    // tlg: the new engine's part "Waits": a lock retry's 100 us sleep may end earlier (arico/systems/new_engine/waits.h)
+    static thread_local std::chrono::steady_clock::time_point t_last_end{};
+    static thread_local u32 t_in_row = 0;
+    bool pause = false;
+    {
+        std::scoped_lock lock{m_mutex};
+        if (m_small_timers.size() == 1) {
+            SmallTimer& st = m_small_timers.begin()->second;
+            const auto wait = Core::NewEngine::Waits::Retry(st.interval, curr_clock, t_last_end, t_in_row);
+            if (wait != st.interval) {
+                st.interval = wait;
+                pause = wait <= std::chrono::microseconds{16};
+            }
+        }
+    }
     const auto wait_end_us = (micros == 0) ? std::chrono::steady_clock::time_point::max()
                                            : curr_clock + std::chrono::microseconds{micros};
     int count = 0;
@@ -315,10 +357,16 @@ int EqueueInternal::WaitForSmallTimerImpl(OrbisKernelEvent* ev, int num, u32 mic
                 }
             }
 
-            if (count > 0)
+            if (count > 0) {
+                t_last_end = curr_clock;
                 return count;
+            }
         }
-        std::this_thread::yield();
+        if (pause) {
+            _mm_pause();
+        } else {
+            std::this_thread::yield();
+        }
     } while (curr_clock < wait_end_us);
 
     return 0;
@@ -354,29 +402,30 @@ int PS4_SYSV_ABI sceKernelCreateEqueue(OrbisKernelEqueue* eq, const char* name) 
     OrbisKernelEqueue kqueue_handle = NextEqueueHandle();
 
     // Create the equeue
-    kqueues[kqueue_handle] = new EqueueInternal(kqueue_handle, name);
+    AddQueue(kqueue_handle, new EqueueInternal(kqueue_handle, name));
     *eq = kqueue_handle;
 
     return ORBIS_OK;
 }
 
 int PS4_SYSV_ABI sceKernelDeleteEqueue(OrbisKernelEqueue eq) {
-    if (!kqueues.contains(eq)) {
+    EqueueInternal* const queue = TakeQueue(eq);
+    if (queue == nullptr) {
         return ORBIS_KERNEL_ERROR_EBADF;
     }
 
-    delete kqueues[eq];
-    kqueues.erase(eq);
+    delete queue;
     return ORBIS_OK;
 }
 
 int PS4_SYSV_ABI sceKernelWaitEqueue(OrbisKernelEqueue eq, OrbisKernelEvent* ev, int num, int* out,
                                      OrbisKernelUseconds* timo) {
-    if (!kqueues.contains(eq)) {
+    EqueueInternal* const queue = FindQueue(eq);
+    if (queue == nullptr) {
         return ORBIS_KERNEL_ERROR_EBADF;
     }
 
-    auto& equeue = kqueues[eq];
+    EqueueInternal* const equeue = queue;
 
     LOG_TRACE(Kernel_Event, "equeue = {} num = {}", equeue->GetName(), num);
 
@@ -407,7 +456,8 @@ int PS4_SYSV_ABI sceKernelWaitEqueue(OrbisKernelEqueue eq, OrbisKernelEvent* ev,
 
 s32 PS4_SYSV_ABI sceKernelAddHRTimerEvent(OrbisKernelEqueue eq, int id, OrbisKernelTimespec* ts,
                                           void* udata) {
-    if (!kqueues.contains(eq)) {
+    EqueueInternal* const queue = FindQueue(eq);
+    if (queue == nullptr) {
         return ORBIS_KERNEL_ERROR_EBADF;
     }
 
@@ -430,7 +480,7 @@ s32 PS4_SYSV_ABI sceKernelAddHRTimerEvent(OrbisKernelEqueue eq, int id, OrbisKer
     // `HrTimerSpinlockThresholdUs`) and fall back to boost asio timers if the time to tick is
     // large. Even for large delays, we truncate a small portion to complete the wait
     // using the spinlock, prioritizing precision.
-    auto& equeue = kqueues[eq];
+    EqueueInternal* const equeue = queue;
     if (total_ns < HrTimerSpinlockThresholdNs) {
         return equeue->AddSmallTimer(event) ? ORBIS_OK : ORBIS_KERNEL_ERROR_ENOMEM;
     }
@@ -442,11 +492,12 @@ s32 PS4_SYSV_ABI sceKernelAddHRTimerEvent(OrbisKernelEqueue eq, int id, OrbisKer
 }
 
 int PS4_SYSV_ABI sceKernelDeleteHRTimerEvent(OrbisKernelEqueue eq, int id) {
-    if (!kqueues.contains(eq)) {
+    EqueueInternal* const queue = FindQueue(eq);
+    if (queue == nullptr) {
         return ORBIS_KERNEL_ERROR_EBADF;
     }
 
-    auto& equeue = kqueues[eq];
+    EqueueInternal* const equeue = queue;
     if (equeue->HasSmallTimer()) {
         return equeue->RemoveSmallTimer(id) ? ORBIS_OK : ORBIS_KERNEL_ERROR_ENOENT;
     } else {

@@ -30,6 +30,7 @@
 #include "arico/systems/native_world.h"
 #include "arico/systems/native_game_time.h"
 #include "arico/systems/native_lua_dump.h"
+#include "arico/systems/new_engine/engine.h"
 #include "arico/frame/native_site_gen.h"
 #include "arico/device/draw_entries.h"
 #include "arico/device/draw_side_effects.h"
@@ -251,6 +252,9 @@ u64 FindHandler(const std::string& name) {
     }
     if (const u64 frame_handler = NativeFrame::FindHandler(std::string(name).c_str()); frame_handler != 0) {
         return frame_handler;
+    }
+    if (const u64 new_engine_handler = NewEngine::FindHandler(std::string(name).c_str()); new_engine_handler != 0) { // the new engine for the game step
+        return new_engine_handler;
     }
     if (const u64 scene_prep_handler = NativeScenePrep::FindHandler(std::string(name).c_str()); scene_prep_handler != 0) {
         return scene_prep_handler;

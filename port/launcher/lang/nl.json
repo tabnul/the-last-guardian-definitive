@@ -812,6 +812,32 @@
       "name": "Lichte schaduwen",
       "what": "Laat de dichtstbijzijnde van de vier schaduwlagen van de game weg, zoals de game zelf in sommige gebieden doet. Een paar % meer FPS op oudere cpu's en de Steam Deck; schaduwen dicht bij de camera worden iets zachter. Uit is zoals uitgebracht."
     },
+    "menu:feather_count": {
+      "name": "Veren",
+      "what": "Tekent elke veer van Trico (en andere vacht), elke tweede of elke derde, in het beeld en in de schaduwen. De andere bewegen gewoon door, je ziet ze alleen niet. Voor graphics in de processor; Trico ziet er dunner uit.",
+      "choices": {
+        "100": "Alle",
+        "50": "De helft",
+        "33": "Een derde"
+      }
+    },
+    "menu:fog_detail": {
+      "name": "Mistdetail",
+      "what": "Geldt na een herstart. Hoe fijn licht en mist over het beeld worden berekend: de 128 x 72 van het spel of de helft van beide. De helft is voor graphics in de processor; lichtbundels worden zachter.",
+      "choices": {
+        "100": "Volledig",
+        "50": "De helft"
+      }
+    },
+    "menu:engine_preset": {
+      "name": "Enginemodus",
+      "what": "Geldt na een herstart. Hoe de engine zijn werk verdeelt, nooit hoe het spel eruitziet. Automatisch volgt de gebruikte videokaart. Losse videokaart doet meer tegelijk en houdt threads wakker; Geïntegreerde graphics bespaart stroom die de processor en de grafische chip delen.",
+      "choices": {
+        "auto": "Automatisch",
+        "dedicated": "Losse videokaart",
+        "integrated": "Geïntegreerde graphics"
+      }
+    },
     "menu:leaf_ao": {
       "name": "Realistische boomschaduw",
       "what": "Boomkruinen zien er plat en te licht uit: het licht erin heeft geen schaduw tussen de lagen bladeren. Dit maakt het licht in de kruinen donkerder.",
@@ -1271,6 +1297,19 @@
     "%s could not start. Updating the graphics driver may help. Anti-aliasing is now set to FSR 3.1.": "%s kon niet starten. De videodriver bijwerken kan helpen. Anti-aliasing staat nu op FSR 3.1.",
     "%s stopped working. FSR 3.1 is used until the game is restarted.": "%s werkt niet meer. Tot het spel opnieuw start wordt FSR 3.1 gebruikt.",
     "Shadow timing": "Schaduwtiming",
+    "Feathers": "Veren",
+    "All (default)": "Alle (standaard)",
+    "Half": "De helft",
+    "A third": "Een derde",
+    "Draws every feather of Trico (and other fur), every second or every third, in the picture and in the shadows. The others still move, they are only not seen. For graphics inside the processor; Trico looks thinner.": "Tekent elke veer van Trico (en andere vacht), elke tweede of elke derde, in het beeld en in de schaduwen. De andere bewegen gewoon door, je ziet ze alleen niet. Voor graphics in de processor; Trico ziet er dunner uit.",
+    "Fog detail": "Mistdetail",
+    "Full (default)": "Volledig (standaard)",
+    "Applies after a restart. How finely light and fog are worked out across the picture: the game's 128 x 72 or half of both. Half is for graphics inside the processor; light shafts get softer.": "Geldt na een herstart. Hoe fijn licht en mist over het beeld worden berekend: de 128 x 72 van het spel of de helft van beide. De helft is voor graphics in de processor; lichtbundels worden zachter.",
+    "Engine mode": "Enginemodus",
+    "Automatic (default)": "Automatisch (standaard)",
+    "Dedicated card": "Losse videokaart",
+    "Integrated graphics": "Geïntegreerde graphics",
+    "Applies after a restart. How the engine spreads its work, never how the game looks. Automatic goes by the graphics card in use. Dedicated card does more at the same time and keeps threads awake; Integrated graphics saves power that the processor and the graphics chip share.": "Geldt na een herstart. Hoe de engine zijn werk verdeelt, nooit hoe het spel eruitziet. Automatisch volgt de gebruikte videokaart. Losse videokaart doet meer tegelijk en houdt threads wakker; Geïntegreerde graphics bespaart stroom die de processor en de grafische chip delen.",
     "Staggered (faster)": "Gespreid (sneller)",
     "Redraws the far shadow maps less often: the nearest every frame, the next every 2nd frame, the far ones every 3rd. A few FPS more on the Steam Deck; far shadows can trail moving objects by a frame. Every frame is as shipped.": "Tekent de verre schaduwkaarten minder vaak opnieuw: de dichtstbijzijnde elk frame, de volgende elk 2e frame, de verre elk 3e. Een paar FPS meer op de Steam Deck; verre schaduwen kunnen een frame achter bewegende objecten aan lopen. Elk frame is zoals uitgebracht.",
     "It works on top of an anti-aliasing (DLAA, FSR or TAA) or an upscaler: it uses their depth and motion.": "Het werkt bovenop een anti-aliasing (DLAA, FSR of TAA) of een upscaler: het gebruikt hun diepte en beweging.",

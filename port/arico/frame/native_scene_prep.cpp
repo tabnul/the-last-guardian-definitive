@@ -25,6 +25,8 @@
 #include "arico/device/native_device.h"
 #include "arico/binding/game_image.h"
 #include "arico/frame/native_scene_prep.h"
+#include "arico/systems/new_engine/engine.h"
+#include "arico/systems/new_engine/materials.h"
 
 namespace Core::NativeScenePrep {
 using namespace Core::Binding;
@@ -270,6 +272,20 @@ u64 PS4_SYSV_ABI MaterialPaused(u64 material, const float*) {
     }
     return 1;
 }
+/// The new engine's part "materials": the same two passes, but constants that did not change are not written again
+void MaterialShort(u64 material, const float* step) {
+    if ((R<u8>(material + offsetof(CountedObject, state_bits)) & 2) == 0) {
+        return;
+    }
+    if (step != nullptr) { // (null: the paused pass)
+        UpdateScroll(material, step);
+    }
+    if (R<u32>(material + offsetof(ScrollingMaterial, has_light_buffer)) != 0 && !NewEngine::Materials::Unchanged(material)) {
+        UpdateLightBuffer(material);
+        NewEngine::Materials::Written(material);
+    }
+    material_updated.fetch_add(1, std::memory_order_relaxed);
+}
 } // namespace
 
 u64 PS4_SYSV_ABI PrepareSkin(u64 scene, u64, u64, u64, u64, u64, u64, u64) {
@@ -346,7 +362,15 @@ u64 PS4_SYSV_ABI PrepareMaterial(u64 scene, u64, u64, u64, u64, u64, u64, u64) {
     // the material passes with the frame step: animated (AnimatedMaterials, EngineMaterialAnimate) and full (Materials, EngineMaterialUpdate) while the game runs, the paused
     // pass (Materials) when its time scale (app + 0x194) is not positive
     u32 step = R<u32>(app + offsetof(GameApp, scaled_step));
-    if (R<float>(app + offsetof(GameApp, real_step)) > 0.0f) {
+    if (NewEngine::Has(NewEngine::Part::Materials) && !MaterialVerifyOn()) {
+        const float* const by = reinterpret_cast<const float*>(&step);
+        const bool runs = R<float>(app + offsetof(GameApp, real_step)) > 0.0f;
+        NewEngine::Materials::Begin();
+        if (runs) {
+            NewEngine::Materials::Each(R<u64>(Global(At::AnimatedMaterials)), &AnimateScroll, by);
+        }
+        NewEngine::Materials::Each(R<u64>(Global(At::Materials)), &MaterialShort, runs ? by : nullptr);
+    } else if (R<float>(app + offsetof(GameApp, real_step)) > 0.0f) {
         CallA(At::VisitAll, R<u64>(Global(At::AnimatedMaterials)), reinterpret_cast<u64>(&MaterialAnimate), reinterpret_cast<u64>(&step));
         CallA(At::VisitAll, R<u64>(Global(At::Materials)), reinterpret_cast<u64>(&MaterialUpdate), reinterpret_cast<u64>(&step));
     } else {

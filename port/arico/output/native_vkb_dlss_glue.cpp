@@ -7,13 +7,12 @@
 
 #include "platform/settings/tlg_settings.h"
 
-#include <mutex>
 #include <cstddef>
 
 #include "arico/diag/switch_reader.h"
 #include "base/log.h"
 #include "arico/output/video_core/renderer_vulkan/vk_dlss.h"
-#include "arico/vk/vk_queue_lock.h"
+#include "arico/vk/frame_work.h"
 #include "../../gpu/dlss_bridge/tlg_dlss_bridge.h"
 
 // F2b G2: our camera goes to the bridge as it is
@@ -24,11 +23,9 @@ static_assert(offsetof(Core::Vkb::FgCamera::Camera, forward) == offsetof(TlgDlss
 static_assert(offsetof(Core::Vkb::FgCamera::Camera, aspect) == offsetof(TlgDlssFgCamera, aspect));
 
 namespace {
-/// a device-wide wait: every queue must be left alone meanwhile (Vulkan), so the backend's recording and upload threads wait at the queue lock, as the
-/// presenter's swapchain recreate does (a wait without it lost the device, owner play 2026-11-16)
+/// Work that was sent may still use what is about to be destroyed
 void IdleDevice(vk::Device device) {
-    std::scoped_lock queue_lock{Core::Vk::queue_mutex};
-    (void)device.waitIdle();
+    (void)Core::Vk::FrameWork::WaitForCard(device);
 }
 } // namespace
 
