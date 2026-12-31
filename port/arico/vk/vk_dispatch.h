@@ -25,7 +25,6 @@ struct Program {
     std::vector<Core::Program::WriteWindow::Window> windows; ///< per buffer: the part one dispatch can write, where that is proved
     u32 group_width{};                             ///< threads of a group along x
     u32 shared_bytes{};                            ///< scratch memory of one group
-    u32 wide_groups{};                             ///< the shader's loop was split: a dispatch of one group runs as this many (0: as the game asks)
     const Core::Program::RateRules::Program* rate{}; ///< its module has the corrections for frame rates above 30: a dispatch gets the frame's factor
     bool async{};                                  ///< from the game's compute queues
     bool arrays{};                                 ///< an image takes more than one descriptor: not supported

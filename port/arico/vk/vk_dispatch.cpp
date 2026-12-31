@@ -47,7 +47,7 @@ constexpr u64 IndirectBytes = 3 * sizeof(u32);
 
 enum class Refused : u32 { Arrays, Buffer, Image, Sampler, SharedMemory, Arguments, Count };
 std::atomic<u64> refused[static_cast<u32>(Refused::Count)];
-std::atomic<u64> recorded{0}, recorded_async{0}, recorded_indirect{0}, counter_starts{0}, wide_dispatches{0}, constants_copied{0}, ranges_narrowed{0}, ranges_whole{0};
+std::atomic<u64> recorded{0}, recorded_async{0}, recorded_indirect{0}, counter_starts{0}, constants_copied{0}, ranges_narrowed{0}, ranges_whole{0};
 
 void Count(std::atomic<u64>& counter) {
     counter.fetch_add(1, std::memory_order_relaxed);
@@ -367,10 +367,6 @@ Result Run(const Program& program, const DispatchState& state, const DispatchArg
     const bool indirect = arguments.is_indirect;
     Work work{.pipeline = program.pipeline, .layout = program.layout, .hash = program.hash, .shader = state.compute.shader.value, .async = program.async};
     work.x = arguments.x, work.y = arguments.y, work.z = arguments.z;
-    if (program.wide_groups != 0 && !indirect && work.x == 1 && work.y == 1 && work.z == 1) {
-        work.x = program.wide_groups;
-        Count(wide_dispatches);
-    }
     TlgSettings::LeafAoLive(work.inputs.x_offset, work.inputs.y_offset);
 
     Finder finder{program, state.compute, work.x, indirect ? 0 : u64{work.x} * work.y * work.z, indirect, work};
@@ -447,7 +443,7 @@ nlohmann::json Refusals() {
 
 void Publish() {
     nlohmann::json report{{"recorded", recorded.load()}, {"async", recorded_async.load()}, {"indirect", recorded_indirect.load()}, {"counter_starts", counter_starts.load()},
-                          {"split_loops", wide_dispatches.load()}, {"constants_copied", constants_copied.load()},
+                          {"constants_copied", constants_copied.load()},
                           {"writes_narrowed", ranges_narrowed.load()}, {"writes_kept_whole", ranges_whole.load()}};
     nlohmann::json& reasons = report["refused"] = nlohmann::json::object();
     // Held in a variable: a range-for over items() of a temporary reads freed memory with compilers
