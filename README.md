@@ -4,6 +4,7 @@
 
 <p align="center">
   <a href="https://github.com/tabnul/the-last-guardian-definitive/releases/latest"><img src="https://img.shields.io/github/v/release/tabnul/the-last-guardian-definitive?label=download&style=for-the-badge&color=d9a441" alt="Latest release"></a>
+  <a href="https://discord.gg/pBWXCptNEU"><img src="https://img.shields.io/badge/discord-join%20us-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Join our Discord"></a>
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-2f6f4f?style=for-the-badge" alt="Windows and Linux">
   <a href="#verified-on"><img src="https://img.shields.io/badge/steam%20deck-30%20FPS%20profile-1a7f64?style=for-the-badge&logo=steamdeck&logoColor=white" alt="Steam Deck: 30 FPS profile"></a>
   <a href="port/LICENSE"><img src="https://img.shields.io/badge/license-GPL--2.0-555?style=for-the-badge" alt="GPL-2.0"></a>
@@ -504,6 +505,9 @@ speakers are welcome; see [port/docs/language-packs.md](port/docs/language-packs
 own text and voices are a separate setting.
 
 ## For testers
+
+Questions, or want to show your best Trico pictures? Join our [Discord](https://discord.gg/pBWXCptNEU). Please report bugs on
+[GitHub](https://github.com/tabnul/the-last-guardian-definitive/issues), so they don't get lost in chat.
 
 - **Jump to any scene:** over 200 start points, from the first cave to the credits. Pick one on
   the launcher's **Start at…** page (your saves are copied first and put back afterwards), or in
