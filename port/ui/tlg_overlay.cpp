@@ -2898,18 +2898,16 @@ void DoorLabel() {
     const char* text = TR("PC Settings");
     ImDrawList* draw = ImGui::GetForegroundDrawList();
     const ImVec2 at(area.x + x * area.w / 1920.0f, area.y + y * area.h / 1080.0f - size * 0.5f);
-    // Like the game's rows: white letters with a thin, faint dark edge and a light, soft shadow below them: the text
-    // drawn faint and dark in a ring of 12 steps close around the letters (the edge), then in a wider ring moved a
-    // little down and right (the shadow; the rings' steps add up where they overlap, darkest next to the letters).
+    // Like the game's rows: white letters with a dark rim and one soft drop shadow.
     ImFont* font = ImGui::GetFont();
-    const auto ring = [&](float r, ImVec2 shift, ImU32 color) {
-        for (int i = 0; i < 12; ++i) {
-            const float a = float(i) * (6.2831853f / 12.0f);
-            draw->AddText(font, size, ImVec2(at.x + shift.x + r * std::cos(a), at.y + shift.y + r * std::sin(a)), color, text);
+    draw->AddText(font, size, ImVec2(at.x + 1.5f * k, at.y + 2.0f * k), IM_COL32(0, 0, 0, 140), text);
+    // The rim: the text drawn dark in two rings of 16 steps around the letters (the game's rim is thick).
+    for (const float r : {1.75f * k, 3.75f * k}) {
+        for (int i = 0; i < 16; ++i) {
+            const float a = float(i) * (6.2831853f / 16.0f);
+            draw->AddText(font, size, ImVec2(at.x + r * std::cos(a), at.y + r * std::sin(a)), IM_COL32(12, 10, 8, 245), text);
         }
-    };
-    ring(2.25f * k, ImVec2(1.0f * k, 1.75f * k), IM_COL32(0, 0, 0, 18));
-    ring(1.0f * k, ImVec2(0.0f, 0.0f), IM_COL32(8, 6, 4, 46));
+    }
     // The letters, a little heavier than the font's regular weight: drawn twice, the second time half a layout pixel to the right.
     draw->AddText(font, size, at, IM_COL32(245, 243, 236, 255), text);
     draw->AddText(font, size, ImVec2(at.x + 0.5f * k, at.y), IM_COL32(245, 243, 236, 255), text);
