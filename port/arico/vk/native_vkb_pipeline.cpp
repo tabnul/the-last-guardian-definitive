@@ -16,6 +16,7 @@
 #include "arico/vk/vk_convert.h"
 #include "arico/vk/vk_shader_module.h"
 #include "arico/vk/native_vkb_pipeline.h"
+#include "arico/vk/native_vkb_pipeline_warm.h"
 #include "arico/vk/vk_context.h"
 
 namespace VkbVulkan::Vkb {
@@ -505,8 +506,12 @@ GraphicsPipeline::GraphicsPipeline(
         return;
     }
     const bool forced = Forced(Step::Pipeline, stages);
+    auto making = Core::Vkb::PipelineWarm::MakingPipeline();
     auto [pipeline_result, pipe] = forced ? vk::ResultValue<vk::UniquePipeline>{vk::Result::eErrorInitializationFailed, {}}
                                           : device.createGraphicsPipelineUnique(pipeline_cache, pipeline_info);
+    if (making) {
+        making.unlock();
+    }
     if (pipeline_result != vk::Result::eSuccess) {
         Refused("pipeline", debug_str, pipeline_result, forced);
         return;

@@ -22,6 +22,7 @@
 #include <array>
 #include <chrono>
 #include <map>
+#include <shared_mutex>
 #include <span>
 #include <string>
 #include <utility>
@@ -112,6 +113,10 @@ void Start();
 
 /// The pipeline cache the warm-up and the game's pipelines share (made on first use; the device must be ready)
 [[nodiscard]] VkPipelineCache Cache();
+/// Held around each driver call that makes a pipeline in Cache(). Workaround for Intel's Windows driver, which can crash when the cache is read
+/// for saving while another thread makes a pipeline in it (Vulkan allows that): there SaveCache waits for these, and they for its read.
+/// Every other driver: an empty lock, nothing waits
+[[nodiscard]] std::shared_lock<std::shared_mutex> MakingPipeline();
 /// Writes the driver's pipeline cache to the user's cache folder (loaded again by Cache() at the next start). TLG_VKB_PIPELINE_CACHE_FILE=0: off
 void SaveCache();
 /// At a stage load: saves it again, in the background, when the game made pipelines itself since the last time (those the

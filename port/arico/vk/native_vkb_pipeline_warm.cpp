@@ -13,6 +13,7 @@
 #include <fstream>
 #include <mutex>
 #include <set>
+#include <shared_mutex>
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
@@ -1322,6 +1323,13 @@ std::vector<char> ReadCacheFile() {
 
 std::atomic<size_t> cache_loaded_bytes{0};
 
+/// Shared: a pipeline is being made in the cache; exclusive: the cache is read for saving. Intel's Windows driver only (MakingPipeline)
+std::shared_mutex cache_use;
+
+bool SaveNeedsQuietCache() {
+    return Core::Vkb::Device::Instance().GetDriverID() == vk::DriverId::eIntelProprietaryWindows;
+}
+
 } // namespace
 
 VkPipelineCache Cache() {
@@ -1345,6 +1353,10 @@ VkPipelineCache Cache() {
     return static_cast<VkPipelineCache>(cache);
 }
 
+std::shared_lock<std::shared_mutex> MakingPipeline() {
+    return SaveNeedsQuietCache() ? std::shared_lock{cache_use} : std::shared_lock<std::shared_mutex>{};
+}
+
 void SaveCache() {
     if (!CacheFileOn()) {
         return;
@@ -1355,7 +1367,14 @@ void SaveCache() {
     if (!cache) {
         return;
     }
+    std::unique_lock quiet{cache_use, std::defer_lock};
+    if (SaveNeedsQuietCache()) {
+        quiet.lock();
+    }
     const auto [result, data] = Core::Vkb::Device::Instance().GetDevice().getPipelineCacheData(cache);
+    if (quiet) {
+        quiet.unlock(); // the file is written while pipelines are made again
+    }
     if (result != vk::Result::eSuccess || data.size() < 32) {
         return;
     }

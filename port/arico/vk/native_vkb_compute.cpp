@@ -364,7 +364,10 @@ const Made& Make(const Core::Vk::Context& context, const Core::Program::StageInf
             .stage = {.pNext = subgroup.requiredSubgroupSize != 0 ? &subgroup : nullptr, .stage = vk::ShaderStageFlagBits::eCompute, .module = module, .pName = "main"},
             .layout = made->layout,
         };
-        const auto [result, pipeline] = device.createComputePipeline(vk::PipelineCache{Core::Vkb::PipelineWarm::Cache()}, ci); // the cache is kept on disk
+        const auto [result, pipeline] = [&] {
+            const auto making = Core::Vkb::PipelineWarm::MakingPipeline();
+            return device.createComputePipeline(vk::PipelineCache{Core::Vkb::PipelineWarm::Cache()}, ci); // the cache is kept on disk
+        }();
         device.destroyShaderModule(module);
         if (result == vk::Result::eSuccess) {
             made->pipeline = pipeline;
