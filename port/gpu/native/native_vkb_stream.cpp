@@ -2297,7 +2297,8 @@ struct OneGo {
 OneGo one_go; ///< under Scheduler::submit_mutex
 std::array<std::atomic<u64>, AsideRing> turn_ready{};  ///< [value] recorded, waits for its turn
 std::array<std::atomic<u64>, AsideRing> value_wanted{}; ///< [value] a side lane's parcel or the game waits for exactly this one
-std::atomic<u64> c_one_go{0};
+std::atomic<u64> held_from{0}; ///< the oldest one kept back (0: none); written under Scheduler::submit_mutex
+std::atomic<u64> c_one_go{0}, c_held_for_wait{0};
 void WantValue(u64 value) {
     value_wanted[value % AsideRing].store(value, std::memory_order_release);
 }
@@ -2314,6 +2315,19 @@ void SendHeldLocked() {
     }
     c_one_go.fetch_add(one_go.pieces - 1, std::memory_order_relaxed);
     one_go.cmd_count = one_go.wait_count = one_go.pieces = 0;
+    held_from.store(0, std::memory_order_release);
+}
+/// Whoever waits for the card's end of `value` sends what is kept back up to there itself. last_value counts a submission that is kept back, and the one whose turn would send it may need
+/// something the waiting thread has: HostRing's lock (the game stood still for good), or the physics question's parcel in front of it (express_cover)
+void SendHeldFor(u64 value) {
+    if (const u64 from = held_from.load(std::memory_order_acquire); from == 0 || from > value) {
+        return;
+    }
+    std::scoped_lock queue_lock{VkbVulkan::Scheduler::submit_mutex};
+    if (one_go.pieces != 0) {
+        SendHeldLocked();
+        c_held_for_wait.fetch_add(1, std::memory_order_relaxed);
+    }
 }
 u64 SubmitLocked() {
     t_rec->jobs_in_cmd = 0;
@@ -2483,7 +2497,9 @@ u64 SubmitLocked() {
                 one_go.waits[one_go.wait_count++] = waits[i];
             }
             one_go.value = value;
-            ++one_go.pieces;
+            if (++one_go.pieces == 1) {
+                held_from.store(value, std::memory_order_release); // (before last_value counts it)
+            }
         }
         if (!hold) {
             SendHeldLocked();
@@ -5581,6 +5597,7 @@ void Wait(u64 value) {
     const vk::Device device = instance->GetDevice();
     const auto t0 = std::chrono::steady_clock::now();
     while (device.getSemaphoreCounterValue(timeline).value < value) {
+        SendHeldFor(value); // (each round: it may be kept back only after this wait began)
         const vk::SemaphoreWaitInfo wait{.semaphoreCount = 1, .pSemaphores = &timeline, .pValues = &value};
         if (device.waitSemaphores(wait, 100'000'000ull) == vk::Result::eErrorDeviceLost) {
             LOG_ERROR(Render_Vulkan, "vkb: device lost while waiting for the frame stream");
@@ -6660,6 +6677,7 @@ nlohmann::json Report() {
             {"wait_ms_mean", c_waits.load() ? static_cast<double>(c_wait_us_total.load()) / 1e3 / static_cast<double>(c_waits.load()) : 0.0},
             {"host_ring_mb_used", c_ring_bytes.load() >> 20},
             {"host_ring_wraps", c_ring_wraps.load()},
+            {"held_sent_for_a_wait", c_held_for_wait.load()},
             {"host_ring_overruns", c_ring_overrun.load()}};
 }
 
