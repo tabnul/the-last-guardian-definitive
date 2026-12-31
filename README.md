@@ -151,7 +151,7 @@ game: it takes what the game wants to draw and hands it straight to your graphic
 
 - Windows and Linux builds
 - DLSS, FSR 4, FSR 3.1 and XeSS anti-aliasing and upscaling, and DLSS or FSR frame generation
-- Any resolution including 21:9 and 32:9 ultrawide, and 30, 60 or unlocked FPS
+- Resolutions up to 4K, 21:9 and 32:9 ultrawide, or your own width and height, and 30, 60 or unlocked FPS
 - An in-game settings menu (**Insert**, or **PC Settings** in the game's Options) with presets, shadows, field of view, effects, colour and HDR10
 - Shader recipes against stutter
 - [Made for high frame rates](#high-frame-rates): things the PS4 game counted per frame now follow real time
@@ -225,7 +225,8 @@ own Options list (title screen and pause menu); the launcher has the same settin
 
 Each setting shows what the game originally used and what we recommend.
 
-- **Resolution:** the game renders at your window size, 21:9 and 32:9 included. At 21:9 the menus
+- **Resolution:** pick a size from the list, 21:9 and 32:9 included, or Custom to type your own
+  width and height, for example for a phone or tablet you stream to (experimental). At 21:9 the menus
   and subtitles are laid out for the wider screen. At 32:9 some overlays and
   menus are still off.
 - **Anti-aliasing and upscaling:** DLSS, FSR 4, FSR 3.1 or Intel XeSS, using the game's own

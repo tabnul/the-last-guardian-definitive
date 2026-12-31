@@ -86,6 +86,7 @@ class Launcher(QObject):
         self._art = {}            # art.json of the pictures read from the player's game (gameart.py)
         self._problems = []       # game_check.Problem list of the current game folder
         self._merge_offer = {}    # base + update found in two folders: what merging them would do (game_merge.py)
+        self._custom_size = False  # Resolution is on Custom (public issue 234)
         self._revision = 0        # bumped when the resolution or the anti-aliasing changes (the upscaling row reads both)
         self._art_lock = threading.Lock()
         self.refresh_status()
@@ -361,6 +362,11 @@ class Launcher(QObject):
     @Slot(str, result="QVariant")
     def value(self, key):
         s = self.settings
+        if key == "resolution":
+            size = str(s.get("resolution", tlg_run.DEFAULT_SETTINGS["resolution"]))
+            return "custom" if self._custom_size or size not in tlg_run.RESOLUTIONS else size
+        if key == "custom_size":
+            return str(s.get("resolution", tlg_run.DEFAULT_SETTINGS["resolution"])).replace("x", " x ")
         if key == "aa":
             return self._plain_choice()
         if key == "upscaler":
@@ -398,6 +404,17 @@ class Launcher(QObject):
 
     @Slot(str, "QVariant")
     def setValue(self, key, val):
+        if key == "resolution":
+            self._custom_size = val == "custom"     # opens the field below the row; the size stays until one is typed
+            if self._custom_size:
+                self._bump(); return
+        if key == "custom_size":
+            size = tlg_run.custom_size(val)
+            if size:
+                self.settings["resolution"] = size
+                tlg_run.save_settings(self.settings)
+                self._bump()
+            return
         if key == "start_point":
             self._point = str(val); return
         if key == "hdr":
@@ -457,6 +474,10 @@ class Launcher(QObject):
         if key in ("resolution", "frame_rate"):
             self._bump()                    # the upscaling row's render sizes follow the output size; frame generation is off at 30 FPS
 
+    @Slot(str, result=bool)
+    def usableSize(self, text):
+        return tlg_run.custom_size(text) is not None
+
     @Slot(str, result="QVariantList")
     def options(self, key):
         """[[value, label], ...] for a choice"""
@@ -506,7 +527,7 @@ class Launcher(QObject):
                 render = tlg_run.render_resolution(size, int(value))
                 rows.append([value, f"{name}  ·  {render.replace('x', ' × ')}" if render else f"{name}  ·  {size.replace('x', ' × ')}"])
             return rows
-        if key == "resolution": return [[r, tlg_run.resolution_label(r).replace(" (16:9)", "")] for r in tlg_run.RESOLUTIONS]
+        if key == "resolution": return [[r, tlg_run.resolution_label(r).replace(" (16:9)", "")] for r in tlg_run.RESOLUTIONS] + [["custom", "Custom"]]
         if key == "game_language":
             return [[k, LANGUAGE_NAMES.get(k, k)] for k in tlg_run.game_language_choices(self.settings)]
         if key == "gpu_id":

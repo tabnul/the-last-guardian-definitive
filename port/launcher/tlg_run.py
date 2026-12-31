@@ -452,7 +452,9 @@ def take_menu_resolution(settings, ini):
     if picked is None:
         return
     if picked not in RESOLUTIONS:
-        print(f'tlg.ini resolution={picked}: not a listed size, left out', file=sys.stderr, flush=True)
+        picked = custom_size(raw := picked)
+    if picked is None:
+        print(f'tlg.ini resolution={raw}: not a usable size, left out', file=sys.stderr, flush=True)
     elif settings.get('resolution') != picked:
         settings['resolution'] = picked
         try:
@@ -762,6 +764,20 @@ def render_resolution(size, preset):
 
 def supersampling(preset):
     return preset in (5, 6)
+
+
+def custom_size(text):
+    """A typed size ('2556 x 1179', '2556x1179') as "WxH" with both sides even, or None when it is not a size
+    or outside the limits (public issue 234): 640 to 7680 wide, at least 480 high, no more pixels than
+    7680x2160, a shape from 5:4 to 3.6:1. The same limits as TlgGraphics::ParseCustomSize."""
+    match = re.fullmatch(r'\s*([0-9]{3,4})\s*[x×*]\s*([0-9]{3,4})\s*', str(text).lower())
+    if not match:
+        return None
+    width, height = (int(n) // 2 * 2 for n in match.groups())
+    if not (640 <= width <= 7680 and height >= 480 and width * height <= 7680 * 2160
+            and height * 5 <= width * 4 and width * 5 <= height * 18):
+        return None
+    return f'{width}x{height}'
 
 
 def resolution_label(size):
