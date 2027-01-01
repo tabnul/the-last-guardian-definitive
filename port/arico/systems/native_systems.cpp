@@ -3451,10 +3451,10 @@ void OvQuad(u64 tex, float t, u64 params, float sx, float sy, float* p, float* a
 /// sub-state + 0x9c 0 start, 100 first fade, 200 show (+ 0xf0 clock), 201 cross-fade to the next, 300-303 the end fades (+ 0x101 set);
 /// the old picture (+ 0xb0) and the new one (+ 0xb8) are drawn as moving quads with mirrored edge strips, under the hole mask (+ 0xa0).
 /// The engine shows a picture for 2.5 to 5.5 s and looks at the end flag (+ 0x101, set by the script once everything is loaded) only after that; the end fades take 5.5 s more. On the PS4
-/// the disk was slower than the show, here a Continue waited about 8 s with everything loaded. TLG_FAST_LOADING (default on, =0 the engine's times): from the end flag on the picture stops
-/// waiting and the screen's clock runs EndSpeed times as fast.
+/// the disk was slower than the show, here a Continue waits about 8 s with everything loaded. TLG_FAST_LOADING=1 (default off, the engine's times): from the end flag on the picture stops
+/// waiting and the screen's clock runs EndSpeed times as fast, which one can see.
 bool FastLoadingOn() {
-    static const bool on = [] { const char* e = Core::Diag::Raw("TLG_FAST_LOADING"); return e == nullptr || e[0] != '0'; }();
+    static const bool on = Core::Diag::On("TLG_FAST_LOADING", false);
     return on;
 }
 void OvLoading(u64 o) {
