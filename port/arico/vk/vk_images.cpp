@@ -267,18 +267,15 @@ void SetPictures(Image& img, Pictures::Keys keys) { // (lock held)
     }
 }
 
-/// The contents the game's memory holds go into a texture just made; false: there are none
-bool Fill(u64 id) {
+/// The contents the game's memory holds, if any, go into a texture just made: in the stream, behind its layout (Start) and ahead of the draws that use it.
+/// The uploads' own batch can be sent after such a draw: part of a frame may already be on the queue.
+void Fill(u64 id) {
     Storage::Texture t;
-    if (!Storage::TextureOf(TextureId{id}, t)) {
-        return false;
-    }
-    if (!Vkb::Upload::TextureContents(id, t.image, t.format, t.shape.mips, t.shape.layers, vk::ImageLayout::eGeneral)) {
-        return false;
+    if (!Storage::TextureOf(TextureId{id}, t) || !Vkb::Upload::TextureContentsInStream(id, t.image, t.format, t.shape.mips, t.shape.layers)) {
+        return;
     }
     c_uploads.fetch_add(1, std::memory_order_relaxed);
     NewContents(TextureId{id}, {});
-    return true;
 }
 
 // ---------------------------------------------------------------- views
@@ -452,10 +449,10 @@ bool Create(const TextureDescription& texture) {
         fill = !made.empty() && (texture.bind & (BindRenderTarget | BindDepthStencil)) == 0 && texture.usage != Usage::Dynamic && texture.usage != Usage::Staging &&
                !A18::IsPhantom(texture.memory.address);
     }
-    if (fill && Fill(texture.id.value)) {
-        made.clear(); // the upload has set the layout and every texel
-    }
     Start(std::move(made));
+    if (fill) {
+        Fill(texture.id.value);
+    }
     return there;
 }
 
