@@ -122,6 +122,8 @@ in `RegisterRenderFeatures` too:
 | `AtEachFrame` (`arico/device/graphics_driver.h`, one function) | nothing: told of every frame the game submits | the note of the game's clock, `arico/systems/native_game_time.cpp` |
 | `MenuLayer` (`arico/output/menu_layer.h`) | whether the menu is open, to draw it into the picture, to show a message; told of every present and when the Vulkan device comes and goes | the menu, `ui/plug_in.cpp` |
 | `KeyPictures` (`arico/vk/key_pictures.h`) | the pictures of the player's own keys that replace the pad's buttons | `ui/plug_in.cpp` |
+| `SceneReader` (`arico/device/scene_objects.h`) | whether the list of the scene's objects is wanted; is given that list once a frame | ray tracing, `arico/vk/ray_recorder.cpp` |
+| `RayLighting` (`arico/device/ray_lighting.h`) | which parts of the light are to be ray traced (sun, lamps, corners, bounced light); told to do each part when the frame reaches it | ray tracing, `arico/vk/ray_recorder.cpp` |
 
 Without them the game's picture stays as it is. The tool that draws a recorded frame again sets nothing:
 what the antialiasing decided comes from the recorded frame (`arico/vk/vk_decisions.h`).

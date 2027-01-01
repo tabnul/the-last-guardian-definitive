@@ -16,7 +16,7 @@
 #include "base/types.h"
 #include "arico/vk/vk_common.h"
 
-struct TlgDlssFgCamera; // dlss_bridge/tlg_dlss_bridge.h (ABI 3)
+struct TlgDlssFgCamera; // dlss_bridge/tlg_dlss_bridge.h (ABI 4)
 
 namespace Vulkan {
 
@@ -51,6 +51,7 @@ public:
         bool hdr;
         u32 preset = 0; // NVSDK_NGX_DLSS_Hint_Render_Preset, 0: driver default
         bool auto_exposure = true;
+        bool reconstruct = false; // DLSS Ray Reconstruction: the frame needs albedo, shine and normal
         bool operator==(const FeatureDesc&) const = default;
     };
     struct Frame {
@@ -59,6 +60,7 @@ public:
         bool reset;
         float frame_ms;
         float sharpness;
+        Resource albedo{}, shine{}, normal{}; // ray reconstruction only
     };
 
     /// DLSS quality mode for an output/render size ratio (0 DLAA .. 4 Ultra Performance).
@@ -68,6 +70,7 @@ public:
     bool CreateFeature(vk::CommandBuffer command, const FeatureDesc& desc);
     bool Evaluate(vk::CommandBuffer command, const Frame& frame);
     void ReleaseFeature();
+    [[nodiscard]] bool ReconstructAvailable() const;
 
     /// Frame generation (setting frame_generation, TLG_FG): one extra image between two finished frames.
     struct FgFrame {

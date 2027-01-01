@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Puts the bounced light on the surfaces: from the half size picture to the whole one, from the places on the same surface, times the surface's colour.
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "ray_common.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(binding = 2) uniform texture2D lit;
+layout(binding = 3) uniform texture2D surface_colour;
+layout(binding = 4) uniform texture2D bounced; // half size. alpha: 0 nothing known
+layout(LIT_FORMAT, binding = 5) uniform writeonly image2D result;
+layout(push_constant) uniform Numbers {
+    float strength;
+    float split; // part of the picture, from the left, that is changed
+};
+
+void main() {
+    const ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(at, ivec2(size)))) {
+        return;
+    }
+    vec4 picture = texelFetch(lit, at, 0);
+    const float depth = Depth(at);
+    const vec3 here = Place(at, depth);
+    const float away = length(here);
+    if (float(at.x) < split * float(size.x) && !Sky(depth) && away < fade) {
+        const vec3 normal = Normal(here, at);
+        const float pixel = max(length(Place(at + ivec2(0, 1), depth) - here), 1.0e-5);
+        const ivec2 corner = at / 2, small = ivec2(size + 1u) / 2;
+        const vec2 part = vec2(at - corner * 2) * 0.5;
+        vec3 light = vec3(0.0);
+        float weight = 0.0;
+        for (int i = 0; i < 4; ++i) {
+            const ivec2 step_to = ivec2(i & 1, i >> 1), other = min(corner + step_to, small - 1);
+            const vec4 from = texelFetch(bounced, other, 0);
+            const vec2 share = mix(1.0 - part, part, vec2(step_to)) + 0.05;
+            const float off = abs(dot(Place(other * 2, Depth(other * 2)) - here, normal)) / (pixel * 4.0);
+            const float one = (from.a != 0.0 ? 1.0 : 0.0) * share.x * share.y * max(1.0 - off, 0.002);
+            light += from.rgb * one, weight += one;
+        }
+        if (weight > 0.0) {
+            picture.rgb += texelFetch(surface_colour, at, 0).rgb * light / weight * strength * (1.0 - smoothstep(0.7, 1.0, away / fade));
+        }
+    }
+    imageStore(result, at, picture);
+}

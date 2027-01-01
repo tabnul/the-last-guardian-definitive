@@ -40,6 +40,8 @@
 #include "arico/device/frame_features.h"
 #include "arico/device/frame_stream.h"
 #include "arico/device/game_screen.h"
+#include "arico/device/ray_lighting.h"
+#include "arico/device/scene_objects.h"
 #include "arico/output/frame_hooks.h"
 #include "arico/output/screen.h"
 #include "arico/output/vkb_presenter.h"
@@ -48,6 +50,8 @@
 #include "arico/vk/feature_calls.h"
 #include "arico/vk/frame_stream_calls.h"
 #include "arico/vk/pass_listener.h"
+#include "arico/vk/ray_device.h"
+#include "arico/vk/ray_recorder.h"
 #include "arico/vk/scene_rules.h"
 #include "arico/systems/native_game_time.h"
 #include "arico/diag/switch_reader.h"
@@ -261,6 +265,7 @@ void RegisterRenderFeatures() {
     for (Core::Vk::DeviceExtensionHook* hook : Core::Output::DeviceHooks()) {
         all &= Core::Vk::Register(*hook);
     }
+    all &= Core::Vk::Register(Core::Vk::RayDevice::Hook());
     all &= Core::Vk::Register(Core::Output::AntialiasingListener());
     all &= Core::Vk::Register(Core::Output::AntialiasingStart());
     for (Core::Vk::ReportPart* part : Core::Output::ReportParts()) {
@@ -271,6 +276,8 @@ void RegisterRenderFeatures() {
     Core::Vk::SetHdrPicture(&Core::Output::AntialiasingHdrPicture());
     Core::Device::SetFrameMarkers(&Core::Output::ReflexMarkers());
     Core::Device::SetFrameRules(&Core::Output::AntialiasingFrameRules());
+    Core::Device::SetSceneReader(&Core::Vk::RayRecorder::Objects());
+    Core::Device::SetRayLighting(&Core::Vk::RayRecorder::Lighting());
     Core::Device::SetFrameStream(&Core::Vk::StreamForFrame());
     Core::Device::SetGameScreen(&Core::Screen::ForEngine());
     Core::GraphicsDriver::AtEachFrame(&Core::NativeGameTime::NoteClock);

@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// A mesh that repeats a few vertices many times (the stones of a wall, the bars of a gate) is stored as those vertices, a matrix for every copy, and a list that names
+// a vertex and a copy for each vertex the triangles use. The graphics card wants plain positions to build a tree from, so this writes them out.
+#version 460
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference_uvec2 : require
+layout(local_size_x = 64) in;
+
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Words { uint at[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Floats { float at[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4) writeonly buffer Places { float at[]; };
+
+layout(push_constant) uniform Numbers {
+    Floats vertices;
+    Words list;
+    Floats copies;
+    Places result;
+    uint count;        // entries of the list
+    uint vertex_words; // from one vertex to the next, in words of 4 bytes
+    uint vertex_count;
+    uint copy_words;   // of all matrices together
+};
+
+void main() {
+    // in rows of 65536, because a dispatch cannot be wider
+    const uint i = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * 65536;
+    if (i >= count) {
+        return;
+    }
+    const uint entry = list.at[i];
+    const uint v = (entry & 0xffff) * vertex_words;
+    const uint m = (entry >> 16) / 4; // the list has the matrix's place in bytes
+    vec3 place = vec3(uintBitsToFloat(0x7fc00000)); // no number: the triangle is left out
+    if ((entry & 0xffff) < vertex_count && m + 16 <= copy_words) {
+        const vec3 p = vec3(vertices.at[v], vertices.at[v + 1], vertices.at[v + 2]);
+        for (uint a = 0; a < 3; ++a) {
+            place[a] = p.x * copies.at[m + a] + p.y * copies.at[m + 4 + a] + p.z * copies.at[m + 8 + a] + copies.at[m + 12 + a];
+        }
+    }
+    result.at[i * 3] = place.x;
+    result.at[i * 3 + 1] = place.y;
+    result.at[i * 3 + 2] = place.z;
+}

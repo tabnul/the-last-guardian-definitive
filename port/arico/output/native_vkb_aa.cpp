@@ -26,6 +26,7 @@
 #include "arico/vk/frame_work.h"
 #include "arico/output/native_vkb_xess_glue.h"
 #include "arico/vk/native_vkb_objects.h"
+#include "arico/vk/ray_guides.h"
 #include "arico/output/output_barrier.h"
 #include "arico/output/vkb_fsr3.h"
 #include "arico/output/vkb_rcas.h"
@@ -867,6 +868,18 @@ bool Record(vk::CommandBuffer cmd, const Input& frame, const Input& m, const Inp
         break;
     case Kind::Dlaa: {
         Output::Frame dlss = out;
+        if (out.hdr && Core::Vkb::DlssGlue::ReconstructAvailable()) {
+            Core::Vk::RayGuides::Ask();
+            const auto guides = Core::Vk::RayGuides::Take();
+            if (guides && guides->albedo.width == w && guides->albedo.height == h) {
+                const auto given = [](const Core::Vk::RayTools::Picture& p, vk::Format format) {
+                    return Output::Image{.image = p.image, .view = p.view, .format = format, .aspect = vk::ImageAspectFlagBits::eColor, .width = p.width, .height = p.height};
+                };
+                dlss.albedo = given(guides->albedo, Core::Vk::RayGuides::ColourFormat);
+                dlss.shine = given(guides->shine, Core::Vk::RayGuides::ColourFormat);
+                dlss.normal = given(guides->normal, Core::Vk::RayGuides::NormalFormat);
+            }
+        }
         dlss.sharpness = setting_sharpen ? 0.0f : own; // the RCAS passes below sharpen instead
         run = RunDlaa(cmd, dlss);
         break;

@@ -106,6 +106,9 @@ MENU = [
           ('Redraws the far shadow maps less often: the nearest every frame, the next every 2nd '
            'frame, the far ones every 3rd. A few FPS more on the Steam Deck; far shadows can trail moving objects '
            'by a frame. Every frame is as shipped.')),
+    _menu('Effects', 'ray_tracing', 'bool', '0', 'Ray tracing',
+          ('Real shadows for the lamps and the sun, corner shading and bounced light, traced on the graphics card. Needs a card with '
+           'ray tracing and costs FPS. The in-game menu has a Ray tracing tab with all its settings. Off is as shipped.')),
     _menu('Color', 'color_adjust', 'bool', '1', 'Color adjustments',
           'Turns on the brightness, contrast, saturation and gamma sliders below (SDR only). Default on; off is the game as shipped.'),
     _menu('Color', 'color_brightness', 'float', '0', 'Brightness',

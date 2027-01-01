@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Puts the lamps of this picture where the other passes read them, and finds the place of a made up light: just before the spot the light shaft falls on.
+#version 460
+#extension GL_EXT_ray_query : require
+#extension GL_GOOGLE_include_directive : require
+#include "ray_common.glsl"
+#include "ray_lamps.glsl"
+layout(local_size_x = 1) in;
+
+layout(binding = 2) uniform accelerationStructureEXT scene;
+layout(std430, binding = 3) readonly buffer From { Lamp from[]; };
+layout(std430, binding = 4) writeonly buffer To { Lamp lamps[]; };
+
+void main() {
+    const uint number_of = gl_GlobalInvocationID.x;
+    Lamp lamp = from[number_of];
+    if ((lamp.lamp_flags & MadeUp) != 0u) {
+        rayQueryEXT ray;
+        rayQueryInitializeEXT(ray, scene, gl_RayFlagsOpaqueEXT, 0xff, lamp.put_place.xyz + move.xyz, 0.5, lamp.way.xyz, lamp.marker.w);
+        while (rayQueryProceedEXT(ray)) {
+        }
+        if (rayQueryGetIntersectionTypeEXT(ray, true) != gl_RayQueryCommittedIntersectionNoneEXT) {
+            lamp.put_place.xyz += lamp.way.xyz * max(rayQueryGetIntersectionTEXT(ray, true) - 0.6, 0.0);
+        } else {
+            lamp.put_place.w = 0.0;
+        }
+    }
+    lamps[number_of] = lamp;
+}

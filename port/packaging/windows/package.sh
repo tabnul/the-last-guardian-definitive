@@ -77,8 +77,8 @@ echo "Packaged $(find "$dest/out" -maxdepth 1 -iname '*.dll' | wc -l) DLLs from 
 # (the DLSS SDK license allows shipping nvngx_dlss.dll inside an application). Without them the
 # DLAA setting is greyed out and the game keeps its own anti-aliasing.
 if [[ -f out/tlg_dlss.dll && -f out/nvngx_dlss.dll && -f out/NVIDIA-DLSS-LICENSE.txt ]]; then
-    cp out/tlg_dlss.dll out/nvngx_dlss.dll out/nvngx_dlssg.dll out/NVIDIA-DLSS-LICENSE.txt "$dest/out/"
-    echo "Packaged DLSS: tlg_dlss.dll, nvngx_dlss.dll, nvngx_dlssg.dll"
+    cp out/tlg_dlss.dll out/nvngx_dlss.dll out/nvngx_dlssg.dll out/nvngx_dlssd.dll out/NVIDIA-DLSS-LICENSE.txt "$dest/out/"
+    echo "Packaged DLSS: tlg_dlss.dll, nvngx_dlss.dll, nvngx_dlssg.dll, nvngx_dlssd.dll"
 elif [[ ${TLG_REQUIRE_DLSS:-1} != 0 ]]; then
     # A build without DLSS quietly falls back to FSR, so a missing bridge stops packaging unless
     # TLG_REQUIRE_DLSS=0 asks for a build without it.

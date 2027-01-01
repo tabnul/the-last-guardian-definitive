@@ -15,6 +15,7 @@
 #include "arico/tracker/native_vkb_stream.h"
 #include "arico/tracker/buffer_table.h"
 #include "arico/tracker/copy_rules.h"
+#include "arico/vk/ray_device.h"
 #include "arico/vk/vk_card.h"
 #include "arico/vk/vk_card_memory.h"
 #include "arico/vk/vk_context.h"
@@ -73,7 +74,7 @@ VmaPool Pool(const VkBufferCreateInfo& ci) {
 }
 
 Card Make(u64 bytes) {
-    const VkBufferCreateInfo ci{.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = bytes, .usage = AnyUse, .sharingMode = VK_SHARING_MODE_EXCLUSIVE};
+    const VkBufferCreateInfo ci{.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = bytes, .usage = AnyUse | Vk::RayDevice::BufferUse(), .sharingMode = VK_SHARING_MODE_EXCLUSIVE};
     VmaAllocator const vma = Vkb::Device::Instance().GetAllocator();
     VmaAllocationCreateInfo want{.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, .pool = Pool(ci)};
     Card card;

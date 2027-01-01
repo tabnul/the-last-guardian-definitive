@@ -569,6 +569,10 @@ TEXT = {
     'shadow_lite_hint': ("Leaves out the closest of the game's four shadow layers, as the game itself does in "
                          'some areas. A few % more FPS on older CPUs and the Steam Deck; shadows close to the '
                          'camera get a little softer. Off is as shipped.'),
+    'ray_tracing': 'Ray tracing',
+    'ray_tracing_hint': ('Real shadows for the lamps and the sun, corner shading and bounced light, traced on the graphics card. Needs a '
+                         'card with ray tracing and costs FPS. The in-game menu has a Ray tracing tab with all its '
+                         'settings. Off is as shipped.'),
     'shadow_stagger': 'Shadow timing: far shadows less often',
     'shadow_stagger_hint': ('Redraws the far shadow maps less often: the nearest every frame, the '
                             'next every 2nd frame, the far ones every 3rd. A few FPS more on the Steam Deck; far '
@@ -3934,8 +3938,13 @@ class Launcher:
                         command=lambda: write({'shadow_stagger': int(stagger.get())})).grid(
             row=9, column=0, columnspan=4, sticky='w')
         hint(scene, 10, 'shadow_stagger_hint', on_off(False), on_off(False))
+        rays = tk.BooleanVar(value=number('ray_tracing', 0) != 0)
+        ttk.Checkbutton(scene, text=self.t('ray_tracing'), variable=rays,
+                        command=lambda: write({'ray_tracing': int(rays.get())})).grid(
+            row=11, column=0, columnspan=4, sticky='w')
+        hint(scene, 12, 'ray_tracing_hint', on_off(False), on_off(False))
         # Textures (the in-game menu's Image tab): LOD bias, anisotropic filtering.
-        row = 11
+        row = 13
         ttk.Separator(scene).grid(row=row, column=0, columnspan=5, sticky='ew', pady=(8, 4))
         ttk.Label(scene, text=self.t('textures'), foreground=MUTED).grid(row=row + 1, column=0, columnspan=4, sticky='w')
         bias_text = lambda quarters: f'{quarters * 0.25:+.2f}'
@@ -4016,8 +4025,10 @@ class Launcher:
             shadow.current(1)
             lite.set(False)
             stagger.set(False)
+            rays.set(False)
             aniso.current(len(ANISO_LEVELS) - 1)
-            write({'shadow_scale': 1, 'shadow_lite': 0, 'shadow_stagger': 0, 'aniso': 16, 'texture_pack': 'off'})
+            write({'shadow_scale': 1, 'shadow_lite': 0, 'shadow_stagger': 0, 'ray_tracing': 0,
+                   'aniso': 16, 'texture_pack': 'off'})
             self.refresh_texture_pack()
             bias_slider.set(LOD_BIAS_DEFAULT)
             bias_moved(LOD_BIAS_DEFAULT)

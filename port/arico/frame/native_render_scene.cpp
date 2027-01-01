@@ -291,6 +291,7 @@
 #include "arico/binding/native_hooks.h"
 #include "arico/frame/native_render_scene.h"
 #include "arico/frame/native_scene_cull.h"
+#include "arico/frame/ray_scene.h"
 #include "arico/frame/shadow_timing.h"
 #include "arico/diag/native_test_delay.h"
 #include "arico/device/frame_stream.h"
@@ -993,7 +994,7 @@ void BuildLightRecord(u64 rd, u64 view, u64 light, u64 record, u64 corners_out) 
     std::memcpy(reinterpret_cast<void*>(record + offsetof(LightRecord, vectors)), reinterpret_cast<const void*>(light + offsetof(LightVolume, direction)), 16);
     std::memcpy(reinterpret_cast<void*>(record + offsetof(LightRecord, vectors[1])), reinterpret_cast<const void*>(light + offsetof(LightVolume, cone_cosine)), 16);
     std::memcpy(reinterpret_cast<void*>(record + offsetof(LightRecord, vectors[2])), reinterpret_cast<const void*>(light + offsetof(LightVolume, faded_colour)), 16);
-    W<u32>(record + offsetof(LightRecord, vectors[2].w), R<u32>(light + offsetof(LightVolume, shader_value)));
+    W<u32>(record + offsetof(LightRecord, vectors[2].w), R<u32>(light + offsetof(LightVolume, nearest)));
     W<u32>(record + offsetof(LightRecord, shape_values[0]), R<u32>(light + offsetof(LightVolume, shape_values[2])));
     W<u32>(record + offsetof(LightRecord, shape_values[1]), R<u32>(light + offsetof(LightVolume, shape_values[1])));
     W<u32>(record + offsetof(LightRecord, shape_values[2]), R<u32>(light + offsetof(LightVolume, shape_values[0])));
@@ -1002,7 +1003,8 @@ void BuildLightRecord(u64 rd, u64 view, u64 light, u64 record, u64 corners_out) 
     std::memcpy(reinterpret_cast<void*>(record + offsetof(LightRecord, light_rows[4])), reinterpret_cast<const void*>(light + offsetof(LightVolume, shadow_colour[0])), 16);
 }
 
-/// The spot shadow slot of a shadowed light (flag 2): the atlas slot whose view's light (+ 0x2c8 -> + 0x1d8) is this light's; -1 when none.
+} // namespace
+
 s32 SpotSlot(u64 rd, u64 light) {
     if ((R<u32>(light) & 2) == 0) {
         return -1;
@@ -1016,6 +1018,8 @@ s32 SpotSlot(u64 rd, u64 light) {
     }
     return -1;
 }
+
+namespace {
 
 /// The per-light loop: `buffer` / `second` the mapped records; `live` does the projector slot swaps (false in the verify run: the engine does them).
 void LightLoop(u64 rd, u64 view, u64 sp, u64 buffer, u64 second, bool live, u32& projectors, u32& second_count, u32& projector_frame_count) {
@@ -1207,7 +1211,7 @@ void BuildSceneRecords(u64 rd, u64 view, u64 sp, S4Out& o) {
                 const u64 src = R<u64>(view + offsetof(RenderView, point_lights.data)) + sizeof(PointLightRecord) * i;
                 std::memcpy(reinterpret_cast<void*>(out + offsetof(ProbeRecord, rows)), reinterpret_cast<const void*>(src + offsetof(PointLightRecord, position)), 0x10);
                 std::memcpy(reinterpret_cast<void*>(out + offsetof(ProbeRecord, rows[1])), reinterpret_cast<const void*>(src + offsetof(PointLightRecord, colour)), 0x10);
-                std::memcpy(reinterpret_cast<void*>(out + offsetof(ProbeRecord, rows[2])), reinterpret_cast<const void*>(src + offsetof(PointLightRecord, more)), 0x40);
+                std::memcpy(reinterpret_cast<void*>(out + offsetof(ProbeRecord, rows[2])), reinterpret_cast<const void*>(src + offsetof(PointLightRecord, through)), 0x40);
                 std::memset(reinterpret_cast<void*>(out + offsetof(ProbeRecord, unused)), 0, 0x20);
             }
             s4_probes.fetch_add(o.live ? probes : 0, std::memory_order_relaxed);
@@ -1347,7 +1351,7 @@ void BuildSceneRecords(u64 rd, u64 view, u64 sp, S4Out& o) {
                     std::memcpy(reinterpret_cast<void*>(rec + offsetof(LightRecord, vectors)), reinterpret_cast<const void*>(light + offsetof(LightVolume, direction)), 0x10);
                     std::memcpy(reinterpret_cast<void*>(rec + offsetof(LightRecord, vectors[1])), reinterpret_cast<const void*>(light + offsetof(LightVolume, cone_cosine)), 0x10);
                     std::memcpy(reinterpret_cast<void*>(rec + offsetof(LightRecord, vectors[2])), reinterpret_cast<const void*>(light + offsetof(LightVolume, colour)), 0x10);
-                    W<u32>(rec + offsetof(LightRecord, vectors[2].w), R<u32>(light + offsetof(LightVolume, shader_value)));
+                    W<u32>(rec + offsetof(LightRecord, vectors[2].w), R<u32>(light + offsetof(LightVolume, nearest)));
                     const u32 flags = R<u32>(light);
                     const s32 slot = SpotSlot(rd, light);
                     float weights[4] = {0, 0, 0, 0};
@@ -2431,6 +2435,7 @@ u64 PS4_SYSV_ABI ShadowMasks(GuestHooks::MidContext* c) {
     const u64 mask = R<u64>(env_texture + offsetof(TileTargets, target_sets[4]));
     if (R<u8>(view + offsetof(RenderView, cascade_count)) != 0) {
         reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64)>(Global(At::SunShadowMask))(rd, mask, depth, depth_view, view); // 5 arguments: r8 = the view (the engine loads it right before)
+        Frame::RaySunShadow(rd, view, mask, depth_view, false);
     }
     for (u32 i = 0; i < R<u32>(rd + offsetof(RenderDevice, shadowed_light_count)); ++i) {
         reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64, u32, u32)>(Global(At::SunShadowMaskFiltered))(rd, view, mask, depth, depth_view, R<u32>(rd + offsetof(RenderDevice, shadowed_light_ids) + 4ull * i), 0);
@@ -2962,6 +2967,9 @@ u64 PS4_SYSV_ABI DeferredLighting(GuestHooks::MidContext* c) {
         }
         std::memset(reinterpret_cast<void*>(R<u64>(rd + offsetof(RenderDevice, context)) + offsetof(GraphicsContext, pixel_shader_views)), 0, sizeof(u64) * 21);
         std::memset(reinterpret_cast<void*>(R<u64>(rd + offsetof(RenderDevice, context)) + offsetof(GraphicsContext, compute_shader_views)), 0, sizeof(u64) * 21);
+        Frame::RayLampLight(rd, view, lights, R<u64>(env_texture + offsetof(TileTargets, target_sets[4])), current_depth, gbuffer(1));
+        Frame::RayBounceLight(view, lights, current_depth, gbuffer(1));
+        Frame::RayGuides(view, lights, current_depth, gbuffer(0), gbuffer(1), gbuffer(2));
     }
     c->r14 = view;
     c->r13 = rd;
@@ -3496,6 +3504,8 @@ u64 PS4_SYSV_ABI FogPasses(GuestHooks::MidContext* c) {
         std::memset(reinterpret_cast<void*>(sp + offsetof(SceneStack, scratch_d[0])), 0, 0x10);
         srvs(2, sp + offsetof(SceneStack, scratch_d[0]));
     }
+    Frame::RayCornerShade(R<u64>(sp + offsetof(SceneStack, view)), R<u64>(sp + offsetof(SceneStack, main_targets)), R<u64>(sp + offsetof(SceneStack, scene_depth_view)),
+                          R<u64>(R<u64>(fog + offsetof(PostTargets, fog_textures[0])) + offsetof(RenderTexture, shader_view)));
     // the composite
     viewport_of(R<u64>(fog + offsetof(PostTargets, fog)));
     one_target(R<u64>(R<u64>(fog + offsetof(PostTargets, fog)) + offsetof(RenderTexture, target_view)));
@@ -3623,6 +3633,7 @@ u64 PS4_SYSV_ABI LateDecals(GuestHooks::MidContext* c) {
         reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64)>(Global(At::ClearRtv))(R<u64>(rd + offsetof(RenderDevice, context)), R<u64>(d4 + offsetof(TargetSet, target_views)), sp + offsetof(SceneStack, scratch_d[0]));
         if (R<u8>(view + offsetof(RenderView, cascade_count)) != 0) {
             reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64)>(Global(At::SunShadowMask))(rd, d4, previous_depth, previous_depth_view, view);
+            Frame::RaySunShadow(rd, view, d4, previous_depth_view, true);
             s18b_shadow_mask.fetch_add(1, std::memory_order_relaxed);
         }
         for (u32 i = 0; i < R<u32>(rd + offsetof(RenderDevice, shadowed_light_count)); ++i) {

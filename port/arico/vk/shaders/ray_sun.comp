@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Ray traced sun shadow, the rays: one toward the sun from every second pixel. A shader with a ray in it is dear to start for a pixel, even when no ray goes out, so
+// this one does nothing else and runs for half the pixels. The smoothing (ray_smooth.comp) fills in the others.
+#version 460
+#extension GL_EXT_ray_query : require
+#extension GL_GOOGLE_include_directive : require
+#include "ray_common.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(binding = 2) uniform accelerationStructureEXT scene;
+layout(rg16f, binding = 3) uniform writeonly image2D result; // half as wide. red: 1 the sun arrives, 0 it does not, -1 not known; green: metres to what is in the way
+
+vec3 TowardSun(ivec2 at) {
+    if (soft <= 0.0) {
+        return sun.xyz;
+    }
+    const vec2 chance = Chance(at, 0u);
+    const float angle = chance.x * 6.2831853, radius = sqrt(chance.y) * soft;
+    const vec3 side = normalize(cross(sun.xyz, abs(sun.y) < 0.9 ? vec3(0, 1, 0) : vec3(1, 0, 0))), up = cross(side, sun.xyz);
+    return normalize(sun.xyz + (side * cos(angle) + up * sin(angle)) * radius);
+}
+
+void main() {
+    const ivec2 to = ivec2(gl_GlobalInvocationID.xy);
+    const ivec2 at = ivec2(to.x * 2 + int((uint(to.y) + number) & 1u), to.y);
+    vec2 found = vec2(-1.0, 0.0);
+    const float depth = Depth(at);
+    if (all(lessThan(at, ivec2(size))) && !Sky(depth)) {
+        const vec3 here = Place(at, depth), normal = Normal(here, at);
+        const float away = length(here);
+        if (away < fade && dot(normal, sun.xyz) > 0.0) {
+            const vec3 start = here + move.xyz + normal * move.w * (1.0 + away * 0.01);
+            rayQueryEXT ray;
+            rayQueryInitializeEXT(ray, scene, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsOpaqueEXT, 0xff, start, 0.0, TowardSun(at), sun.w);
+            while (rayQueryProceedEXT(ray)) {
+            }
+            const bool blocked = rayQueryGetIntersectionTypeEXT(ray, true) != gl_RayQueryCommittedIntersectionNoneEXT;
+            found = blocked ? vec2(0.0, rayQueryGetIntersectionTEXT(ray, true)) : vec2(1.0, 0.0);
+        }
+    }
+    imageStore(result, to, vec4(found, 0.0, 0.0));
+}

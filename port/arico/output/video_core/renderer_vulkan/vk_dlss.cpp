@@ -255,7 +255,8 @@ bool Dlss::CreateFeature(vk::CommandBuffer command, const FeatureDesc& desc) {
     impl->feature.reset();
     const TlgDlssFeature feature{desc.input_width,  desc.input_height, desc.output_width,
                                 desc.output_height, desc.quality,      0,
-                                desc.preset,        desc.hdr ? (desc.auto_exposure ? 1 : 2) : 0};
+                                desc.preset,        desc.hdr ? (desc.auto_exposure ? 1 : 2) : 0,
+                                desc.reconstruct ? 1 : 0};
     if (!impl->api->CreateFeature(command, &feature)) {
         return false;
     }
@@ -278,7 +279,8 @@ bool Dlss::Evaluate(vk::CommandBuffer command, const Frame& frame) {
     };
     const TlgDlssEvaluate parameters{image(frame.color),  image(frame.depth), image(frame.motion),
                                     image(frame.output), frame.jitter_x,     frame.jitter_y,
-                                    frame.reset ? 1 : 0, frame.frame_ms,     frame.sharpness};
+                                    frame.reset ? 1 : 0, frame.frame_ms,     frame.sharpness,
+                                    image(frame.albedo), image(frame.shine), image(frame.normal)};
     return impl->api->Evaluate(command, &parameters) != 0;
 }
 
@@ -287,6 +289,10 @@ void Dlss::ReleaseFeature() {
     if (impl->api) {
         impl->api->ReleaseFeature();
     }
+}
+
+bool Dlss::ReconstructAvailable() const {
+    return impl->available && impl->api->ReconstructAvailable();
 }
 
 bool Dlss::FgAvailable() const {
@@ -368,6 +374,9 @@ bool Dlss::Evaluate(vk::CommandBuffer, const Frame&) {
     return false;
 }
 void Dlss::ReleaseFeature() {}
+bool Dlss::ReconstructAvailable() const {
+    return false;
+}
 bool Dlss::FgAvailable() const {
     return false;
 }

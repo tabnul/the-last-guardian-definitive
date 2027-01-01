@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Takes out the grain that is left, along one direction: as wide as the soft edge is on the screen there, so a shadow stays sharp where the thing touches the ground.
+// Only pixels on the same flat piece of surface count.
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "ray_common.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(binding = 2) uniform texture2D smoothed; // the result of ray_smooth.comp
+layout(binding = 3) uniform texture2D source;   // red: the share to blur, green: metres from the eye
+layout(rg16f, binding = 4) uniform writeonly image2D result;
+layout(push_constant) uniform Numbers {
+    ivec2 way;
+    float widest; // pixels to each side
+};
+
+void main() {
+    const ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(at, ivec2(size)))) {
+        return;
+    }
+    const vec2 own = texelFetch(source, at, 0).rg;
+    const vec4 made = texelFetch(smoothed, at, 0);
+    const float depth = Depth(at);
+    float width = 0.0;
+    vec3 here = vec3(0.0);
+    float pixel = 1.0;
+    if (made.b > 0.0 && made.a >= 0.0 && !Sky(depth)) {
+        here = Place(at, depth);
+        pixel = max(length(Place(at + ivec2(0, 1), depth) - here), 1.0e-5);
+        width = min(made.a * soft / pixel, widest) * (0.6 + 0.8 / sqrt(made.b));
+    }
+    if (width < 0.5) {
+        imageStore(result, at, vec4(own, 0.0, 0.0));
+        return;
+    }
+    const vec3 normal = Normal(here, at);
+    const int taps = int(clamp(ceil(width), 1.0, 5.0));
+    float sum = own.r, weight = 1.0;
+    for (int i = -taps; i <= taps; ++i) {
+        const float off = float(i) / float(taps) * width;
+        const ivec2 other = at + way * int(round(off));
+        if (i == 0 || other == at || any(lessThan(other, ivec2(0))) || any(greaterThanEqual(other, ivec2(size))) || texelFetch(smoothed, other, 0).b == 0.0) {
+            continue;
+        }
+        const vec3 there = Place(other, Depth(other));
+        const float apart = abs(dot(there - here, normal)) / (pixel * (1.0 + abs(off)));
+        const float share = exp(-2.0 * off * off / (width * width)) * max(1.0 - apart, 0.0);
+        sum += texelFetch(source, other, 0).r * share, weight += share;
+    }
+    imageStore(result, at, vec4(sum / weight, own.g, 0.0, 0.0));
+}

@@ -41,12 +41,12 @@ struct LightVolume {
     float shape_values[3];
     float colour[4]; ///< the fourth is the intensity
     float faded_colour[4]; ///< colour with the fade over distance
-    float direction[4];
+    float direction[4]; ///< against the way the light shines
     float cone_cosine; ///< of half the cone
     float cone_edge_scale; ///< 1 / (cosine where the fade starts - cone_cosine)
     float far_distance;
-    float near_distance;
-    float shader_value; ///< copied to the shaders together with the radius; meaning not known
+    float falloff; ///< the power of (1 - distance / radius)
+    float nearest; ///< metres: closer by the light fades out
     float radius;
     u32 view_distance_word;
     float far_distance_again;
@@ -74,8 +74,8 @@ static_assert(offsetof(LightVolume, direction) == 0x40);
 static_assert(offsetof(LightVolume, cone_cosine) == 0x50);
 static_assert(offsetof(LightVolume, cone_edge_scale) == 0x54);
 static_assert(offsetof(LightVolume, far_distance) == 0x58);
-static_assert(offsetof(LightVolume, near_distance) == 0x5c);
-static_assert(offsetof(LightVolume, shader_value) == 0x60);
+static_assert(offsetof(LightVolume, falloff) == 0x5c);
+static_assert(offsetof(LightVolume, nearest) == 0x60);
 static_assert(offsetof(LightVolume, radius) == 0x64);
 static_assert(offsetof(LightVolume, view_distance_word) == 0x68);
 static_assert(offsetof(LightVolume, far_distance_again) == 0x6c);
@@ -138,23 +138,29 @@ static_assert(sizeof(DecalVertices) == 0x240);
 /// a point light, or a light probe, of a view
 struct PointLightRecord {
     float colour[3];
-    u32 softness;
+    float nearest; ///< metres: closer by it gets no brighter
     float position[3];
     float radius;
-    float more[4]; ///< not known; copied with the shapes
-    float shapes[8]; ///< two: a scaled direction and a limit
-    u32 shader_word;
-    float shape_count;
+    float through; ///< how much of it shines through thin surfaces
+    float shine;   ///< how much of it is mirrored
+    float falloff; ///< the power of (1 - distance / radius)
+    u32 unused_02c;
+    float shapes[8]; ///< two planes that cut its light off: a direction times radius / length, and how wide the edge is
+    float cut_floor; ///< what is left of the light behind the planes
+    float cut_both; ///< 0: lit where one of the planes lets it through; otherwise both have to, times this
     u64 spare_words;
 };
 static_assert(offsetof(PointLightRecord, colour) == 0x0);
-static_assert(offsetof(PointLightRecord, softness) == 0xc);
+static_assert(offsetof(PointLightRecord, nearest) == 0xc);
 static_assert(offsetof(PointLightRecord, position) == 0x10);
 static_assert(offsetof(PointLightRecord, radius) == 0x1c);
-static_assert(offsetof(PointLightRecord, more) == 0x20);
+static_assert(offsetof(PointLightRecord, through) == 0x20);
+static_assert(offsetof(PointLightRecord, shine) == 0x24);
+static_assert(offsetof(PointLightRecord, falloff) == 0x28);
+static_assert(offsetof(PointLightRecord, unused_02c) == 0x2c);
 static_assert(offsetof(PointLightRecord, shapes) == 0x30);
-static_assert(offsetof(PointLightRecord, shader_word) == 0x50);
-static_assert(offsetof(PointLightRecord, shape_count) == 0x54);
+static_assert(offsetof(PointLightRecord, cut_floor) == 0x50);
+static_assert(offsetof(PointLightRecord, cut_both) == 0x54);
 static_assert(offsetof(PointLightRecord, spare_words) == 0x58);
 static_assert(sizeof(PointLightRecord) == 0x60);
 

@@ -15,7 +15,7 @@
 extern "C" {
 #endif
 
-#define TLG_DLSS_BRIDGE_ABI 3
+#define TLG_DLSS_BRIDGE_ABI 4
 
 typedef void (*TlgDlssLogFn)(int warning, const char* message);
 
@@ -37,6 +37,7 @@ typedef struct TlgDlssFeature {
     int32_t depth_inverted;
     uint32_t preset; // NVSDK_NGX_DLSS_Hint_Render_Preset value, 0 = driver default
     int32_t hdr;     // 1: linear HDR colour with automatic exposure, 2: without, 0: tonemapped colour
+    int32_t reconstruct; // 1: DLSS Ray Reconstruction, needs hdr 1 and the three surface images
 } TlgDlssFeature;
 
 typedef struct TlgDlssEvaluate {
@@ -49,6 +50,10 @@ typedef struct TlgDlssEvaluate {
     int32_t reset;
     float frame_ms;
     float sharpness; // 0..1; 0 leaves the output unsharpened
+    // For ray reconstruction only, all sampled and as large as the colour
+    TlgDlssImage albedo; // linear
+    TlgDlssImage shine;  // the share of light that is mirrored toward the eye, linear
+    TlgDlssImage normal; // world space, the roughness in w
 } TlgDlssEvaluate;
 
 // ABI 3: the camera of the frame, as NVIDIA's DLSS-FG guide asks (section 6, "Required Input Engine
@@ -108,6 +113,7 @@ typedef struct TlgDlssApi {
                         uint32_t render_width, uint32_t render_height);
     int32_t (*FgEvaluate)(VkCommandBuffer command, const TlgDlssFgEvaluate* evaluate);
     void (*FgRelease)(void);
+    int32_t (*ReconstructAvailable)(void);
 } TlgDlssApi;
 
 typedef const TlgDlssApi* (*TlgDlssGetApiFn)(void);

@@ -58,6 +58,7 @@ struct Frame {
     Image no_interface;
     u64 no_interface_source{}; ///< the display buffer `no_interface` is a copy of (its image handle)
 
+    Image albedo, shine, normal;   ///< what the surfaces are like (vk/ray_guides.h), for ray reconstruction; without an image: not this frame
     std::array<float, 2> jitter{}; ///< the offset this frame's geometry had (render pixels, FSR's sign convention)
     bool reset{};                  ///< the frame does not continue the one before it (camera cut, gap, first frame): no history may be used
     bool hdr{};                    ///< `color` holds HDR values: the scene colour, or the game's PQ signal. False: the finished 8-bit frame

@@ -78,6 +78,9 @@ void Tick() {
         if (l.image) {
             vmaDestroyImage(instance.GetAllocator(), static_cast<VkImage>(l.image), l.memory);
         }
+        if (l.tree) {
+            instance.GetDevice().destroyAccelerationStructureKHR(l.tree);
+        }
         if (l.buffer) {
             Vkb::Indexed::ForgetBuffer(l.buffer);
             vmaDestroyBuffer(instance.GetAllocator(), static_cast<VkBuffer>(l.buffer), l.memory);

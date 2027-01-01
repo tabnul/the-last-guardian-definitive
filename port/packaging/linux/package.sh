@@ -56,7 +56,7 @@ done
 # setting is greyed out and the game keeps its own anti-aliasing.
 if [[ -f out/libtlg_dlss.so && -f out/NVIDIA-DLSS-LICENSE.txt ]] && compgen -G 'out/libnvidia-ngx-dlss.so.*' >/dev/null; then
     strip -o "$dest/out/libtlg_dlss.so" out/libtlg_dlss.so
-    cp out/libnvidia-ngx-dlss.so.* out/libnvidia-ngx-dlssg.so.* out/NVIDIA-DLSS-LICENSE.txt "$dest/out/"
+    cp out/libnvidia-ngx-dlss.so.* out/libnvidia-ngx-dlssg.so.* out/libnvidia-ngx-dlssd.so.* out/NVIDIA-DLSS-LICENSE.txt "$dest/out/"
     echo "Packaged DLSS: libtlg_dlss.so, $(cd out && echo libnvidia-ngx-dlss.so.*)"
 elif [[ ${TLG_REQUIRE_DLSS:-1} != 0 ]]; then
     # A build without DLSS quietly falls back to FSR, so a missing bridge stops packaging unless

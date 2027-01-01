@@ -14,6 +14,7 @@ struct Leaving {
     vk::ImageView view{};
     vk::Image image{};
     vk::Buffer buffer{};
+    vk::AccelerationStructureKHR tree{}; ///< of ray tracing, in `buffer`
     VmaAllocation memory{}; ///< of the image or the buffer (one of the two)
 };
 void Later(const Leaving& leaving);

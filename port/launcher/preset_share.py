@@ -58,7 +58,7 @@ GAME_RECOMMENDED = {'dlaa': '1', 'smaa': '0', 'sharpen': '1', 'sharpness': '1.75
                     'shadow_scale': '1', 'fov': '70', 'bloom': '100', 'dof': '100',
                     'motion_blur': '100', 'vignette_add': '0', 'ssao': '100', 'ssr': '100',
                     'game_sharpen': '100', 'fog_distance': '100', 'haze_fringe': '0',
-                    'shadow_lite': '0', 'shadow_stagger': '0',
+                    'shadow_lite': '0', 'shadow_stagger': '0', 'ray_tracing': '0',
                     'color_adjust': '1', 'color_brightness': '0.00', 'color_contrast': '1.00',
                     'color_saturation': '1.00', 'color_gamma': '1.00', 'lod_bias': '-4', 'aniso': '16',
                     'texture_pack': 'off'}

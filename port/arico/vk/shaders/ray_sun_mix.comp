@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Puts the ray traced sun shadow into the game's own mask. The darker of the two wins, so what the rays know nothing about (leaves, grass, feathers) keeps its shadow
+// and the rays add what the shadow maps miss.
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "ray_common.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(binding = 2) uniform texture2D mask_picture; // the share of a light that arrives: the lamps with a shadow map, and behind them the sun
+layout(binding = 3) uniform texture2D shadow;       // the result of ray_blur.comp
+layout(rgba8, binding = 4) uniform writeonly image2D result;
+
+const uint SwapRedBlue = 1u, Replace = 2u, ChannelAt = 8u; // from that bit on: which colour of the mask is the sun's
+
+void main() {
+    const ivec2 to = ivec2(gl_GlobalInvocationID.xy), whole = imageSize(result);
+    if (any(greaterThanEqual(to, whole))) {
+        return;
+    }
+    vec4 mask = texelFetch(mask_picture, to, 0);
+    const ivec2 at = ivec2((vec2(to) + 0.5) * vec2(size) / vec2(whole));
+    const float depth = Depth(at);
+    if (!Sky(depth)) {
+        const float away = length(Place(at, depth)), near = clamp((fade - away) / max(fade * 0.2, 1.0), 0.0, 1.0);
+        const vec2 rays = texelFetch(shadow, at, 0).rg;
+        // something drawn since then stands in front: the rays did not see it
+        if (abs(rays.g - away) < 0.02 * away + 0.02) {
+            const float arrives = 1.0 - dark * (1.0 - rays.r);
+            const uint sun = flags >> ChannelAt;
+            mask[sun] = (flags & Replace) != 0u ? mix(mask[sun], arrives, near) : min(mask[sun], mix(1.0, arrives, near));
+        }
+    }
+    imageStore(result, to, (flags & SwapRedBlue) != 0u ? mask.bgra : mask);
+}

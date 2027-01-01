@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Bounced light and how open each place is over the last pictures: as ray_smooth.comp, in colour and at half the size. Bounced light changes slowly, so it goes on
+// for longer.
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "ray_common.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(binding = 2) uniform texture2D found;       // light; alpha: 0 nothing known, -1 light only, more: how open
+layout(binding = 3) uniform texture2D before;      // the light one picture ago
+layout(binding = 4) uniform texture2D made_before; // metres from the eye, pictures it was made of
+layout(rgba16f, binding = 5) uniform writeonly image2D result;
+layout(rg16f, binding = 6) uniform writeonly image2D made;
+layout(push_constant) uniform Numbers {
+    float most; // pictures to smooth over
+};
+
+float Bright(vec3 light) {
+    return dot(light, vec3(0.2126, 0.7152, 0.0722));
+}
+
+void main() {
+    const ivec2 to = ivec2(gl_GlobalInvocationID.xy), at = to * 2, small = ivec2(size + 1u) / 2;
+    if (any(greaterThanEqual(to, small))) {
+        return;
+    }
+    if (texelFetch(found, to, 0).a == 0.0) {
+        imageStore(result, to, vec4(0.0));
+        imageStore(made, to, vec4(0.0));
+        return;
+    }
+    const vec3 here = Place(at, Depth(at));
+    const float away = length(here), near = 0.03 * away + 0.03;
+
+    // the new rays of the same surface around here
+    vec3 now = vec3(0.0);
+    float count = 0.0, sum = 0.0, squares = 0.0;
+    float open_count = 0.0, open = 0.0, open_squares = 0.0;
+    for (int y = -2; y <= 2; ++y) {
+        for (int x = -2; x <= 2; ++x) {
+            const ivec2 other = to + ivec2(x, y);
+            if (any(lessThan(other, ivec2(0))) || any(greaterThanEqual(other, small))) {
+                continue;
+            }
+            const vec4 ray = texelFetch(found, other, 0);
+            if (ray.a == 0.0 || abs(length(Place(other * 2, Depth(other * 2))) - away) > near * (1.0 + length(vec2(x, y)))) {
+                continue;
+            }
+            const float bright = Bright(ray.rgb);
+            now += ray.rgb, count += 1.0, sum += bright, squares += bright * bright;
+            if (ray.a > 0.0) {
+                open_count += 1.0, open += ray.a, open_squares += ray.a * ray.a;
+            }
+        }
+    }
+    const float mean = sum / count, spread = sqrt(max(squares / count - mean * mean, 0.0));
+    // one ray that found a lamp's hot spot may not light up its whole neighbourhood
+    const vec4 own = texelFetch(found, to, 0);
+    now = mix(now / count, own.rgb * min(1.0, (mean + spread) / max(Bright(own.rgb), 1.0e-6)), 0.25);
+
+    // where this surface was
+    vec3 old = vec3(0.0);
+    float weight = 0.0, pictures = 0.0, old_open = 0.0, open_weight = 0.0;
+    const vec3 there = here + old_move.xyz;
+    const vec4 screen = old_to_screen * vec4(there, 1.0);
+    if (old_move.w > 0.0 && screen.w > 0.0) {
+        const vec2 from = ((vec2(screen.x, -screen.y) / screen.w * 0.5 + 0.5) * vec2(size) + old_jitter - 0.5) * 0.5;
+        const ivec2 corner = ivec2(floor(from));
+        const vec2 part = from - vec2(corner);
+        for (int i = 0; i < 4; ++i) {
+            const ivec2 step_to = ivec2(i & 1, i >> 1), other = corner + step_to;
+            if (any(lessThan(other, ivec2(0))) || any(greaterThanEqual(other, small))) {
+                continue;
+            }
+            const vec2 kept = texelFetch(made_before, other, 0).rg, share = mix(1.0 - part, part, vec2(step_to));
+            if (kept.g > 0.0 && abs(kept.r - length(there)) < near) {
+                const vec4 light = texelFetch(before, other, 0);
+                const float part_of = share.x * share.y;
+                old += light.rgb * part_of, pictures += kept.g * part_of, weight += part_of;
+                if (light.a > 0.0) {
+                    old_open += light.a * part_of, open_weight += part_of;
+                }
+            }
+        }
+    }
+    if (weight > 0.05) {
+        old /= weight, pictures = min(pictures / weight + 1.0, most);
+        // a lamp that went out or a door that opened: more than chance explains
+        const float bright = Bright(old), most_now = mean + 2.0 * spread + 1.0e-4, least_now = mean - 2.0 * spread;
+        old *= clamp(bright, max(least_now, 0.0), most_now) / max(bright, 1.0e-6);
+        now = mix(old, now, 1.0 / pictures);
+    } else {
+        pictures = 1.0;
+    }
+    float now_open = -1.0;
+    if (own.a > 0.0) {
+        // a corner is a small thing: the longer looked at, the less the neighbours count
+        const float open_mean = open / open_count, open_spread = sqrt(max(open_squares / open_count - open_mean * open_mean, 0.0)) + 0.05;
+        now_open = mix(open_mean, own.a, 0.75 * min(pictures / 8.0, 1.0));
+        if (open_weight > 0.05) {
+            now_open = mix(clamp(old_open / open_weight, open_mean - open_spread, open_mean + open_spread), now_open, 1.0 / pictures);
+        }
+        now_open = clamp(now_open, 0.001, 1.0);
+    }
+    imageStore(result, to, vec4(now, now_open));
+    imageStore(made, to, vec4(away, pictures, 0.0, 0.0));
+}

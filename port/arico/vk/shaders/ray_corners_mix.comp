@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Ray traced corner shading, put in the place of the game's own. Where the rays do not know the surface (grass, leaves, feathers), have not looked long enough yet or do
+// not reach, the game's own shading stays: never both, which would darken a corner twice.
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "ray_common.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(binding = 2) uniform texture2D games;   // red: 1 open, 0 closed. May be smaller than the screen
+layout(binding = 3) uniform texture2D bounced; // the result of ray_bounce_blur.comp, half size. alpha: how open, 0 or less: not known
+layout(binding = 4) uniform texture2D made;    // metres from the eye, pictures it was made of
+layout(CORNER_FORMAT, binding = 5) uniform writeonly image2D result;
+
+void main() {
+    const ivec2 to = ivec2(gl_GlobalInvocationID.xy), whole = imageSize(result);
+    if (any(greaterThanEqual(to, whole))) {
+        return;
+    }
+    const vec4 own = texelFetch(games, to, 0);
+    const vec2 centre = max((vec2(to) + 0.5) * vec2(size) / vec2(whole) - 0.5, 0.0);
+    const ivec2 at = min(ivec2(centre), ivec2(size) - 1), small = ivec2(size + 1u) / 2;
+    const float depth = Depth(at);
+    float shade = own.r;
+    if (!Sky(depth)) {
+        const vec3 here = Place(at, depth), normal = Normal(here, at);
+        const float pixel = max(length(Place(at + ivec2(0, 1), depth) - here), 1.0e-5);
+        const ivec2 corner = ivec2(centre * 0.5);
+        const vec2 part = centre * 0.5 - vec2(corner);
+        float open = 0.0, known = 0.0, all_weight = 0.0;
+        for (int i = 0; i < 4; ++i) {
+            const ivec2 step_to = ivec2(i & 1, i >> 1), other = min(corner + step_to, small - 1);
+            const vec2 share = mix(1.0 - part, part, vec2(step_to)) + 0.05, kept = texelFetch(made, other, 0).rg;
+            const float off = abs(dot(Place(other * 2, Depth(other * 2)) - here, normal)) / (pixel * 4.0);
+            const float one = share.x * share.y * max(1.0 - off, 0.002), value = texelFetch(bounced, other, 0).a;
+            all_weight += one;
+            if (value > 0.0) {
+                const float sure = one * smoothstep(1.0, 8.0, kept.g) * clamp((fade - kept.r) / max(fade * 0.2, 1.0), 0.0, 1.0);
+                open += value * sure, known += sure;
+            }
+        }
+        if (known > 0.0) {
+            shade = mix(own.r, pow(clamp(open / known, 0.0, 1.0), dark), known / all_weight);
+        }
+    }
+    imageStore(result, to, vec4(shade, own.gba));
+}

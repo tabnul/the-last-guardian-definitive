@@ -12,6 +12,7 @@
 #include "arico/tracker/native_vkb_stream.h"
 #include "arico/tracker/snapshots.h"
 #include "arico/vk/feature_calls.h"
+#include "arico/vk/ray_device.h"
 #include "arico/vk/scene_rules.h"
 #include "arico/vk/vk_queue_lock.h"
 #include "arico/diag/native_test_delay.h"
@@ -431,7 +432,7 @@ u64 stage_gpu_ns_total = 0, stage_gpu_timed = 0;
 std::atomic<u64> c_submits{0}, c_empty_submits{0}, c_waits{0}, c_wait_us_total{0}, c_ring_bytes{0}, c_ring_wraps{0}, c_ring_overrun{0}, c_wait_ms_max{0};
 
 bool MakeBuffer(u64 size, VkBufferUsageFlags usage, bool host, OwnedBuffer& out) {
-    const VkBufferCreateInfo ci{.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = size, .usage = usage, .sharingMode = VK_SHARING_MODE_EXCLUSIVE};
+    const VkBufferCreateInfo ci{.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = size, .usage = usage | Core::Vk::RayDevice::BufferUse(), .sharingMode = VK_SHARING_MODE_EXCLUSIVE};
     VmaAllocationCreateInfo alloc{};
     alloc.usage = host ? VMA_MEMORY_USAGE_AUTO_PREFER_HOST : VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
     if (host) {

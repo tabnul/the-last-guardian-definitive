@@ -88,6 +88,8 @@ struct Values {
     /// Shadow timing: 0 = every shadow map every frame (default, as shipped), 1 = the far
     /// maps redrawn less often (nearest every frame, next every 2nd, far ones every 3rd); native_render_scene.cpp.
     std::atomic<int> shadow_stagger{0};
+    /// Ray tracing: 1 = on, 0 = off (default, the game's own picture). How it looks: ray_settings.h
+    std::atomic<int> ray_tracing{0};
     /// Lab tab (menu, live; tuning tests): texture LOD bias under DLAA in quarter steps (-4 =
     /// -1.0, the DLSS guide value) and anisotropic filtering forced on mipmapped textures (0 = the
     /// game's own).

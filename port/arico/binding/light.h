@@ -42,8 +42,8 @@ struct Light {
     u32 shape_word_third;
     u32 shape_word_second;
     float radius;
-    u32 softness;
-    float near_distance;
+    u32 nearest; ///< float bits; metres: closer by a point light gets no brighter, and a light with a cone fades out
+    float falloff; ///< the power of (1 - distance / radius)
     u32 lod_value;
     u32 shader_word;
     u8 unused_26c[0x4];
@@ -89,8 +89,8 @@ static_assert(offsetof(Light, intensity) == 0x24c);
 static_assert(offsetof(Light, shape_word_third) == 0x250);
 static_assert(offsetof(Light, shape_word_second) == 0x254);
 static_assert(offsetof(Light, radius) == 0x258);
-static_assert(offsetof(Light, softness) == 0x25c);
-static_assert(offsetof(Light, near_distance) == 0x260);
+static_assert(offsetof(Light, nearest) == 0x25c);
+static_assert(offsetof(Light, falloff) == 0x260);
 static_assert(offsetof(Light, lod_value) == 0x264);
 static_assert(offsetof(Light, shader_word) == 0x268);
 static_assert(offsetof(Light, cone_angle) == 0x270);

@@ -37,7 +37,8 @@ constexpr std::pair<const char*, Effect> EffectKeys[] = {
     {"game_sharpen", &Values::game_sharpen},
     {"fog_distance", &Values::fog_distance}, {"haze_fringe", &Values::haze_fringe},
     {"shadow_lite", &Values::shadow_lite},
-    {"shadow_stagger", &Values::shadow_stagger}};
+    {"shadow_stagger", &Values::shadow_stagger},
+    {"ray_tracing", &Values::ray_tracing}};
 
 std::atomic<int>* EffectSetting(Values& v, const std::string& key) {
     for (const auto& [name, member] : EffectKeys)
@@ -123,7 +124,7 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         return;
     }
     if (key == "menu_tab") {
-        v.menu_tab = i >= 0 && i <= 6 ? i : 0;
+        v.menu_tab = i >= 0 && i <= 7 ? i : 0;
         return;
     }
     if (key == "aa_row") {

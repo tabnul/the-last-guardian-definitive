@@ -125,6 +125,9 @@ u64 PS4_SYSV_ABI OverlayLists(GuestHooks::MidContext* context);
 /// (the HDR output, which stays with the engine, and the return).
 u64 PS4_SYSV_ABI UiSprites(GuestHooks::MidContext* context);
 
+/// The spot shadow slot of a shadowed light (a LightVolume with flag 2), also its colour in the shadow mask; -1 when none.
+[[nodiscard]] s32 SpotSlot(u64 rd, u64 light);
+
 /// The object id buffers (A6b-a): mid hook at SceneRecordsEnd, continues at ObjectIdBuffersEnd.
 u64 PS4_SYSV_ABI ObjectIdBuffers(GuestHooks::MidContext* context);
 

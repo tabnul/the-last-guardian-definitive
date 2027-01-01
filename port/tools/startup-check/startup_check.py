@@ -43,7 +43,7 @@ SETTLE_S = 5        # after a load or a live change: the fade and the switch its
 LOAD_S = 240
 TITLE_S = game.TITLE_S
 QUALITY_STEADY_S = 5     # a line that upscales stays no longer than its proof needs (owner's rule: tests here run with DLAA)
-VENDOR = ('tlg_dlss.dll', 'nvngx_dlss.dll', 'nvngx_dlssg.dll', 'libxess.dll')
+VENDOR = ('tlg_dlss.dll', 'nvngx_dlss.dll', 'nvngx_dlssg.dll', 'nvngx_dlssd.dll', 'libxess.dll')
 HOOKS = json.loads((game.PORT / 'tests' / 'data' / 'arico_hooks.json').read_text(encoding='utf-8'))['counts']['all']
 # Lines with a fault word that are no fault. Each one: why.
 HARMLESS = ()

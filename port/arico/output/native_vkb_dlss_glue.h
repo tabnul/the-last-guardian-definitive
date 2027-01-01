@@ -42,6 +42,8 @@ void Initialize(vk::Instance instance, vk::PhysicalDevice physical, vk::Device d
 /// input or the player's DLSS preset (tlg.ini dlss_preset, as RecordMl of the Classic Engine, the renderer up to v0.99.3; `device` idles first), then evaluated into `output`. It reads
 /// color, depth, motion, output (views), jitter, reset, hdr, frame_ms and sharpness; `hdr`: the input is the HDR scene colour (native AA at the combine); false: the game's finished 8-bit frame (the upscale). False: failed.
 bool Run(vk::Device device, vk::CommandBuffer cmd, const Output::Frame& frame);
+/// DLSS Ray Reconstruction can run here (card, driver, nvngx_dlssd.dll)
+[[nodiscard]] bool ReconstructAvailable();
 
 /// Issue 99: frees the DLAA feature after DLAA handed over to another AA (`device` idles first: submitted work may still use it)
 void Release(vk::Device device);

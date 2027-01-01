@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Ray traced lamps, the rays: one from every second pixel, toward one lamp. A lamp is picked as often as its part of the light there, so over a few pixels and pictures
+// the share of rays that arrive is the share of the light that arrives, however many lamps there are.
+#version 460
+#extension GL_EXT_ray_query : require
+#extension GL_GOOGLE_include_directive : require
+#include "ray_common.glsl"
+#include "ray_lamps.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(binding = 2) uniform accelerationStructureEXT scene;
+layout(std430, binding = 3) readonly buffer Lamps { Lamp lamps[]; };
+layout(rg16f, binding = 4) uniform writeonly image2D result; // half as wide. red: the share that arrives, -1 not known; green: metres the shadow's edge is wide
+layout(push_constant) uniform Numbers {
+    uint first, count;
+};
+
+const float Faint = 0.002; // light that is not worth a ray
+
+vec3 InBall(ivec2 at) {
+    const vec2 chance = Chance(at, 1u);
+    const float up = chance.x * 2.0 - 1.0, round_it = chance.y * 6.2831853, side = sqrt(max(1.0 - up * up, 0.0));
+    return vec3(side * cos(round_it), side * sin(round_it), up) * pow(Chance(at, 2u).x, 1.0 / 3.0);
+}
+
+void main() {
+    const ivec2 to = ivec2(gl_GlobalInvocationID.xy);
+    const ivec2 at = ivec2(to.x * 2 + int((uint(to.y) + number) & 1u), to.y);
+    vec2 found = vec2(-1.0, 0.0);
+    const float depth = Depth(at);
+    if (all(lessThan(at, ivec2(size))) && !Sky(depth)) {
+        const vec3 here = Place(at, depth), normal = Normal(here, at);
+        float all_light = 0.0, pick = Chance(at, 0u).x;
+        uint picked = 0u;
+        for (uint i = first; i < first + count; ++i) {
+            const float light = Bright(PutLight(lamps[i], here, normal));
+            if (light <= 0.0) {
+                continue;
+            }
+            all_light += light;
+            if (Taken(light / all_light, pick)) {
+                picked = i;
+            }
+        }
+        if (all_light > 0.0) {
+            found = vec2(1.0, 0.0);
+            const Lamp lamp = lamps[picked];
+            if (all_light > Faint && (lamp.lamp_flags & Casts) != 0u) {
+                const vec3 start = here + normal * move.w * (1.0 + length(here) * 0.01);
+                const vec3 way = lamp.put_place.xyz + InBall(at) * lamp.ball - start;
+                const float far = length(way);
+                rayQueryEXT ray;
+                rayQueryInitializeEXT(ray, scene, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsOpaqueEXT, 0xff, start + move.xyz, 0.0, way / far,
+                                      max(far - lamp.gap, 0.01));
+                while (rayQueryProceedEXT(ray)) {
+                }
+                if (rayQueryGetIntersectionTypeEXT(ray, true) != gl_RayQueryCommittedIntersectionNoneEXT) {
+                    const float blocker = rayQueryGetIntersectionTEXT(ray, true);
+                    found = vec2(1.0 - clamp(lamp.darkness, 0.0, 1.0), min(lamp.ball * blocker / max(far - blocker, 0.05), 10.0));
+                }
+            }
+        }
+    }
+    imageStore(result, to, vec4(found, 0.0, 0.0));
+}

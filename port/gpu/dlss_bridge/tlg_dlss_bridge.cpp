@@ -22,6 +22,7 @@
 #include <nvsdk_ngx_vk.h>
 #include <nvsdk_ngx_helpers_vk.h>
 #include <nvsdk_ngx_helpers_dlssg_vk.h>
+#include <nvsdk_ngx_helpers_dlssd_vk.h>
 
 namespace {
 
@@ -47,6 +48,8 @@ struct State {
     bool fg_wanted{};
     bool fg_supported{};
     NVSDK_NGX_FeatureDiscoveryInfo fg_discovery{};
+    NVSDK_NGX_FeatureDiscoveryInfo reconstruct_discovery{};
+    bool reconstruct_supported{};
     std::vector<VkExtensionProperties> instance_extensions;
     std::vector<VkExtensionProperties> device_extensions;
     NVSDK_NGX_Parameter* fg_parameters{};
@@ -97,6 +100,8 @@ int32_t Configure(const wchar_t* dll_directory, const wchar_t* data_directory, T
     state.discovery.FeatureInfo = &state.common;
     state.fg_discovery = state.discovery;
     state.fg_discovery.FeatureID = NVSDK_NGX_Feature_FrameGeneration;
+    state.reconstruct_discovery = state.discovery;
+    state.reconstruct_discovery.FeatureID = NVSDK_NGX_Feature_RayReconstruction;
     state.configured = true;
     return 1;
 }
@@ -134,6 +139,11 @@ int32_t InstanceExtensions(uint32_t* count, const VkExtensionProperties** extens
                       &state.fg_discovery, &fg_count, &fg_required)))
             Merge(state.instance_extensions, fg_required, fg_count);
     }
+    uint32_t more_count{};
+    VkExtensionProperties* more{};
+    if (NVSDK_NGX_SUCCEED(NVSDK_NGX_VULKAN_GetFeatureInstanceExtensionRequirements(
+            &state.reconstruct_discovery, &more_count, &more)))
+        Merge(state.instance_extensions, more, more_count);
     *count = static_cast<uint32_t>(state.instance_extensions.size());
     *extensions = state.instance_extensions.data();
     return 1;
@@ -176,6 +186,18 @@ int32_t DeviceExtensions(VkInstance instance, VkPhysicalDevice physical, uint32_
             Merge(state.device_extensions, fg_required, fg_count);
             state.fg_supported = true;
         }
+    }
+    // Quiet when it is missing: only ray tracing asks for it
+    NVSDK_NGX_FeatureRequirement more_support{};
+    uint32_t more_count{};
+    VkExtensionProperties* more{};
+    if (NVSDK_NGX_SUCCEED(NVSDK_NGX_VULKAN_GetFeatureRequirements(
+            instance, physical, &state.reconstruct_discovery, &more_support)) &&
+        more_support.FeatureSupported == NVSDK_NGX_FeatureSupportResult_Supported &&
+        NVSDK_NGX_SUCCEED(NVSDK_NGX_VULKAN_GetFeatureDeviceExtensionRequirements(
+            instance, physical, &state.reconstruct_discovery, &more_count, &more))) {
+        Merge(state.device_extensions, more, more_count);
+        state.reconstruct_supported = true;
     }
     *count = static_cast<uint32_t>(state.device_extensions.size());
     *extensions = state.device_extensions.data();
@@ -224,6 +246,43 @@ void ReleaseFeature() {
     }
 }
 
+int32_t ReconstructAvailable() {
+    int available{};
+    if (state.reconstruct_supported && state.capabilities)
+        NVSDK_NGX_Parameter_GetI(state.capabilities,
+                                 NVSDK_NGX_Parameter_SuperSamplingDenoising_Available, &available);
+    return available ? 1 : 0;
+}
+
+int32_t CreateReconstruct(VkCommandBuffer command, const TlgDlssFeature* desc,
+                          NVSDK_NGX_PerfQuality_Value quality) {
+    if (!ReconstructAvailable())
+        return 0;
+    NVSDK_NGX_DLSSD_Create_Params settings{};
+    settings.InDenoiseMode = NVSDK_NGX_DLSS_Denoise_Mode_DLUnified;
+    settings.InRoughnessMode = NVSDK_NGX_DLSS_Roughness_Mode_Packed;
+    settings.InUseHWDepth = NVSDK_NGX_DLSS_Depth_Type_HW;
+    settings.InWidth = desc->input_width;
+    settings.InHeight = desc->input_height;
+    settings.InTargetWidth = desc->output_width;
+    settings.InTargetHeight = desc->output_height;
+    settings.InPerfQualityValue = quality;
+    settings.InFeatureCreateFlags =
+        NVSDK_NGX_DLSS_Feature_Flags_MVLowRes | NVSDK_NGX_DLSS_Feature_Flags_IsHDR |
+        (desc->depth_inverted ? NVSDK_NGX_DLSS_Feature_Flags_DepthInverted : 0);
+    if (!Check("DLSS Ray Reconstruction creation",
+               NGX_VULKAN_CREATE_DLSSD_EXT1(state.device, command, 1, 1, &state.feature,
+                                            state.parameters, &settings)) ||
+        !state.feature) {
+        state.feature = nullptr;
+        return 0;
+    }
+    state.feature_desc = *desc;
+    Log(0, "DLSS Ray Reconstruction %ux%u -> %ux%u, quality %d", desc->input_width,
+        desc->input_height, desc->output_width, desc->output_height, desc->quality);
+    return 1;
+}
+
 int32_t CreateFeature(VkCommandBuffer command, const TlgDlssFeature* desc) {
     if (!state.initialized || !state.capabilities || !desc)
         return 0;
@@ -241,6 +300,8 @@ int32_t CreateFeature(VkCommandBuffer command, const TlgDlssFeature* desc) {
         NVSDK_NGX_PerfQuality_Value_DLAA, NVSDK_NGX_PerfQuality_Value_MaxQuality,
         NVSDK_NGX_PerfQuality_Value_Balanced, NVSDK_NGX_PerfQuality_Value_MaxPerf,
         NVSDK_NGX_PerfQuality_Value_UltraPerformance};
+    if (desc->reconstruct)
+        return CreateReconstruct(command, desc, qualities[std::clamp(desc->quality, 0, 4)]);
     NVSDK_NGX_DLSS_Create_Params settings{};
     settings.Feature.InWidth = desc->input_width;
     settings.Feature.InHeight = desc->input_height;
@@ -271,9 +332,43 @@ NVSDK_NGX_Resource_VK Wrap(const TlgDlssImage& image, bool writable) {
                                                   writable);
 }
 
+int32_t Reconstruct(VkCommandBuffer command, const TlgDlssEvaluate* evaluate) {
+    auto color = Wrap(evaluate->color, false);
+    auto depth = Wrap(evaluate->depth, false);
+    auto motion = Wrap(evaluate->motion, false);
+    auto output = Wrap(evaluate->output, true);
+    auto albedo = Wrap(evaluate->albedo, false);
+    auto shine = Wrap(evaluate->shine, false);
+    auto normal = Wrap(evaluate->normal, false);
+    NVSDK_NGX_VK_DLSSD_Eval_Params parameters{};
+    parameters.pInDiffuseAlbedo = &albedo;
+    parameters.pInSpecularAlbedo = &shine;
+    parameters.pInNormals = &normal;
+    parameters.pInRoughness = &normal;
+    parameters.pInColor = &color;
+    parameters.pInOutput = &output;
+    parameters.pInDepth = &depth;
+    parameters.pInMotionVectors = &motion;
+    parameters.InJitterOffsetX = evaluate->jitter_x;
+    parameters.InJitterOffsetY = evaluate->jitter_y;
+    parameters.InRenderSubrectDimensions = {state.feature_desc.input_width,
+                                            state.feature_desc.input_height};
+    parameters.InReset = evaluate->reset;
+    parameters.InMVScaleX = parameters.InMVScaleY = 1.0f;
+    parameters.InPreExposure = parameters.InExposureScale = 1.0f;
+    parameters.InFrameTimeDeltaInMsec = evaluate->frame_ms;
+    return Check("DLSS Ray Reconstruction",
+                 NGX_VULKAN_EVALUATE_DLSSD_EXT(command, state.feature, state.parameters,
+                                               &parameters))
+               ? 1
+               : 0;
+}
+
 int32_t Evaluate(VkCommandBuffer command, const TlgDlssEvaluate* evaluate) {
     if (!state.feature || !state.parameters || !evaluate)
         return 0;
+    if (state.feature_desc.reconstruct)
+        return Reconstruct(command, evaluate);
     auto color = Wrap(evaluate->color, false);
     auto depth = Wrap(evaluate->depth, false);
     auto motion = Wrap(evaluate->motion, false);
@@ -473,7 +568,7 @@ void Shutdown() {
 const TlgDlssApi api{TLG_DLSS_BRIDGE_ABI, Configure,      InstanceExtensions, DeviceExtensions,
                     Initialize,             CreateFeature,  Evaluate,           ReleaseFeature,
                     Shutdown,               FgRequest,      FgAvailable,        FgCreate,
-                    FgEvaluate,             FgRelease};
+                    FgEvaluate,             FgRelease,      ReconstructAvailable};
 
 } // namespace
 

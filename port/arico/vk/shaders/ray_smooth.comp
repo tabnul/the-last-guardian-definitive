@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Smooths what the rays found over the last pictures: each pixel looks up where its surface was in the previous picture and goes on from there. A surface that was not
+// there before starts anew, and what was kept may not differ more from its surroundings than chance explains, so a shadow that moves leaves no trail.
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "ray_common.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(binding = 2) uniform texture2D found;  // half as wide: share (-1: not known), metres to what is in the way
+layout(binding = 3) uniform texture2D before; // as the result, one picture ago
+layout(rgba16f, binding = 4) uniform writeonly image2D result; // share, metres from the eye, pictures it is made of, metres to what is in the way (below 0: even all around, nothing to blur)
+layout(push_constant) uniform Numbers {
+    float most; // pictures to smooth over
+};
+
+vec2 Found(ivec2 at) {
+    return texelFetch(found, ivec2(at.x >> 1, at.y), 0).rg;
+}
+
+void main() {
+    const ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(at, ivec2(size)))) {
+        return;
+    }
+    const float depth = Depth(at);
+    if (Sky(depth)) {
+        imageStore(result, at, vec4(1.0, 0.0, 0.0, 0.0));
+        return;
+    }
+    const vec3 here = Place(at, depth);
+    const float away = length(here);
+
+    // the surroundings: thirteen or twelve rays in five by five pixels
+    float sum = 0.0, squares = 0.0, count = 0.0, near = 0.0, near_count = 0.0, hit = 0.0, hits = 0.0;
+    for (int y = -2; y <= 2; ++y) {
+        for (int x = -2; x <= 2; ++x) {
+            const ivec2 other = at + ivec2(x, y);
+            if (!Traced(other) || any(lessThan(other, ivec2(0))) || any(greaterThanEqual(other, ivec2(size)))) {
+                continue;
+            }
+            const vec2 ray = Found(other);
+            if (ray.x < 0.0) {
+                continue;
+            }
+            sum += ray.x, squares += ray.x * ray.x, count += 1.0;
+            if (ray.x < 0.999) {
+                hit += ray.y, hits += 1.0;
+            }
+            if (abs(x) + abs(y) <= 1 && abs(length(Place(other, Depth(other))) - away) < 0.02 * away + 0.02) {
+                near += ray.x, near_count += 1.0;
+            }
+        }
+    }
+
+    // where this surface was
+    vec4 old = vec4(0.0);
+    float weight = 0.0;
+    const vec3 there = here + old_move.xyz;
+    const vec4 screen = old_to_screen * vec4(there, 1.0);
+    if (old_move.w > 0.0 && screen.w > 0.0) {
+        const vec2 from = (vec2(screen.x, -screen.y) / screen.w * 0.5 + 0.5) * vec2(size) + old_jitter - 0.5;
+        const ivec2 corner = ivec2(floor(from));
+        const vec2 part = from - vec2(corner);
+        for (int i = 0; i < 4; ++i) {
+            const ivec2 step_to = ivec2(i & 1, i >> 1), other = corner + step_to;
+            if (any(lessThan(other, ivec2(0))) || any(greaterThanEqual(other, ivec2(size)))) {
+                continue;
+            }
+            vec4 kept = texelFetch(before, other, 0);
+            kept.a = abs(kept.a);
+            const vec2 share = mix(1.0 - part, part, vec2(step_to));
+            if (kept.b > 0.0 && abs(kept.g - length(there)) < 0.03 * away + 0.02) {
+                old += kept * share.x * share.y, weight += share.x * share.y;
+            }
+        }
+    }
+    const bool known = weight > 0.05;
+    old = known ? old / weight : vec4(1.0, 0.0, 0.0, 0.0);
+
+    if (count == 0.0) { // no ray went out around here
+        imageStore(result, at, vec4(old.r, away, max(old.b - 1.0, 0.0), old.a));
+        return;
+    }
+    const float mean = sum / count, spread = sqrt(max(squares / count - mean * mean, 0.0));
+    const float now = near_count > 0.0 ? near / near_count : mean, blocker = hits > 0.0 ? hit / hits : old.a;
+    if (!known) {
+        imageStore(result, at, vec4(mean, away, 1.0, blocker));
+        return;
+    }
+    const float kept = clamp(old.r, mean - 1.5 * spread - 0.02, mean + 1.5 * spread + 0.02), pictures = min(old.b + 1.0, most);
+    const float share = mix(kept, now, 1.0 / pictures), edge = mix(old.a, blocker, 1.0 / pictures);
+    // in full light or full shade, and that for some pictures already
+    const bool even = pictures >= 4.0 && spread < 0.001 && abs(share - mean) < 0.004;
+    imageStore(result, at, vec4(share, away, pictures, even ? -max(edge, 0.0001) : edge));
+}

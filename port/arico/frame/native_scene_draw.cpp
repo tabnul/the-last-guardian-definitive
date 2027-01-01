@@ -58,6 +58,7 @@
 #include "arico/binding/native_guest.h"
 #include "arico/binding/native_hooks.h"
 #include "arico/device/slot_ring.h"
+#include "arico/frame/scene_table.h"
 #include "arico/frame/native_scene_draw.h"
 #include "arico/device/frame_features.h"
 #include "arico/frame/native_render_scene.h"
@@ -660,8 +661,8 @@ void SpotRecord(u64 out, u64 l, u64 p) {
     W<float>(out + offsetof(LightVolume, cone_cosine), inner);
     W<float>(out + offsetof(LightVolume, cone_edge_scale), (span == 0.f || span != span) ? 100000000.0f : 1.0f / span);
     W<u32>(out + offsetof(LightVolume, far_distance), R<u32>(o + offsetof(SceneCamera, far_distance)));
-    W<float>(out + offsetof(LightVolume, near_distance), R<float>(l + offsetof(Light, near_distance)) == 0.f ? 9.99999975e-06f : R<float>(l + offsetof(Light, near_distance)));
-    W<u32>(out + offsetof(LightVolume, shader_value), R<u32>(l + offsetof(Light, softness)));
+    W<float>(out + offsetof(LightVolume, falloff), R<float>(l + offsetof(Light, falloff)) == 0.f ? 9.99999975e-06f : R<float>(l + offsetof(Light, falloff)));
+    W<u32>(out + offsetof(LightVolume, nearest), R<u32>(l + offsetof(Light, nearest)));
     W<u32>(out + offsetof(LightVolume, radius), R<u32>(l + offsetof(Light, radius)));
     W<u32>(out + offsetof(LightVolume, view_distance_word), R<u32>(o + offsetof(SceneCamera, view_distance_word)));
     W<u32>(out + offsetof(LightVolume, far_distance_again), R<u32>(o + offsetof(SceneCamera, far_distance)));
@@ -934,13 +935,13 @@ void AddLight(u64 v, u64 l) {
         W<float>(r, c0 * fade);
         W<float>(r + offsetof(PointLightRecord, colour[1]), c1 * fade);
         W<float>(r + offsetof(PointLightRecord, colour[2]), c2 * fade);
-        W<u32>(r + offsetof(PointLightRecord, softness), R<u32>(l + offsetof(Light, softness)));
+        W<u32>(r + offsetof(PointLightRecord, nearest), R<u32>(l + offsetof(Light, nearest)));
         W<u64>(r + offsetof(PointLightRecord, position), R<u64>(l + offsetof(SceneNode, world_matrix[12])));
         W<u32>(r + offsetof(PointLightRecord, position[2]), R<u32>(l + offsetof(SceneNode, world_matrix[14])));
         W<u32>(r + offsetof(PointLightRecord, radius), R<u32>(l + offsetof(Light, radius)));
-        W<u64>(r + offsetof(PointLightRecord, more), R<u64>(l + offsetof(Light, shape_word_third)));
-        W<u32>(r + offsetof(PointLightRecord, more[2]), R<u32>(l + offsetof(Light, near_distance)));
-        W<u32>(r + offsetof(PointLightRecord, more[3]), 0);
+        W<u64>(r + offsetof(PointLightRecord, through), R<u64>(l + offsetof(Light, shape_word_third)));
+        W<u32>(r + offsetof(PointLightRecord, falloff), R<u32>(l + offsetof(Light, falloff)));
+        W<u32>(r + offsetof(PointLightRecord, unused_02c), 0);
         for (u32 s = 0; s < 2; ++s) {
             const u32 base = s == 0 ? u32{offsetof(Light, shapes[0])} : u32{offsetof(Light, shapes[1])};
             float x = 0.f, y = 0.f, z = 0.f, w = 9.99999972e-10f;
@@ -961,8 +962,8 @@ void AddLight(u64 v, u64 l) {
             W<float>(r + offsetof(PointLightRecord, shapes[2]) + sizeof(Float4) * s, z);
             W<float>(r + offsetof(PointLightRecord, shapes[3]) + sizeof(Float4) * s, w);
         }
-        W<u32>(r + offsetof(PointLightRecord, shader_word), R<u32>(l + offsetof(Light, shapes[1].extra_words[0])));
-        W<float>(r + offsetof(PointLightRecord, shape_count), static_cast<float>(R<s32>(l + offsetof(Light, shape_count_asked))));
+        W<u32>(r + offsetof(PointLightRecord, cut_floor), R<u32>(l + offsetof(Light, shapes[1].extra_words[0])));
+        W<float>(r + offsetof(PointLightRecord, cut_both), static_cast<float>(R<s32>(l + offsetof(Light, shape_count_asked))));
         W<u64>(r + offsetof(PointLightRecord, spare_words), 0);
         return;
     }
@@ -3498,6 +3499,7 @@ void SceneSnapshot(u64 scene, u64 fd) {
         main_views.fetch_add(1, std::memory_order_relaxed);
         MainView(fd, scene, p, main);
     }
+    Core::Frame::GatherSceneObjects(scene);
     SceneTail(fd, scene, main);
 }
 } // namespace

@@ -101,6 +101,8 @@ static_assert(offsetof(MappedBufferHolder, input_view) == 0x28);
 /// places in GpuBuffers::streams that our code asks for by number; the lower ones are plain vertex streams
 struct StreamNumber {
     enum : u32 {
+        Copies = 0, ///< a mesh that repeats itself: a matrix of 16 floats for each copy, in rows
+        CopiedVertices = 1, ///< the same: for each vertex the indices ask for its number (low 16 bits) and the place of its copy's matrix in bytes (high 16)
         CloudDomePoints = 6,
         SkinnedFirst = 8, ///< the skinning shader's first output
         SkinnedSecond = 10, ///< its second output, only with extra constants

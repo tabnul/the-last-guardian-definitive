@@ -19,7 +19,10 @@
 #include <vector>
 
 #include <SDL3/SDL.h>
+#include "platform/settings/ray_settings.h"
 #include "platform/settings/tlg_settings.h"
+#include "arico/vk/ray_device.h"
+#include "arico/vk/ray_recorder.h"
 #include "arico/vk/shader_build_progress.h"
 #include "arico/output/native_vkb_postfx.h" // the SMAA 1x and CAS switches
 #include "arico/diag/switch_reader.h"
@@ -128,6 +131,7 @@ std::atomic<u32>* ComboSlot(int slot) {
 auto& build_done = Core::Vk::shader_build_done; // the shader build of the start
 auto& build_total = Core::Vk::shader_build_total;
 bool dirty = false; // settings changed while open: saved on close
+bool ray_dirty = false; // the same for the ray tracing values (ray_settings.h), saved when the slider is let go
 std::chrono::steady_clock::time_point aa_label_until{}; // the AA label after F8
 int requested_tab = -1; // switch on the next frame (L1/R1, Q/E, menu opened)
 // The toast in the corner (our dev tools). Guarded by imgui_mutex.
@@ -170,6 +174,10 @@ void SetOpen(bool value) {
     if (!value && dirty) {
         dirty = false;
         TlgSettings::Save();
+    }
+    if (!value && ray_dirty) {
+        ray_dirty = false;
+        RaySettings::Save();
     }
 }
 
@@ -2348,6 +2356,145 @@ void TrophyTable(const char* id, const std::vector<TlgTrophy::Entry>& list) {
     }
 }
 
+// One setting of ray tracing (ray_settings.h): a check box or a slider with its Default button
+bool RayRow(const RaySettings::Row& row, RaySettings::Values& values) {
+    RaySettings::Values defaults;
+    float& value = row.In(values);
+    const float def = row.In(defaults);
+    bool changed = false;
+    ImGui::PushID(row.key.c_str());
+    Row(TR(row.label.c_str()));
+    if (row.format == nullptr) {
+        bool on = value != 0;
+        if (StepCheckbox("##value", &on)) {
+            value = on ? 1.0f : 0.0f;
+            changed = true;
+        }
+        Help(TR(row.help.c_str()), {OnOff(def != 0), ""});
+    } else {
+        const Marks marks{Format(row.format, def), ""};
+        ImGui::SetNextItemWidth(-ResetWidth(false));
+        changed = StepSliderFloat("##value", &value, row.low, row.high, row.format, ImGuiSliderFlags_AlwaysClamp);
+        Help(TR(row.help.c_str()), marks);
+        ImGui::SameLine();
+        if (ImGui::SmallButton(TR("Default"))) {
+            value = def;
+            changed = true;
+        }
+        Help(TR("Back to the default."), marks);
+    }
+    ImGui::PopID();
+    ImGui::PopID();
+    return changed;
+}
+
+// The lights ray tracing used in the last picture, nearest first
+void RayLightsHere() {
+    const bool open = ImGui::CollapsingHeader(TR("Lights here"));
+    Help(TR("Every light the ray tracing used in the last picture, nearest first. Turn on \"Show the lights\" to see where they are."));
+    if (!open) {
+        return;
+    }
+    const auto lights = Core::Vk::RayRecorder::SeenLamps();
+    if (lights.empty()) {
+        ImGui::TextDisabled("%s", TR("No ray traced lights in the last picture."));
+        return;
+    }
+    static const char* const names[RaySettings::KindCount] = {TR("Torches and flames"), TR("Glowing barrels"), TR("Trico's eyes"), TR("Light shafts"),
+                                                              TR("Bounce light"), TR("Made-up bounce light"), TR("Other spot lamps")};
+    if (!ImGui::BeginTable("##lights", 4, ImGuiTableFlags_SizingStretchProp)) {
+        return;
+    }
+    ImGui::TableSetupColumn(TR("Light"), ImGuiTableColumnFlags_WidthStretch, 0.46f);
+    ImGui::TableSetupColumn(TR("Distance"), ImGuiTableColumnFlags_WidthStretch, 0.18f);
+    ImGui::TableSetupColumn(TR("Reach"), ImGuiTableColumnFlags_WidthStretch, 0.18f);
+    ImGui::TableSetupColumn(TR("Shadows"), ImGuiTableColumnFlags_WidthStretch, 0.18f);
+    ImGui::TableHeadersRow();
+    int id = 0;
+    for (const auto& light : lights) {
+        ImGui::TableNextRow();
+        ImGui::TableNextColumn();
+        const float top = std::max({light.colour[0], light.colour[1], light.colour[2], 0.001f});
+        ImGui::PushID(id++);
+        ImGui::ColorButton("##colour", ImVec4(light.colour[0] / top, light.colour[1] / top, light.colour[2] / top, 1),
+                           ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoDragDrop,
+                           ImVec2(ImGui::GetTextLineHeight(), ImGui::GetTextLineHeight()));
+        ImGui::PopID();
+        ImGui::SameLine();
+        ImGui::TextUnformatted(names[light.kind]);
+        ImGui::TableNextColumn();
+        ImGui::Text("%.1f m", light.distance);
+        ImGui::TableNextColumn();
+        ImGui::Text("%.1f m", light.reach);
+        ImGui::TableNextColumn();
+        ImGui::TextUnformatted(light.shadow ? TR("yes") : TR("no"));
+    }
+    ImGui::EndTable();
+}
+
+void RayTab() {
+    auto& s = TlgSettings::Get();
+    if (!Core::Vk::RayDevice::On()) {
+        ImGui::TextColored(MenuWarn, "%s", TR("This graphics card or its driver has no ray tracing."));
+        return;
+    }
+    if (BeginRows("##ray_on")) {
+        Row(TR("Ray tracing"));
+        bool on = s.ray_tracing != 0;
+        const bool changed = StepCheckbox("##value", &on);
+        Store(s.ray_tracing, on ? 1 : 0, changed);
+        Help(TR("Real shadows for the lamps and the sun, corner shading and bounced light, traced on the graphics card. It costs FPS. Off is as shipped."),
+             {OnOff(Defaults().ray_tracing != 0), ""});
+        ImGui::PopID();
+        ImGui::EndTable();
+    }
+    RaySettings::Values values = RaySettings::Now();
+    bool changed = false;
+    if (BeginRows("##ray_sets")) {
+        Row(TR("Saved sets"));
+        for (const char slot : {'A', 'B', 'C'}) {
+            const char name[] = {slot, 0};
+            ImGui::PushID(name);
+            if (slot != 'A') ImGui::SameLine();
+            ImGui::BeginDisabled(!RaySettings::SetExists(slot));
+            if (ImGui::Button(name) && RaySettings::LoadSet(slot)) values = RaySettings::Now();
+            Help(TR("Loads the settings kept under this letter."));
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            if (ImGui::SmallButton(TR("save"))) RaySettings::SaveSet(slot);
+            Help(TR("Keeps the settings of this tab under this letter."));
+            ImGui::PopID();
+        }
+        ImGui::PopID();
+        ImGui::EndTable();
+    }
+    RayLightsHere();
+    const auto rows = RaySettings::Rows();
+    for (size_t at = 0; at < rows.size();) {
+        const std::string& group = rows[at].group;
+        const size_t first = at;
+        while (at < rows.size() && rows[at].group == group) ++at;
+        if (!ImGui::CollapsingHeader(TR(group.c_str()), first == 0 ? ImGuiTreeNodeFlags_DefaultOpen : 0)) continue;
+        if (BeginRows(group.c_str())) {
+            for (size_t i = first; i < at; ++i) changed |= RayRow(rows[i], values);
+            ImGui::EndTable();
+        }
+    }
+    if (ImGui::Button(TR("Reset all"))) {
+        values = RaySettings::Values{};
+        changed = true;
+    }
+    Help(TR("Back to the default values."));
+    if (changed) {
+        RaySettings::Set(values);
+        ray_dirty = true;
+    }
+    if (ray_dirty && !ImGui::IsAnyItemActive()) {
+        ray_dirty = false;
+        RaySettings::Save();
+    }
+}
+
 void TrophiesTab() {
     int key_state = 0;
     std::string title;
@@ -2435,7 +2582,7 @@ void Menu() {
     }
 
     footer_help = nullptr;
-    constexpr int TabCount = 7; // tlg: Lab tab out of the menu (user 2026-11-05); Trophies (issue #60)
+    constexpr int TabCount = 8; // tlg: Lab tab out of the menu (user 2026-11-05); Trophies (issue #60)
     if (!io.WantTextInput) {
         const int step = ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false) || ImGui::IsKeyPressed(ImGuiKey_E, false) ? 1
                          : ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false) || ImGui::IsKeyPressed(ImGuiKey_Q, false)
@@ -2452,7 +2599,7 @@ void Menu() {
     if (ImGui::BeginTabBar("##tabs")) {
         static const char* const tabs[TabCount] = {"Overlay", TR("Image"), TR("Performance"),
                                                    TR("Controls"), TR("Extras"),
-                                                   "Trico Tricks", TR("Trophies")};
+                                                   "Trico Tricks", TR("Trophies"), TR("Ray tracing")};
         for (int tab = 0; tab < TabCount; ++tab) {
             const ImGuiTabItemFlags flags = requested_tab == tab ? ImGuiTabItemFlags_SetSelected : 0;
             // The tabs are out of the d-pad's reach: L1 / R1 or a click switch them (user 2026-12-06).
@@ -2477,6 +2624,7 @@ void Menu() {
                 case 4: FunTab(); break;
                 case 5: TricksTab(); break;
                 case 6: TrophiesTab(); break;
+                case 7: RayTab(); break;
                 default: OverlayTab(); break;
                 }
             }

@@ -152,6 +152,7 @@ game: it takes what the game wants to draw and hands it straight to your graphic
 - Windows and Linux builds
 - DLSS, FSR 4, FSR 3.1 and XeSS anti-aliasing and upscaling, and DLSS or FSR frame generation
 - Resolutions up to 4K, 21:9 and 32:9 ultrawide, or your own width and height, and 30, 60 or unlocked FPS
+- Optional ray tracing on graphics cards that support it: shadows from the sun and from lamps, corner shading and bounced light
 - An in-game settings menu (**Insert**, or **PC Settings** in the game's Options) with presets, shadows, field of view, effects, colour and HDR10
 - Shader recipes against stutter
 - [Made for high frame rates](#high-frame-rates): things the PS4 game counted per frame now follow real time

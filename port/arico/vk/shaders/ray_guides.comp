@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// What the surfaces are like, for an antialiasing that also cleans the ray traced light: their colour, how much they mirror toward the eye, which way they face, how rough
+// they are. Read from the game's own surface pictures.
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "ray_common.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(binding = 2) uniform texture2D faces;    // the way the surface faces in the world, 0 to 1
+layout(binding = 3) uniform texture2D surfaces; // its colour
+layout(binding = 4) uniform texture2D matter;   // red: roughness
+layout(r11f_g11f_b10f, binding = 5) uniform writeonly image2D albedo;
+layout(r11f_g11f_b10f, binding = 6) uniform writeonly image2D shine;
+layout(rgba16f, binding = 7) uniform writeonly image2D normal;
+
+const float Plain = 0.04; // what a surface that is no metal mirrors head-on; the game keeps no other value
+
+/// The share a rough surface mirrors toward the eye of light from everywhere (the fit by Karis for the split sum)
+float Mirrored(float rough, float facing) {
+    const vec4 r = rough * vec4(-1.0, -0.0275, -0.572, 0.022) + vec4(1.0, 0.0425, 1.04, -0.04);
+    const float a = min(r.x * r.x, exp2(-9.28 * facing)) * r.x + r.y;
+    return clamp(Plain * (r.z - 1.04 * a) + r.w + 1.04 * a, 0.0, 1.0);
+}
+
+void main() {
+    const ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(at, ivec2(size)))) {
+        return;
+    }
+    const float depth = Depth(at);
+    if (Sky(depth)) {
+        imageStore(albedo, at, vec4(0.5));
+        imageStore(shine, at, vec4(0.0));
+        imageStore(normal, at, vec4(0.0, 0.0, 0.0, 1.0));
+        return;
+    }
+    const vec3 raw = texelFetch(faces, at, 0).xyz * 2.0 - 1.0;
+    const vec3 face = dot(raw, raw) > 0.01 ? normalize(raw) : vec3(0.0, 1.0, 0.0);
+    const float rough = clamp(texelFetch(matter, at, 0).r, 0.0, 1.0);
+    const float facing = clamp(dot(face, normalize(-Place(at, depth))), 0.0, 1.0);
+    imageStore(albedo, at, vec4(texelFetch(surfaces, at, 0).rgb, 1.0));
+    imageStore(shine, at, vec4(vec3(Mirrored(rough, facing)), 1.0));
+    imageStore(normal, at, vec4(face, rough));
+}

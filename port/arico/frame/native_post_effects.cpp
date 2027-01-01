@@ -997,7 +997,7 @@ void DrawLightVolumesBody(u64 device, u64 gbuffer, u64 targets, u64 depth, u64 v
             std::memcpy(reinterpret_cast<void*>(device + offsetof(Binding::RenderDevice, light_volume_projector)), identity, sizeof(identity));
         }
         std::memcpy(reinterpret_cast<void*>(device + offsetof(Binding::RenderDevice, light_volume_vectors)), reinterpret_cast<const void*>(element + offsetof(LightVolume, light_matrix[0xc])), 0x10);
-        std::memcpy(reinterpret_cast<void*>(device + offsetof(Binding::RenderDevice, light_volume_vectors[1])), reinterpret_cast<const void*>(element + offsetof(LightVolume, shader_value)), 0x10);
+        std::memcpy(reinterpret_cast<void*>(device + offsetof(Binding::RenderDevice, light_volume_vectors[1])), reinterpret_cast<const void*>(element + offsetof(LightVolume, nearest)), 0x10);
         std::memcpy(reinterpret_cast<void*>(device + offsetof(Binding::RenderDevice, light_volume_vectors[2])), reinterpret_cast<const void*>(element + offsetof(LightVolume, direction)), 0x10);
         std::memcpy(reinterpret_cast<void*>(device + offsetof(Binding::RenderDevice, light_volume_vectors[3])), reinterpret_cast<const void*>(element + offsetof(LightVolume, cone_cosine)), 0x10);
         std::memcpy(reinterpret_cast<void*>(device + offsetof(Binding::RenderDevice, light_volume_vectors[4])), reinterpret_cast<const void*>(element + offsetof(LightVolume, faded_colour)), 0x10);

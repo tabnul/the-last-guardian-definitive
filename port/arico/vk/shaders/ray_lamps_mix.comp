@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Ray traced lamps, the light: takes the game's own lamp light out of the picture and puts the same light back with its shadows. Where nothing is in the way and no
+// setting changes the lamp, the two are equal and the game's picture stays as it is.
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "ray_common.glsl"
+#include "ray_lamps.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(std430, binding = 2) readonly buffer Lamps { Lamp lamps[]; };
+layout(binding = 3) uniform texture2D game;    // the lit picture
+layout(binding = 4) uniform texture2D surface; // the colour of the surfaces
+layout(binding = 5) uniform texture2D wide_share;  // ray_blur.comp's result for the first lamps, shafts and spots
+layout(binding = 6) uniform texture2D small_share; // and for the rest
+layout(LIT_FORMAT, binding = 7) uniform writeonly image2D result;
+layout(binding = 8) uniform texture2D mask;    // the game's shadows: a colour for each lamp that has a shadow map
+layout(push_constant) uniform Numbers {
+    uint wide, count;
+    float split;  // part of the picture, from the left, that is changed
+    uint markers; // 1: a dot on every lamp
+};
+#include "ray_lamp_blocks.glsl"
+
+/// The game's own shadow of a lamp; without a shadow map its light goes through everything
+float GameShadow(Lamp lamp, vec4 shadows) {
+    const uint slot = lamp.lamp_flags >> SlotAt;
+    return slot == 0u ? 1.0 : shadows[slot - 1u];
+}
+
+/// A dot on the lamp this pixel looks at, dark-free so that it shows in any light
+bool Marked(ivec2 at, float surface_away, out vec3 colour) {
+    const vec3 look = normalize(Place(at, 0.5));
+    float nearest = surface_away + 0.3;
+    bool found = false;
+    for (uint i = 0u; i < count; ++i) {
+        const float along = dot(lamps[i].put_place.xyz, look), aside = length(lamps[i].put_place.xyz - look * along), radius = 0.05 + along * 0.008;
+        if (along > 0.0 && along < nearest && aside < radius && lamps[i].put_place.w > 0.0) {
+            nearest = along, found = true;
+            colour = aside < radius * 0.45 ? vec3(1.0) : lamps[i].marker.rgb;
+        }
+    }
+    return found;
+}
+
+void main() {
+    const ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    const bool inside = all(lessThan(at, ivec2(size)));
+    const float depth = Depth(at);
+    const bool sky = Sky(depth);
+    const ivec2 low = ivec2(gl_WorkGroupID.xy) * 8;
+    FindBlockLamps(depth, inside && !sky, low, low + 7, count);
+    if (!inside) {
+        return;
+    }
+    vec4 picture = texelFetch(game, at, 0);
+    if (float(at.x) < split * float(size.x)) {
+        const vec3 here = Place(at, depth);
+        if (!sky && (block_lamps[0] | block_lamps[1]) != 0u) {
+            const vec3 normal = Normal(here, at);
+            const float arrives[2] = float[2](texelFetch(wide_share, at, 0).r, texelFetch(small_share, at, 0).r);
+            const vec4 shadows = texelFetch(mask, ivec2((vec2(at) + 0.5) * vec2(textureSize(mask, 0)) / vec2(size)), 0);
+            vec3 change = vec3(0.0);
+            float darker = 0.0;
+            for (uint word = 0u; word < 2u; ++word) {
+                for (uint left = block_lamps[word]; left != 0u; left &= left - 1u) {
+                    const uint i = word * 32u + uint(findLSB(left));
+                    const float blocked = GameShadow(lamps[i], shadows);
+                    // where the rays look for no shadow the game's own one stays
+                    const vec3 put = PutLight(lamps[i], here, normal) * ((lamps[i].lamp_flags & Casts) != 0u ? 1.0 : blocked);
+                    const float share = arrives[i < wide ? 0 : 1];
+                    change += put * share - GameLight(lamps[i], here, normal) * blocked;
+                    darker += Bright(put) * (1.0 - share) * max(lamps[i].darkness - 1.0, 0.0);
+                }
+            }
+            picture.rgb = max(picture.rgb + texelFetch(surface, at, 0).rgb * change, vec3(0.0)) * (1.0 - clamp(darker, 0.0, 0.85));
+        }
+        vec3 dot_colour;
+        if (markers != 0u && Marked(at, sky ? 1.0e5 : length(here), dot_colour)) {
+            picture.rgb = dot_colour * 4.0;
+        }
+    }
+    imageStore(result, at, picture);
+}

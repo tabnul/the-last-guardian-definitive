@@ -61,7 +61,7 @@ const char* const Keys[] = {
     "show_fps", "display_mode", "vsync", "fps_limit",
     "game_smaa", "dlaa", "level_select", "shadow_scale", "bloom", "dof", "motion_blur", "vignette_add",
     "ssao", "ssr", "game_sharpen",
-    "fog_distance", "haze_fringe", "shadow_lite", "fov", "lod_bias", "texture_pack",
+    "fog_distance", "haze_fringe", "shadow_lite", "ray_tracing", "fov", "lod_bias", "texture_pack",
     "aniso", "smaa", "color_adjust", "color_brightness", "color_contrast",
     "color_saturation", "color_gamma", "frames_queued", "frame_generation", "nvidia_reflex", "nvidia_reflex_supported",
     "slow_motion", "trico_fur", "trico_drool", "trico_helmet", "boy_tattoos",

@@ -181,6 +181,14 @@ void Initialize(vk::Instance instance, vk::PhysicalDevice physical, vk::Device d
     }
 }
 
+// Ray Reconstruction could not be made on this card: plain DLSS for the rest of the run
+static bool reconstruct_failed = false;
+
+bool ReconstructAvailable() {
+    const Vulkan::Dlss* dlss = Vulkan::Dlss::Get();
+    return dlss != nullptr && !reconstruct_failed && dlss->ReconstructAvailable();
+}
+
 bool Run(vk::Device device, vk::CommandBuffer cmd, const Output::Frame& frame) {
     Vulkan::Dlss* dlss = Vulkan::Dlss::Get();
     if (dlss == nullptr) {
@@ -193,22 +201,30 @@ bool Run(vk::Device device, vk::CommandBuffer cmd, const Output::Frame& frame) {
     const bool upscale = output.width != color.width || output.height != color.height;
     // DLSS's HDR flag says the colour is in linear light, which the upscale's finished 8-bit frame is too (read as sRGB). Without the flag DLSS takes it as gamma
     // encoded, and the boy left a black trail in dark fog (issue 195, s10_Pit)
-    const Vulkan::Dlss::FeatureDesc desc{color.width, color.height, output.width, output.height,
+    Vulkan::Dlss::FeatureDesc desc{color.width, color.height, output.width, output.height,
                                          Vulkan::Dlss::QualityForScale(static_cast<float>(output.width) / static_cast<float>(color.width)), frame.color_linear,
-                                         upscale ? static_cast<u32>(std::clamp(TlgSettings::Get().dlss_preset.load(), 0, 15)) : 0u, true};
+                                         upscale ? static_cast<u32>(std::clamp(TlgSettings::Get().dlss_preset.load(), 0, 15)) : 0u, true,
+                                         frame.albedo.image && ReconstructAvailable()};
     if (!dlss->HasFeature(desc)) {
         IdleDevice(device); // the previous feature may still be in use by submitted work
         dlss->ReleaseFeature();
-        if (!dlss->CreateFeature(cmd, desc)) {
+        bool made = dlss->CreateFeature(cmd, desc);
+        if (!made && desc.reconstruct) {
+            LOG_WARNING(Render_Vulkan, "vkb aa: DLSS Ray Reconstruction could not be made, plain DLSS instead");
+            reconstruct_failed = true;
+            desc.reconstruct = false;
+            made = dlss->CreateFeature(cmd, desc);
+        }
+        if (!made) {
             LOG_ERROR(Render_Vulkan, "vkb aa: DLSS feature creation failed");
             return false;
         }
-        LOG_INFO(Render_Vulkan, "vkb aa: {} {}x{} -> {}x{} on the game's motion vectors (preset {}, HDR flag {})", output.width == color.width ? "DLAA" : "DLSS upscale",
+        LOG_INFO(Render_Vulkan, "vkb aa: {} {}x{} -> {}x{} on the game's motion vectors (preset {}, HDR flag {})", desc.reconstruct ? "DLSS Ray Reconstruction" : output.width == color.width ? "DLAA" : "DLSS upscale",
                  color.width, color.height, output.width, output.height, desc.preset, desc.hdr ? "on" : "off");
         reset = true;
     }
     return dlss->Evaluate(cmd, {.color = Res(color), .depth = Res(frame.depth), .motion = Res(frame.motion), .output = Res(output), .jitter_x = frame.jitter[0],
-                                .jitter_y = frame.jitter[1], .reset = reset, .frame_ms = frame.frame_ms, .sharpness = frame.sharpness});
+                                .jitter_y = frame.jitter[1], .reset = reset, .frame_ms = frame.frame_ms, .sharpness = frame.sharpness, .albedo = Res(frame.albedo), .shine = Res(frame.shine), .normal = Res(frame.normal)});
 }
 
 } // namespace Core::Vkb::DlssGlue
