@@ -43,6 +43,10 @@
 // call of the guest function, with the first six integer arguments and the return address. The handler returns
 // non-zero to skip the guest function. Call hooks keep no counters or files.
 //
+// A hook with "mode": "replace" and "handler": "<name>" is a plain jump from the guest function to ours: a function with the same arguments and the same result, which runs in its place.
+// Nothing is saved and nobody is told, so it is for small functions the game calls very often, where a call hook would cost more than the function. Ours calls
+// OriginalEntry("<hook name>") when it wants the game's.
+//
 // Output (log directory): guest_hooks.csv (frame,name,calls,total), for "args" hooks
 // guest_hooks_args.csv (frame,name,seq,rdi,rsi,rdx,rcx,r8,r9,ret), for hooks with "deref"
 // guest_hooks_deref.csv (frame,name,seq,d0..d5), and write_faults.csv (frame,page) with the pages
