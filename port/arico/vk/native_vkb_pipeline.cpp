@@ -338,7 +338,7 @@ GraphicsPipeline::GraphicsPipeline(
         .requiredSubgroupSize = 64,
     };
     for (auto& stage : shader_stages) {
-        stage.pNext = instance.IsSubgroupSize64Supported() ? &subgroup_size_ci : nullptr;
+        stage.pNext = instance.IsSubgroupSize64Supported(stage.stage) ? &subgroup_size_ci : nullptr;
     }
 
     // V4 (native_vkb_graphics.cpp): our pipelines render into our depth images, whose format is the engine texture's
