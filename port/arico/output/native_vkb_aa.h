@@ -58,8 +58,9 @@ void NoteMotionPass(std::span<const vk::Image> attachments, u32 color_count, boo
 void NoteMotionWritten();
 /// Recording thread, recording lock held, outside a pass: right before the combine dispatch. Records the AA when this frame's inputs are known.
 /// `jitter`: the sub-pixel offset this frame's scene geometry was drawn with (OnCombineQueued); `fg_camera`: its camera for DLSS frame generation
-/// (FgCamera::Take, null: none), carried to the frame's frame generation inputs (TakeFgInputs)
-void BeforeCombine(vk::CommandBuffer cmd, std::array<float, 2> jitter, bool camera_cut = false, std::shared_ptr<const FgCamera::Frame> fg_camera = nullptr);
+/// (FgCamera::Take, null: none), carried to the frame's frame generation inputs (TakeFgInputs); `queued_ns`: when the game queued the combine (steady clock, 0: not known)
+void BeforeCombine(vk::CommandBuffer cmd, std::array<float, 2> jitter, bool camera_cut = false, std::shared_ptr<const FgCamera::Frame> fg_camera = nullptr,
+                   u64 queued_ns = 0);
 /// The engine's camera cut travels with its frame. The game's render thread starts each frame with BeginRecording and the frame's FrameData, then
 /// records that frame: its targets, its scene, its combine. From one such call to the next the frame is open on that thread (`frame`), and `cut_of(frame)` reads
 /// the engine's camera-cut flag of that frame (FrameData + 0x31ea8: 1 set by SnapshotToFrameData on a cut request or a paused step, 2 by RenderFrame when it made

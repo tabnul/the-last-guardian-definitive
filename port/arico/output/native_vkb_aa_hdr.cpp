@@ -208,14 +208,14 @@ bool UpscaleHdrFrame(vk::CommandBuffer cmd, Pending p, std::span<const vk::Image
                                                  .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1}};
         cmd.pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &to_general});
         // the result blitted into up_hdr (Record ends with a barrier)
-        if (!Record(cmd, c, p.motion, p.depth, z.ow, z.oh, false, vk::Image{up_hdr}, p.jitter, p.cut, std::move(p.camera))) {
+        if (!Record(cmd, c, p.motion, p.depth, z.ow, z.oh, false, vk::Image{up_hdr}, p.jitter, p.cut, std::move(p.camera), p.queued_ns)) {
             return false;
         }
         upscaled = up_hdr_view;
     } else {
         vk::ImageView kept{};
         // HDR colour in (as at the combine: FSR's HDR flags, DLSS / XeSS HDR), the result kept in our output image (no `dest`)
-        if (!Record(cmd, c, p.motion, p.depth, z.ow, z.oh, false, vk::Image{}, p.jitter, p.cut, std::move(p.camera), &kept) || !kept) {
+        if (!Record(cmd, c, p.motion, p.depth, z.ow, z.oh, false, vk::Image{}, p.jitter, p.cut, std::move(p.camera), p.queued_ns, &kept) || !kept) {
             return false;
         }
         upscaled = kept;
