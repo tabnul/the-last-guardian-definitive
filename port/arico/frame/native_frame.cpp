@@ -22,6 +22,7 @@
 #include "arico/binding/task_graph.h"
 #include "arico/diag/switch_reader.h"
 #include "platform/native_intrin.h"
+#include "platform/core/libraries/kernel/lock_retry.h"
 
 #include <atomic>
 #include <cstring>
@@ -560,6 +561,7 @@ u64 PopPool(u64 tcb, u64 ring) {
     while (!pool.Pop(tcb, item) || item == 0) {
         item = 0;
         job_pool_waits.fetch_add(1, std::memory_order_relaxed);
+        const Libraries::Kernel::LockRetry::FullSleep not_a_lock;
         Nap(tcb, 100000, 1);
     }
     return item;

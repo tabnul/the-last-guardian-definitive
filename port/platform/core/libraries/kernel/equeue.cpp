@@ -15,7 +15,7 @@
 #include "tlg_freeze.h"
 #include "base/threads.h"
 #include "platform/native_intrin.h"
-#include "arico/systems/new_engine/waits.h"
+#include "platform/core/libraries/kernel/lock_retry.h"
 #include <cstdlib>
 #include <deque>
 #include <mutex>
@@ -256,7 +256,7 @@ int EqueueInternal::GetTriggeredEvents(OrbisKernelEvent* ev, int num) {
     return count;
 }
 
-bool EqueueInternal::AddSmallTimer(EqueueEvent& ev) {
+bool EqueueInternal::AddSmallTimer(EqueueEvent& ev, bool for_a_lock) {
     // Retrieve inputted time, this is stored in the bintime format
     OrbisKernelBintime* time = reinterpret_cast<OrbisKernelBintime*>(ev.event.data);
     OrbisKernelTimespec ts;
@@ -268,6 +268,7 @@ bool EqueueInternal::AddSmallTimer(EqueueEvent& ev) {
     st.event = ev.event;
     st.added = std::chrono::steady_clock::now();
     st.interval = std::chrono::nanoseconds(ts.tv_nsec + ts.tv_sec * 1000000000);
+    st.for_a_lock = for_a_lock;
     {
         std::scoped_lock lock{m_mutex};
         m_small_timers[st.event.ident] = std::move(st);
@@ -324,15 +325,16 @@ int EqueueInternal::WaitForSmallTimer(OrbisKernelEvent* ev, int num, u32 micros)
 int EqueueInternal::WaitForSmallTimerImpl(OrbisKernelEvent* ev, int num, u32 micros) {
 
     auto curr_clock = std::chrono::steady_clock::now();
-    // tlg: the new engine's part "Waits": a lock retry's 100 us sleep may end earlier (arico/systems/new_engine/waits.h)
+    // tlg: the sleep between two tries for a lock of the game may end earlier (lock_retry.h)
     static thread_local std::chrono::steady_clock::time_point t_last_end{};
     static thread_local u32 t_in_row = 0;
     bool pause = false;
     {
         std::scoped_lock lock{m_mutex};
-        if (m_small_timers.size() == 1) {
+        if (m_small_timers.size() == 1 && m_small_timers.begin()->second.for_a_lock) {
             SmallTimer& st = m_small_timers.begin()->second;
-            const auto wait = Core::NewEngine::Waits::Retry(st.interval, curr_clock, t_last_end, t_in_row);
+            st.for_a_lock = false; // (its length is set now)
+            const auto wait = LockRetry::Sleep(st.interval, curr_clock, t_last_end, t_in_row);
             if (wait != st.interval) {
                 st.interval = wait;
                 pause = wait <= std::chrono::microseconds{16};
@@ -482,7 +484,8 @@ s32 PS4_SYSV_ABI sceKernelAddHRTimerEvent(OrbisKernelEqueue eq, int id, OrbisKer
     // using the spinlock, prioritizing precision.
     EqueueInternal* const equeue = queue;
     if (total_ns < HrTimerSpinlockThresholdNs) {
-        return equeue->AddSmallTimer(event) ? ORBIS_OK : ORBIS_KERNEL_ERROR_ENOMEM;
+        const bool for_a_lock = LockRetry::ForALock(std::chrono::nanoseconds{total_ns}, reinterpret_cast<u64>(__builtin_return_address(0)));
+        return equeue->AddSmallTimer(event, for_a_lock) ? ORBIS_OK : ORBIS_KERNEL_ERROR_ENOMEM;
     }
 
     if (!equeue->AddEvent(event)) {
