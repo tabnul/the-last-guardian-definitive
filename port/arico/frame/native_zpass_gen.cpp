@@ -70,6 +70,7 @@
 #include "arico/binding/view_environment.h"
 #include "arico/binding/wet_system.h"
 #include "arico/binding/world.h"
+#include "arico/device/frame_blocks.h"
 #include "arico/diag/native_test_delay.h"
 #include "arico/diag/switch_reader.h"
 #include "platform/native_linux.h" // Linux side of the Windows calls (empty on Windows)
@@ -356,7 +357,9 @@ struct Target {
     u32 special_left{0}; // batches with a vertex modifier entry the worker left out
     bool step_failed{false}; // P1b: the worker could not make this primitive's binding (the draw is left out)
     u8* ring{nullptr};       // P1b: the worker's block of the frame ring (taken by the engine's thread at the hand-over), for the matrices and instance data
-    u64 arena_size{0}, arena_used{0}, arena_need{0};
+    u64 arena_size{0}, arena_used{0}; ///< of the block at `ring`
+    u64 arena_need{0};                ///< what the pass took so far, over all its blocks
+    u32 arena_more{0};                ///< blocks it had to fetch beside the first
     u8* rs_clone{nullptr};    // P1b: the worker's own copy of the resource set's constant buffer object (renamed per primitive, as the engine renames its own)
     u8* group_clone{nullptr}; // P1b: the same for the instance group's buffer
     u8* rs_stage{nullptr};    // P1b: the worker's copy of the block at renderDev + 0x3790 (the matrices go in, the whole block goes to the ring)
@@ -1691,18 +1694,29 @@ bool ParRealBuffers() {
     static const bool on = Core::Diag::On("TLG_VKB_PAR_REAL_BUFFERS", false, Core::Diag::Off::NotOne);
     return on;
 }
-/// P1b: the worker's pieces of its ring block (256 byte aligned; null when the block is used up: the caller leaves the draw out)
+/// P1b: the worker's pieces of its ring block (256 byte aligned). The block's size comes from the view's last picture, so a picture that suddenly needs more fetches another block
+/// here; null only when the frame memory has none: the caller leaves the draw out
 constexpr u32 ParStageBytes = 4096;
+constexpr u64 ParArenaMin = 64 << 10, ParArenaMax = 2 << 20;
 constexpr u32 ParCloneBytes = 0x200;
 u8* WorkerAlloc(Target& t, u64 size) {
-    const u64 at = (t.arena_used + 255) & ~u64{255};
-    t.arena_need = std::max(t.arena_need, at + size);
-    if (t.ring == nullptr || at + size > t.arena_size) {
-        t.arena_used = at + size;
-        return nullptr;
+    size = (size + 255) & ~u64{255};
+    t.arena_need += size;
+    if (t.ring == nullptr || t.arena_used + size > t.arena_size) {
+        const u64 bytes = std::max({size, t.arena_size, ParArenaMin});
+        const NativeDraw::FrameBlocks blocks = NativeDraw::OpenFrameBlocks();
+        u8* const more = blocks.memory != 0 ? reinterpret_cast<u8*>(NativeDraw::LockedFrameAlloc(blocks.allocate, blocks.memory, bytes, 0x100)) : nullptr;
+        if (more == nullptr) {
+            return nullptr;
+        }
+        t.ring = more;
+        t.arena_size = bytes;
+        t.arena_used = 0;
+        ++t.arena_more;
     }
-    t.arena_used = at + size;
-    return t.ring + at;
+    u8* const piece = t.ring + t.arena_used;
+    t.arena_used += size;
+    return piece;
 }
 /// What the context's UpdateSubresource of a dynamic buffer writes into the buffer object (the descriptor's address and size, the stamp, a new version)
 void WriteRename(u64 object, u64 address, u32 size, u32 stamp) {
@@ -4576,7 +4590,6 @@ constexpr u32 ParSlots = 8; // (2026-12-02: 4 -> 8, room for the G-buffer chunks
 // map wrong for a frame or two, owner play 2026-11-21)
 constexpr size_t ParRdBytes = RenderDeviceCopyBytes;
 constexpr u32 ParRdMaxList = static_cast<u32>(RenderDeviceCopyQueryLists) - 1;
-constexpr u64 ParArenaMin = 64 << 10, ParArenaMax = 2 << 20;
 struct ParTask {
     u64 rd{}, desc{};
     u32 kind{0}; // 0 a shadow cascade (Z pass), 1 a G-buffer pass
@@ -4634,7 +4647,7 @@ struct ParState {
     std::array<std::atomic<u64>, 16> need{};
     std::atomic<s64> pend_draws{0}, pend_triangles{0};
     std::atomic<u64> calls{0}, passes{0}, no_slot{0}, copy_faults{0}, scan_faults{0}, worker_faults{0}, learn_frames{0}, views_off{0};
-    std::atomic<u64> steps{0}, drawn{0}, refused{0}, unlearned{0}, rs_fail{0}, group_fail{0}, arena_short{0}, worker_ns{0};
+    std::atomic<u64> steps{0}, drawn{0}, refused{0}, unlearned{0}, rs_fail{0}, group_fail{0}, arena_more{0}, worker_ns{0};
     std::atomic<u64> moved_checked{0}, moved_cb{0}, moved_vb{0};
     std::mutex reasons_mutex;
     std::map<std::string, u64> reasons;
@@ -4719,15 +4732,14 @@ void ParReasons(const std::vector<const char*>& reasons, u32 view, u64 g_list = 
         ps.learn_frames.fetch_add(1, std::memory_order_relaxed);
     }
 }
-/// Issue 323: a worker left pieces of its pass out (the engine's loop would have drawn them): a fault, counted (refused, rs_fail, group_fail, arena_short) and
+/// Issue 323: a worker left pieces of its pass out (the engine's loop would have drawn them): a fault, counted (refused, rs_fail, group_fail) and
 /// logged here (the first 16, then 32, 64, ...), so a case the hand-over's checks miss shows in every log
 void ParNoteRefused(const Target& t, const ParTask& task) {
     static std::atomic<u64> n{0};
     const u64 k = n.fetch_add(1, std::memory_order_relaxed) + 1;
     if (k <= 16 || (k & (k - 1)) == 0) {
-        LOG_WARNING(Render_Vulkan, "vkb pass worker: {} pass (view {}) left {} pieces out (#{}): binding failed {} (arena {} of {} bytes needed{}), instance group failed {}",
-                    task.kind == 1 ? "G-buffer" : "depth", task.view, t.refused, k, t.rs_fail, t.arena_size, t.arena_need,
-                    t.arena_need > t.arena_size ? (task.kind == 1 && task.arena_bytes != 0 ? ": short, over the pass's own bound" : ": short") : "", t.group_fail);
+        LOG_WARNING(Render_Vulkan, "vkb pass worker: {} pass (view {}) left {} pieces out (#{}): binding failed {} ({} bytes of frame memory taken, {} at first), instance group failed {}",
+                    task.kind == 1 ? "G-buffer" : "depth", task.view, t.refused, k, t.rs_fail, t.arena_need, task.arena_size, t.group_fail);
     }
 }
 
@@ -4736,10 +4748,10 @@ void ParDone(const Target& t, const ParTask& task, u64 steps) {
     ps.pend_draws.fetch_add(t.draws, std::memory_order_relaxed);
     ps.pend_triangles.fetch_add(t.triangles, std::memory_order_relaxed);
     ps.need[task.view].store(t.arena_need, std::memory_order_relaxed);
-    if (t.arena_need > t.arena_size) {
-        ps.arena_short.fetch_add(1, std::memory_order_relaxed);
+    if (t.arena_more != 0) {
+        ps.arena_more.fetch_add(1, std::memory_order_relaxed);
     }
-    if (t.refused != 0 || t.arena_need > t.arena_size) {
+    if (t.refused != 0) {
         ParNoteRefused(t, task);
     }
     if (t.special_left != 0 && task.kind == 0) {
@@ -4921,7 +4933,7 @@ void ParPublish() {
     nlohmann::json out = {{"calls", ps.calls.load()}, {"passes", ps.passes.load()}, {"no_slot", ps.no_slot.load()}, {"copy_faults", ps.copy_faults.load()},
                           {"scan_faults", ps.scan_faults.load()}, {"worker_faults", ps.worker_faults.load()}, {"learn_frames", ps.learn_frames.load()}, {"g_held", ps.g_held.load()}, {"g_learn_asked", ps.g_learn_asked.load()},{"list_checked", ps.list_checked.load()}, {"cbs_frozen", ps.cbs_frozen.load()}, {"list_changed", ps.list_changed.load()},
                           {"views_off", ps.views_off.load()}, {"steps", ps.steps.load()}, {"drawn", ps.drawn.load()}, {"refused", ps.refused.load()},
-                          {"unlearned", ps.unlearned.load()}, {"rs_fail", ps.rs_fail.load()}, {"group_fail", ps.group_fail.load()}, {"arena_short", ps.arena_short.load()},
+                          {"unlearned", ps.unlearned.load()}, {"rs_fail", ps.rs_fail.load()}, {"group_fail", ps.group_fail.load()}, {"arena_more", ps.arena_more.load()},
                           {"worker_ms", static_cast<double>(ps.worker_ns.load()) / 1e6}, {"reasons", reasons},
                           {"groups_published", c_par_group_publish.load()}, {"moved_checked", ps.moved_checked.load()}, {"moved_cb", ps.moved_cb.load()}, {"moved_vb", ps.moved_vb.load()}, {"draw", NativeDraw::WorkerDrawStats()}};
     {
