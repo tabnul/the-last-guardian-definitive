@@ -37,6 +37,8 @@
     "launcher.flag_reinit_lock_hint": "Fix für den Ladeabsturz aus Issue #19. Testschalter: aus ist das Verhalten ohne den Fix.",
     "launcher.flag_sema_fast": "Schnellere Signale zwischen Spiel-Threads",
     "launcher.flag_sema_fast_hint": "Fix für Issue #41: Die Threads des Spiels warten weniger aufeinander, ein paar Prozent mehr FPS, am meisten auf langsameren CPUs. Standardmäßig an.",
+    "launcher.flag_new_engine": "Speed-Engine",
+    "launcher.flag_new_engine_hint": "Mehr FPS: Die Arbeit des Spiels wird besser auf die Prozessorkerne verteilt. Nur zur Fehlersuche ausschalten: aus läuft das Spiel auf seine eigene Weise. Standardmäßig an.",
     "launcher.flag_vk_validation": "Vulkan-Validierung",
     "launcher.flag_vk_validation_hint": "Prüft jeden Grafikaufruf. Sehr langsam und funktioniert nur mit installiertem Vulkan SDK. Für Entwickler.",
     "launcher.flags_game": "Tests",

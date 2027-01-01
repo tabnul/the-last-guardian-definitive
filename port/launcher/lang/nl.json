@@ -37,6 +37,8 @@
     "launcher.flag_reinit_lock_hint": "Fix voor de laadcrash in issue #19. Testschakelaar: uit is het gedrag zonder de fix.",
     "launcher.flag_sema_fast": "Snellere signalen tussen gamethreads",
     "launcher.flag_sema_fast_hint": "Fix voor issue #41: de threads van de game wachten minder op elkaar, een paar procent meer FPS, het meest op tragere CPU's. Standaard aan.",
+    "launcher.flag_new_engine": "Speed engine",
+    "launcher.flag_new_engine_hint": "Meer FPS: het werk van de game wordt beter over de processorkernen verdeeld. Zet dit alleen uit om een fout te zoeken: dan draait de game op zijn eigen manier. Standaard aan.",
     "launcher.flag_vk_validation": "Vulkan-validatie",
     "launcher.flag_vk_validation_hint": "Controleert elke grafische aanroep. Erg traag, en werkt alleen met de Vulkan SDK geïnstalleerd. Voor ontwikkelaars.",
     "launcher.flags_game": "Tests",

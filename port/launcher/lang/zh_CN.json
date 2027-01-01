@@ -37,6 +37,8 @@
     "launcher.flag_reinit_lock_hint": "修复 issue #19 的加载崩溃。测试开关:关闭即为没有该修复时的行为。",
     "launcher.flag_sema_fast": "更快的游戏线程信号",
     "launcher.flag_sema_fast_hint": "issue #41 修复：游戏线程之间的等待减少，FPS 提高几个百分点，CPU 越慢效果越明显。默认开启。",
+    "launcher.flag_new_engine": "速度引擎",
+    "launcher.flag_new_engine_hint": "提高 FPS：将游戏的工作更好地分配到各个处理器核心。仅在排查问题时关闭：关闭后游戏按其原本的方式运行。默认开启。",
     "launcher.flag_vk_validation": "Vulkan 验证",
     "launcher.flag_vk_validation_hint": "检查每个图形调用。非常慢,且仅在安装了 Vulkan SDK 时可用。供开发者使用。",
     "launcher.flags_game": "测试",

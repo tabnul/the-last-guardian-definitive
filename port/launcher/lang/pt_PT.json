@@ -37,6 +37,8 @@
     "launcher.flag_reinit_lock_hint": "Correção do bloqueio ao carregar da issue #19. Opção de teste: desligado é o comportamento sem a correção.",
     "launcher.flag_sema_fast": "Sinais mais rápidos entre threads do jogo",
     "launcher.flag_sema_fast_hint": "Correção da issue #41: as threads do jogo esperam menos umas pelas outras, alguns por cento a mais de FPS, sobretudo em CPUs mais lentos. Ligado por predefinição.",
+    "launcher.flag_new_engine": "Motor de velocidade",
+    "launcher.flag_new_engine_hint": "Mais FPS: o trabalho do jogo é mais bem distribuído pelos núcleos do processador. Desligue apenas para procurar uma falha: o jogo corre então do seu modo original. Ligado por predefinição.",
     "launcher.flag_vk_validation": "Validação Vulkan",
     "launcher.flag_vk_validation_hint": "Verifica cada chamada gráfica. Muito lento, e só funciona com o Vulkan SDK instalado. Para desenvolvedores.",
     "launcher.flags_game": "Testes",
