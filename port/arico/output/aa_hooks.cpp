@@ -2,6 +2,7 @@
 #include "arico/output/aa_hooks.h"
 
 #include <algorithm>
+#include <chrono>
 
 #include <boost/container/small_vector.hpp>
 #include <nlohmann/json.hpp>
@@ -69,6 +70,7 @@ struct AaListener final : Vk::PassListener {
             notes.jitter = Aa::OnCombineQueued();
         }
         if (Aa::FgInputsWanted()) {
+            notes.queued_ns = static_cast<u64>(std::chrono::steady_clock::now().time_since_epoch().count());
             notes.camera_cut = Aa::TakeFrameCut();
             notes.fg_camera = Vkb::FgCamera::Take(notes.camera_cut);
         }
@@ -76,7 +78,7 @@ struct AaListener final : Vk::PassListener {
     /// Our own antialiasing writes the scene colour the combine reads
     void OnBeforeDispatch(vk::CommandBuffer cmd, u64 cs_hash, const Vk::DispatchNotes& notes) override {
         if (cs_hash == Aa::CombineCs && notes.more_work) {
-            Aa::BeforeCombine(cmd, notes.jitter, notes.camera_cut, std::static_pointer_cast<const Vkb::FgCamera::Frame>(notes.fg_camera));
+            Aa::BeforeCombine(cmd, notes.jitter, notes.camera_cut, std::static_pointer_cast<const Vkb::FgCamera::Frame>(notes.fg_camera), notes.queued_ns);
         }
     }
 

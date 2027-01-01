@@ -39,6 +39,7 @@ struct DispatchNotes {
     std::array<float, 2> jitter{}; ///< the sub-pixel shift this frame's scene was drawn with
     bool camera_cut{};
     bool more_work{}; ///< a listener records work of its own in front of this dispatch, with memory the dispatch does not have in its own list: the lanes on the card must know
+    u64 queued_ns{}; ///< when the game queued it (steady clock): the game's own frame time, whichever thread records the dispatch and when
     std::shared_ptr<const void> fg_camera; ///< the frame's camera for frame generation: the type is the feature's own, the dispatch keeps it alive
 };
 
