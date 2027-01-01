@@ -286,15 +286,15 @@ public:
         return vk12_features.shaderSharedInt64Atomics;
     }
 
-    /// Returns true if the subgroup size can be set to match guest subgroup size
-    bool IsSubgroupSize64Supported() const {
-        return vk13_features.subgroupSizeControl && vk13_props.maxSubgroupSize >= 64;
+    /// Returns true if the subgroup size of `stage` can be set to match guest subgroup size
+    bool IsSubgroupSize64Supported(vk::ShaderStageFlagBits stage) const {
+        return vk13_features.subgroupSizeControl && (vk13_props.requiredSubgroupSizeStages & stage) && vk13_props.maxSubgroupSize >= 64;
     }
 
     /// The subgroup size to ask for in the game's compute shaders, 0 = leave it to the driver. Without 64 lanes the translated code counts on exactly 32
     /// (lower_wave64_pass.cpp), and a driver that also has smaller sizes (Intel: 8 or 16 to 32) may pick one of those (issue 205).
     u32 RequiredComputeSubgroupSize() const {
-        if (IsSubgroupSize64Supported()) {
+        if (IsSubgroupSize64Supported(vk::ShaderStageFlagBits::eCompute)) {
             return 64;
         }
         const bool can_ask = vk13_features.subgroupSizeControl && (vk13_props.requiredSubgroupSizeStages & vk::ShaderStageFlagBits::eCompute);
