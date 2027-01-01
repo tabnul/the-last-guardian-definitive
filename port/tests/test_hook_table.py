@@ -117,7 +117,7 @@ class CodeTests(unittest.TestCase):
         known = hook_table.handler_names(self.sources)
         self.assertGreater(len(known), 400)
         self.assertEqual([(h.name, h.handler) for h in self.table.hooks if h.handler and h.handler not in known], [])
-        self.assertEqual([h.name for h in self.table.hooks if h.mode in ('call', 'mid') and not h.handler], [])
+        self.assertEqual([h.name for h in self.table.hooks if h.mode in ('call', 'mid', 'replace') and not h.handler], [])
 
     def test_the_lookup_asks_every_finder(self):
         """A Find...Handler that hook_lookup.cpp does not call: its handlers exist, but no hook gets them."""

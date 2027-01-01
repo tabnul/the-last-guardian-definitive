@@ -798,7 +798,7 @@ bool InstallForEboot(VAddr base, u64 image_size) {
 
         u32 installed = 0;
         u32 failed = 0;
-        // two passes: the call and mid hooks first, then the observing ones (count, args, snap). On a shared address the one installed last runs
+        // two passes: the call, mid and replace hooks first, then the observing ones (count, args, snap). On a shared address the one installed last runs
         // first, so an observer always sees the call even when a call hook then skips the game's function (issue 103).
         for (int pass = 0; pass < 2; ++pass)
         for (const auto& item : config.at("hooks")) {

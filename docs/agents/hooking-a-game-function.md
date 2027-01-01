@@ -15,8 +15,9 @@ of the game's own functions.
 ## Adding a hook
 
 1. Add a row to the hook table: a name in our own words, the address, the mode (`call` replaces
-   the function, `mid` runs our code inside it; for `count`, `args` and `snap` look at rows that
-   use them), the handler,
+   the function, `mid` runs our code inside it, `replace` is a plain jump to our function for a small
+   function the game calls very often; for `count`, `args` and `snap` look at rows that use them),
+   the handler,
    and `expect`: the bytes that stand at that address in the unchanged game.
 2. Write the handler in the feature's folder.
 3. Run `python tools/migration/hook_table.py`, `guards.py` and `game_calls.py` from `port/` and
