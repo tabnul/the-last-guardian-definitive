@@ -36,7 +36,7 @@
 #include "arico/binding/hook_lookup.h"
 #include "arico/diag/native_test_delay.h"
 #include "arico/binding/native_sort_swaps.h"
-#include "arico/systems/new_engine/engine.h"
+#include "platform/settings/engine_preset.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -753,10 +753,11 @@ bool InstallForEboot(VAddr base, u64 image_size) {
 
     try {
         // The new engine for the game step: a hook costs time at every call also when its handler does nothing, so its hooks are only made when it is on
-        if (!NewEngine::Asked() && config.contains("hooks")) {
+        if (!EnginePreset::NewEngine() && config.contains("hooks")) {
+            const bool times_steps = Core::Diag::Int("TLG_NE_STEP_TIME", 0) != 0;
             auto& list = config.at("hooks");
-            list.erase(std::remove_if(list.begin(), list.end(), [](const auto& h) {
-                return h.value("handler", std::string()).starts_with("new_engine_") && !(NewEngine::TimesSteps() && h.value("name", std::string()) == "GraphRunNew"); // (only its clock)
+            list.erase(std::remove_if(list.begin(), list.end(), [times_steps](const auto& h) {
+                return h.value("handler", std::string()).starts_with("new_engine_") && !(times_steps && h.value("name", std::string()) == "GraphRunNew"); // (only its clock)
             }), list.end());
         }
         const u64 table_base = config.contains("image_base")

@@ -8,6 +8,7 @@
 #include <utility>
 #include <vector>
 #include "base/types.h"
+#include "arico/device/particle_constants.h"
 #include "arico/device/bindings.h"
 #include "arico/vk/vk_common.h"
 
@@ -46,19 +47,8 @@ bool Warm(const Core::Program::StageInfo& info, std::vector<u32> spv);
 /// one group the game asks for). Null: this program is not the culling one, or all feathers are drawn.
 [[nodiscard]] vk::Pipeline FewerFeathers(u64 program);
 
-/// The constant buffer `buffer` was just updated from `source` (the game gave it new memory and a new version): the particle block's (0x1f0 bytes) record count and first record are kept
-/// for the dispatches that follow on this thread. The memory they went to is slow to read right after.
-void NoteConstants(u64 buffer, u64 source);
-/// They were noted for the buffer with this id, in this memory
-[[nodiscard]] bool NotedConstants(u64 buffer_id, u64 address, u32& count, u32& first);
-
-/// The same for a dispatch that is recorded later, on another thread: asked at the game's call, given to that thread while it records (null: over)
-struct GivenConstants {
-    bool known{};
-    u32 count{}, first{};
-};
-[[nodiscard]] GivenConstants NotedFor(const Core::Device::Dispatches::Program& program, const Core::Device::StageBindings& stage);
-void GiveConstants(const GivenConstants* constants);
+/// What was noted of the constants of a particle dispatch the game makes now (nothing: another program)
+[[nodiscard]] Core::Device::ParticleConstants::Given NotedFor(const Core::Device::Dispatches::Program& program, const Core::Device::StageBindings& stage);
 
 /// The two programs of the game's physics question (rays and boxes): the game waits for their answers
 [[nodiscard]] constexpr bool IsQuestion(u64 hash) {

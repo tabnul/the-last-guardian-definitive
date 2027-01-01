@@ -8,6 +8,8 @@
 
 namespace Core::Binding::At {
 
+inline constexpr u64 CompoundShapeFunctions = 0x026bbf50; ///< a CompoundShape
+inline constexpr u64 TriangleShapeFunctions = 0x026cd190; ///< a TriangleShape of the physics library
 inline constexpr u64 ConditionEventFunctions = 0x026cfa80;
 inline constexpr u64 QueryMeshJobFunctions = 0x026d0e70;
 inline constexpr u64 NearestPointJobFunctions = 0x026d0e90;
@@ -23,6 +25,8 @@ inline constexpr u64 PhysicsCommandFunctions = 0x026d3e38;
 inline constexpr u64 RayTestGroupFunctions = 0x026d4ec8;
 inline constexpr u64 TaskObjectFunctions = 0x026d54b8;
 inline constexpr u64 UpdateBonesJobFunctions = 0x026d57d8;
+inline constexpr u64 BoundCallFunctions = 0x026d7010; ///< what a callback object calls: one plain function
+inline constexpr u64 NodeCallbackFunctions = 0x026d7060; ///< a callback object that holds the data for its call
 inline constexpr u64 JobRecordFunctions = 0x026d7090;
 inline constexpr u64 ControllerJobFunctions = 0x026d7258;
 inline constexpr u64 ReleaseCommandFunctions = 0x026d7478;
@@ -72,6 +76,10 @@ inline constexpr u64 DebugGroupFunctions = 0x026f0150;
 inline constexpr u64 LightBufferFunctions = 0x026f0170;
 inline constexpr u64 TileLightBufferFunctions = 0x026f0190;
 inline constexpr u64 FileSystemFunctions = 0x026f08d8;
+inline constexpr u64 CollisionCodecFunctions = 0x026f3860;
+inline constexpr u64 CollisionFilterFunctions = 0x026f38a8;
+inline constexpr u64 TriangleGeometryFunctions = 0x026f3b90; ///< a TriangleGeometry
+inline constexpr u64 GameTriangleShapeFunctions = 0x026f3be8; ///< the game's own class of TriangleShape
 inline constexpr u64 VoiceRecordFunctions = 0x026f3fb0;
 inline constexpr u64 VoiceBankRecordFunctions = 0x026f3fd0;
 inline constexpr u64 BankRecordFunctions = 0x026f40b8;

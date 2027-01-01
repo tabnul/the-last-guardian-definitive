@@ -16,8 +16,9 @@
 #include <emmintrin.h>
 #include <nlohmann/json.hpp>
 
-#include "arico/binding/game_image.h"
 #include "arico/device/drawing_thread.h"
+#include "arico/device/guarded_job.h"
+#include "arico/device/particle_constants.h"
 #include "arico/diag/native_framewalk.h"
 #include "arico/diag/native_test_delay.h"
 #include "arico/diag/switch_reader.h"
@@ -51,7 +52,7 @@ struct Taken {
     std::vector<SamplerBinding> samplers;
     std::vector<u32> user_words;
     std::vector<u8> bytes; ///< constants that are not in this frame's ring: the game may write the next values there after the call
-    Vkb::Compute::GivenConstants noted{};
+    ParticleConstants::Given noted{};
 };
 struct Run {
     std::array<Taken, RunLength> jobs;
@@ -184,9 +185,9 @@ void Make(const Taken& job) {
     }
     DispatchState state{.program = job.program};
     state.compute = {.shader = job.shader, .constants = job.constants, .views = job.views, .samplers = job.samplers, .write_views = job.write_views, .user_words = job.user_words};
-    Vkb::Compute::GiveConstants(&job.noted);
+    ParticleConstants::Give(&job.noted);
     (void)Dispatches::Run(*program, state, job.arguments, job.turn);
-    Vkb::Compute::GiveConstants(nullptr);
+    ParticleConstants::Give(nullptr);
 }
 
 Run* Next(u32& seen) {
@@ -224,8 +225,8 @@ void Main() {
         }
         Stream::SinkTo(run->place);
         for (u32 i = 0; i < run->count; ++i) {
-            if (!NativeDraw::GuardedCall([](void* job) { Make(*static_cast<const Taken*>(job)); }, &run->jobs[i])) {
-                Vkb::Compute::GiveConstants(nullptr);
+            if (!RunGuardedJob([](void* job) { Make(*static_cast<const Taken*>(job)); }, &run->jobs[i])) {
+                ParticleConstants::Give(nullptr);
                 faults.fetch_add(1, std::memory_order_relaxed);
             }
         }

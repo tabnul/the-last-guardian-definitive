@@ -950,7 +950,7 @@ T Peek(u64 address) {
     SIZE_T got = 0;
     return ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(address), &value, sizeof(T), &got) != 0 && got == sizeof(T) ? value : T{};
 }
-constexpr u64 LuaRunFrom = Binding::At::ScriptExecute, LuaRunTo = Binding::At::ScriptExecute + 30912; ///< and its size
+constexpr u64 LuaRunFrom = Binding::At::ScriptExecute, LuaRunTo = Binding::At::ScriptExecuteCodeLimit;
 u64 LuaState() {
     const u64 app = Peek<u64>(NativeDraw::ImageBase() + (Binding::At::App - 0x1000000));
     const u64 holder = app != 0 ? Peek<u64>(Peek<u64>(app + 0x40) + 0x20) : 0;

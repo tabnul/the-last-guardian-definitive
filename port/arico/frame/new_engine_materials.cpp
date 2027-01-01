@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // See materials.h.
 
-#include "arico/systems/new_engine/materials.h"
+#include "arico/frame/new_engine_materials.h"
 
 #include <algorithm>
 #include <array>
@@ -13,11 +13,20 @@
 #include <nlohmann/json.hpp>
 
 #include "base/log.h"
+#include "arico/binding/constant_buffer.h"
+#include "arico/binding/counted_object.h"
+#include "arico/binding/game_variables.h"
+#include "arico/binding/gpu_buffers.h"
+#include "arico/binding/graphics_device.h"
+#include "arico/binding/graphics_memory.h"
+#include "arico/binding/material.h"
 #include "arico/binding/native_guest.h"
 #include "arico/binding/native_hooks.h"
+#include "arico/binding/resource_loading.h"
 #include "arico/device/frame_blocks.h"
 
 namespace Core::NewEngine::Materials {
+using namespace Core::Binding;
 using namespace Core::NativeGuest;
 namespace {
 
@@ -29,11 +38,12 @@ inline void Fetch(u64 address) { // (a wrong address does nothing)
 }
 
 // ---- the constants
+constexpr u64 CacheLine = 64;
 constexpr u32 Words = 40;           ///< a constant buffer of a material: 0xa0 bytes
 constexpr u32 Sets = 1024, Ways = 4; ///< kept materials, by their address
 struct Kept {
-    u64 object{};           ///< the material's buffer object (+ 0x38) at the last write
-    u32 index{}, second{};  ///< which of its three buffers (+ 0x440); it has a second part
+    u64 object{};           ///< the material's render_object at the last write
+    u32 index{}, second{};  ///< which of its three buffers (slot_index); it has a second part
     u64 block{};            ///< the memory that buffer was given
     u32 left{};             ///< the picture that used this entry's place in the steady memory last; `steady`: it is used now
     bool steady{};
@@ -69,22 +79,21 @@ bool WorkOut(u64 material, Stand& s) {
     if (!s.ready) {
         s.ready = true;
         for (u32 k = 0; k < 2; ++k) {
-            W<u64>(object + (k == 0 ? 0xc0 : 0x2d0), reinterpret_cast<u64>(s.buffers[k].data()));
-            W<u64>(reinterpret_cast<u64>(s.buffers[k].data()) + 0x30, reinterpret_cast<u64>(s.words[k].data()));
+            W<u64>(object + (k == 0 ? offsetof(RenderObject, slots) : offsetof(RenderObject, second_slots)), reinterpret_cast<u64>(s.buffers[k].data()));
+            W<u64>(reinterpret_cast<u64>(s.buffers[k].data()) + offsetof(MappedBuffer, data), reinterpret_cast<u64>(s.words[k].data()));
         }
     }
-    W<u32>(object + 0x440, 2); // (the writer goes on to the next of three: 0)
-    W<u32>(object + 0x444, 0); // (set when there is a second part)
-    W<u32>(object + 0x448, 0); // (the texture views are not asked for)
+    W<u32>(object + offsetof(RenderObject, slot_index), 2); // (the writer goes on to the next of three: 0)
+    W<u32>(object + offsetof(RenderObject, has_second_slots), 0); // (set when there is a second part)
+    W<u32>(object + offsetof(RenderObject, not_ready), 0); // (the texture views are not asked for)
     reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(Writer())(object, material);
-    return R<u32>(object + 0x444) != 0;
+    return R<u32>(object + offsetof(RenderObject, has_second_slots)) != 0;
 }
 
-// ---- the frame ring (JsDevice_AllocFrameGarlic 0x02476350): + 0 its size, + 4 where the next block goes, + 0x18 its memory
+// ---- the frame ring (JsDevice_AllocFrameGarlic 0x02476350): FrameMemory: its size, where the next block goes, its memory
 u64 ring_memory = 0, ring_size = 0, ring_at = 0; ///< at the start of the pass (one thread: the task's)
-/// The game's picture counter (written by 0x01c57908's loop). Age() knows the age only within one round of the ring: a material not looked at for more pictures than this (not published,
+/// The game's picture counter is At::FrameCounter (written by 0x01c57908's loop). Age() knows the age only within one round of the ring: a material not looked at for more pictures than this (not published,
 /// not live, the part switched off, a pause without this task) is written again whatever its age seems to be
-constexpr u64 PictureCounter = 0x0691f090;
 constexpr u32 LookGap = 4;
 u32 picture = 0; ///< at the start of the pass
 /// The block was given out so many bytes ago; ~0: it is not in the ring
@@ -112,43 +121,43 @@ static_assert(u64{Sets} * Ways * 2 * 0x100 == 2ull << 20);
 
 /// The buffer (first or second part) the object's index names, and the memory its descriptor points at
 u64 BufferAt(u64 object, u32 part, u32 index) {
-    return R<u64>(object + (part == 0 ? 0xc0 : 0x2d0) + u64{index} * 0xb0);
+    return R<u64>(object + (part == 0 ? offsetof(RenderObject, slots) : offsetof(RenderObject, second_slots)) + u64{index} * sizeof(ConstantSlot));
 }
 u64 BlockOf(u64 buffer) {
-    return static_cast<u64>(R<u32>(buffer + 0x60)) | static_cast<u64>(R<u32>(buffer + 0x64) & 0xfffu) << 32;
+    return static_cast<u64>(R<u32>(buffer + offsetof(ConstantBuffer, address_low))) | static_cast<u64>(R<u32>(buffer + offsetof(ConstantBuffer, address_high)) & 0xfffu) << 32;
 }
 
 /// MaterialDefinition_RefreshIfDirty (0x01d5ddf0) would find nothing to do and answer 0
 bool Settled(u64 material) {
-    if (R<u32>(material + 0x16c) == 0xffffffffu || R<u32>(material + 0x20) != 0 || R<u32>(material + 0x168) == 0) {
+    if (R<u32>(material + offsetof(Material, list_index)) == 0xffffffffu || R<u32>(material + offsetof(Material, changed)) != 0 || R<u32>(material + offsetof(Material, refreshed)) == 0) {
         return false;
     }
-    const u64 second = R<u64>(material + 0x40);
+    const u64 second = R<u64>(material + offsetof(Material, second_part));
     if (second == 0) {
         return true;
     }
-    const u64 inner = R<u64>(second + 0x58);
-    return R<u32>(second + 0x20) == 0 && (inner == 0 || R<u32>(inner + 0x20) == 0);
+    const u64 inner = R<u64>(second + offsetof(MaterialSecondPart, in_use));
+    return R<u32>(second + offsetof(MaterialSecondPart, changed)) == 0 && (inner == 0 || R<u32>(inner + offsetof(MaterialSecondPart, changed)) == 0);
 }
 
 // ---- the walk
-/// The registry's recursive lock: + 0x90 mutex, + 0x98 owner, + 0xa0 depth
+/// The registry's recursive lock (ResourceTable::lock)
 class Hold {
 public:
     explicit Hold(u64 registry_) : registry{registry_} {
         const u64 self = CallA(Binding::At::ThreadSelf);
-        if (R<u64>(registry + 0x98) != self) {
-            CallA(Binding::At::MutexLock, registry + 0x90);
-            W<u64>(registry + 0x98, self);
+        if (R<u64>(registry + offsetof(ResourceTable, lock.holder)) != self) {
+            CallA(Binding::At::MutexLock, registry + offsetof(ResourceTable, lock.mutex));
+            W<u64>(registry + offsetof(ResourceTable, lock.holder), self);
         }
-        W<s32>(registry + 0xa0, R<s32>(registry + 0xa0) + 1);
+        W<s32>(registry + offsetof(ResourceTable, lock.depth), R<s32>(registry + offsetof(ResourceTable, lock.depth)) + 1);
     }
     ~Hold() {
-        const s32 depth = R<s32>(registry + 0xa0) - 1;
-        W<s32>(registry + 0xa0, depth);
+        const s32 depth = R<s32>(registry + offsetof(ResourceTable, lock.depth)) - 1;
+        W<s32>(registry + offsetof(ResourceTable, lock.depth), depth);
         if (depth == 0) {
-            W<u64>(registry + 0x98, 0);
-            CallA(Binding::At::MutexUnlock, registry + 0x90);
+            W<u64>(registry + offsetof(ResourceTable, lock.holder), 0);
+            CallA(Binding::At::MutexUnlock, registry + offsetof(ResourceTable, lock.mutex));
         }
     }
     Hold(const Hold&) = delete;
@@ -167,44 +176,44 @@ void Each(u64 registry, void (*call)(u64, const float*), const float* step) {
     thread_local std::vector<u64> objects;
     objects.clear();
     const Hold hold{registry};
-    // the chains of the table: + 0x60 the heads, + 0x68 their number; a link: + 8 the object, + 0x10 the next one
-    const u64 heads = R<u64>(registry + 0x60);
-    const u32 count = R<u32>(registry + 0x68);
+    // the chains of the ResourceTable, each a row of ResourceTableLink
+    const u64 heads = R<u64>(registry + offsetof(ResourceTable, chain_heads));
+    const u32 count = R<u32>(registry + offsetof(ResourceTable, chain_count));
     for (u32 i = 0; i < count; ++i) {
         if (i + 8 < count) {
             Fetch(R<u64>(heads + 8ull * (i + 8)));
         }
-        for (u64 link = R<u64>(heads + 8ull * i); link != 0; link = R<u64>(link + 0x10)) {
-            objects.push_back(R<u64>(link + 8));
+        for (u64 link = R<u64>(heads + 8ull * i); link != 0; link = R<u64>(link + offsetof(ResourceTableLink, next))) {
+            objects.push_back(R<u64>(link + offsetof(ResourceTableLink, object)));
         }
     }
     const size_t n = objects.size();
-    const u64 table = Global(Binding::At::NameTable) + 0x18; // (by the number at + 0xc: the published object of that number)
-    const bool sees_all = (R<u8>(GuestTcb() - 0x38) & 1) == 1;
+    const u64 table = Global(Binding::At::NameTable) + offsetof(NameEntry, object); // (by the object's name_id: the published object of that name)
+    const bool sees_all = ThreadLoads();
     for (size_t i = 0; i < n; ++i) {
         if (i + 20 < n) {
             Fetch(objects[i + 20]);
         }
         if (i + 12 < n) {
             const u64 next = objects[i + 12];
-            Fetch(table + 0x20ull * R<u32>(next + 0xc));
-            for (u64 line = 0x40; line < 0x200; line += 0x40) {
+            Fetch(table + sizeof(NameEntry) * R<u32>(next + offsetof(CountedObject, name_id)));
+            for (u64 line = CacheLine; line < sizeof(Material); line += CacheLine) {
                 Fetch(next + line);
             }
             Fetch(reinterpret_cast<u64>(&T().keys[SetOf(next)]));
         }
         if (i + 6 < n) {
             const u64 next = objects[i + 6];
-            Fetch(R<u64>(next + 0x38) + 0x440);
-            Fetch(R<u64>(next + 0x40) + 0x20);
+            Fetch(R<u64>(next + offsetof(Material, render_object)) + offsetof(RenderObject, slot_index));
+            Fetch(R<u64>(next + offsetof(Material, second_part)) + offsetof(MaterialSecondPart, changed));
         }
         const u64 object = objects[i];
-        const u64 published = R<u64>(table + 0x20ull * R<u32>(object + 0xc));
-        if (published == 0 || ((R<u8>(published + 0x16) & 4) == 0 && !sees_all)) {
+        const u64 published = R<u64>(table + sizeof(NameEntry) * R<u32>(object + offsetof(CountedObject, name_id)));
+        if (published == 0 || ((R<u8>(published + offsetof(CountedObject, state_bits)) & 4) == 0 && !sees_all)) {
             continue;
         }
-        if (R<u32>(object + 8) != 0xdeadc0deu) {
-            std::atomic_ref<u32>(*reinterpret_cast<u32*>(object + 8)).fetch_add(1);
+        if (R<u32>(object + offsetof(CountedObject, references)) != 0xdeadc0deu) {
+            std::atomic_ref<u32>(*reinterpret_cast<u32*>(object + offsetof(CountedObject, references))).fetch_add(1);
         }
         call(object, step);
         Release(object);
@@ -214,12 +223,12 @@ void Each(u64 registry, void (*call)(u64, const float*), const float* step) {
 
 void Begin() {
     c_passes.fetch_add(1, std::memory_order_relaxed);
-    picture = R<u32>(Global(PictureCounter));
-    const u64 system = R<u64>(Global(0x06b03558));
-    const u64 allocator = system != 0 ? R<u64>(system + 0x10238) : 0;
+    picture = R<u32>(Global(Binding::At::FrameCounter));
+    const u64 system = R<u64>(Global(Binding::At::GraphicsLibraryDevice));
+    const u64 allocator = system != 0 ? R<u64>(system + offsetof(GraphicsDevice, frame_memory)) : 0;
     ring_size = allocator != 0 ? R<u32>(allocator) : 0;
-    ring_at = allocator != 0 ? R<u32>(allocator + 4) : 0;
-    ring_memory = allocator != 0 ? R<u64>(allocator + 0x18) : 0;
+    ring_at = allocator != 0 ? R<u32>(allocator + offsetof(FrameMemory, write_offset)) : 0;
+    ring_memory = allocator != 0 ? R<u64>(allocator + offsetof(FrameMemory, memory)) : 0;
     u64 bytes = 0;
     if (!Core::NativeDraw::SteadyConstants(steady_memory, bytes)) {
         steady_memory = 0;
@@ -227,8 +236,8 @@ void Begin() {
 }
 
 bool Unchanged(u64 material) {
-    const u64 object = R<u64>(material + 0x38);
-    if (Writer() == 0 || object == 0 || !Settled(material) || R<u32>(object + 0x448) != 0) {
+    const u64 object = R<u64>(material + offsetof(Material, render_object));
+    if (Writer() == 0 || object == 0 || !Settled(material) || R<u32>(object + offsetof(RenderObject, not_ready)) != 0) {
         c_open.fetch_add(1, std::memory_order_relaxed); // (changed, new, or its texture views have to be made: the whole of the game's way)
         return false;
     }
@@ -241,7 +250,7 @@ bool Unchanged(u64 material) {
             continue;
         }
         Kept& k = table.kept[set][way];
-        if (k.object != object || k.index != R<u32>(object + 0x440) || (k.second != 0) != second) {
+        if (k.object != object || k.index != R<u32>(object + offsetof(RenderObject, slot_index)) || (k.second != 0) != second) {
             c_moved.fetch_add(1, std::memory_order_relaxed); // (written by somebody else since: another part of the game makes these buffers too)
             return false;
         }
@@ -260,13 +269,13 @@ bool Unchanged(u64 material) {
                 return false;
             }
             // it has not changed since its block was given out: into the memory that stays, the buffer renamed as the game's UpdateSubresource does it
-            const u64 system = R<u64>(Global(0x06b03558));
+            const u64 system = R<u64>(Global(Binding::At::GraphicsLibraryDevice));
             for (u32 part = 0; part < (second ? 2u : 1u); ++part) {
                 const u64 buffer = BufferAt(object, part, k.index), place = PlaceOf(set, way, part);
                 std::memcpy(reinterpret_cast<void*>(place), words[part].data(), sizeof(words[part]));
-                W<u32>(buffer + 0x60, static_cast<u32>(place));
-                W<u32>(buffer + 0x64, (static_cast<u32>(place >> 32) & 0xfffu) | 0x100000u);
-                W<u64>(buffer + 0x160, std::atomic_ref<u64>(*reinterpret_cast<u64*>(system + 0x302a0)).fetch_add(1));
+                W<u32>(buffer + offsetof(ConstantBuffer, address_low), static_cast<u32>(place));
+                W<u32>(buffer + offsetof(ConstantBuffer, address_high), (static_cast<u32>(place >> 32) & 0xfffu) | 0x100000u);
+                W<u64>(buffer + offsetof(ConstantBuffer, version), std::atomic_ref<u64>(*reinterpret_cast<u64*>(system + offsetof(GraphicsDevice, constant_buffer_version))).fetch_add(1));
             }
             k.block = PlaceOf(set, way, 0), k.steady = true;
             c_settled.fetch_add(1, std::memory_order_relaxed);
@@ -307,14 +316,14 @@ void Written(u64 material) {
     if (Kept& k = table.kept[set][way]; k.steady) { // (whoever had this place: pictures on their way still read it)
         k.steady = false, k.left = picture;
     }
-    const u64 object = R<u64>(material + 0x38);
-    if (Writer() == 0 || object == 0 || R<u32>(object + 0x448) != 0) {
+    const u64 object = R<u64>(material + offsetof(Material, render_object));
+    if (Writer() == 0 || object == 0 || R<u32>(object + offsetof(RenderObject, not_ready)) != 0) {
         return;
     }
-    const u64 other = R<u64>(material + 0x40);
-    const bool second = other != 0 && R<u64>(other + 0x58) != 0;
+    const u64 other = R<u64>(material + offsetof(Material, second_part));
+    const bool second = other != 0 && R<u64>(other + offsetof(MaterialSecondPart, in_use)) != 0;
     Kept& k = table.kept[set][way];
-    k.object = object, k.index = R<u32>(object + 0x440), k.second = second ? 1 : 0;
+    k.object = object, k.index = R<u32>(object + offsetof(RenderObject, slot_index)), k.second = second ? 1 : 0;
     if (k.index > 2) {
         return;
     }
@@ -324,10 +333,10 @@ void Written(u64 material) {
     }
     k.block = BlockOf(buffer);
     k.frame = picture;
-    // what the game wrote just now, from its own memory (buffer + 0x30): that is what the card gets, whatever changed since
+    // what the game wrote just now, from its own memory (MappedBuffer::data): that is what the card gets, whatever changed since
     for (u32 part = 0; part < (second ? 2u : 1u); ++part) {
         const u64 at = part == 0 ? buffer : BufferAt(object, 1, k.index);
-        const u64 memory = at != 0 ? R<u64>(at + 0x30) : 0;
+        const u64 memory = at != 0 ? R<u64>(at + offsetof(MappedBuffer, data)) : 0;
         if (memory == 0) {
             return;
         }

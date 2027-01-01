@@ -9,7 +9,7 @@
 #include "arico/binding/game_addresses.h"
 #include "arico/binding/game_image.h"
 #include "arico/device/device.h"
-#include "arico/tracker/native_vkb.h"
+#include "arico/device/job_queue.h"
 
 namespace Core::NativeDraw {
 
@@ -33,7 +33,7 @@ void Copy(u64 destination, u64 source, u64 bytes) {
 void TakeNow() {
     std::vector<MapCopy> copies;
     copies.swap(t_map_copies);
-    const Core::Vkb::QueueScope queue_scope{Core::Vkb::GraphicsQueue};
+    const Device::QueueScope queue_scope{Device::GraphicsQueue.value};
     for (const MapCopy& c : copies) {
         Copy(c.destination, c.source, c.bytes);
     }
@@ -50,8 +50,8 @@ bool KeepMapCopy(u64 destination, u64 source, u64 bytes, u64 ret) {
     }
     if (render_thread.load(std::memory_order_relaxed) != ThisThread()) {
         // a thread that is not the game's render thread may never make another call: its copies go at once and wait for the game's submit
-        const Core::Vkb::LateDataScope late;
-        const Core::Vkb::QueueScope queue_scope{Core::Vkb::GraphicsQueue};
+        const Device::LateDataScope late;
+        const Device::QueueScope queue_scope{Device::GraphicsQueue.value};
         c_map_copies_other_thread.fetch_add(1, std::memory_order_relaxed);
         Copy(destination, source, bytes);
         return true;

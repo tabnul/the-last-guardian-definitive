@@ -319,7 +319,7 @@ struct Portions {
         }
     }
     static u64 PS4_SYSV_ABI Help(u64 payload) {
-        auto* p = R<Portions*>(payload + 0x10);
+        auto* p = R<Portions*>(payload + (offsetof(RangeJob, holder) - offsetof(JobRecord, payload_functions)));
         p->Work([p](u32 lo, u32 hi) { // the game's own job on one portion; it counts itself as finished
             struct alignas(8) {
                 u64 vtable, zero, holder, array;
@@ -429,17 +429,17 @@ void BeginPhase0(u64 p) {
             const u32 first = R<u32>(lists[0] + offsetof(GameArray, count)), joints = R<u32>(lists[1] + offsetof(GameArray, count));
             const u64 second = reinterpret_cast<u64>(&ctx) + offsetof(WithManager, step);
             Share(first + joints, 1, [&](u32 lo, u32 hi) {
-                TellEach(lists[0], 0x30, with_step, lo, std::min(hi, first));
-                TellEach(lists[1], 0x30, with_step, std::max(lo, first) - first, std::max(hi, first) - first);
+                TellEach(lists[0], u32{offsetof(SteppedBodyFunctions, step_begins)}, with_step, lo, std::min(hi, first));
+                TellEach(lists[1], u32{offsetof(SteppedBodyFunctions, step_begins)}, with_step, std::max(lo, first) - first, std::max(hi, first) - first);
             });
-            Share(first, 1, [&](u32 lo, u32 hi) { TellEach(lists[0], 0x38, second, lo, hi); });
-            Share(joints, 1, [&](u32 lo, u32 hi) { TellEach(lists[1], 0x38, second, lo, hi); });
+            Share(first, 1, [&](u32 lo, u32 hi) { TellEach(lists[0], u32{offsetof(SteppedBodyFunctions, step_begins_second)}, second, lo, hi); });
+            Share(joints, 1, [&](u32 lo, u32 hi) { TellEach(lists[1], u32{offsetof(SteppedBodyFunctions, step_begins_second)}, second, lo, hi); });
         } else if (Sliced()) { // (the same four walks, each in portions; one after the other as in the game)
             for (const u64 list : lists) {
-                Spread(At::TellStepJob, At::TellStepJobFunctions, reinterpret_cast<u64>(&with_step), list, R<u32>(list + offsetof(GameArray, count)), [&](u32 lo, u32 hi) { TellEach(list, 0x30, with_step, lo, hi); });
+                Spread(At::TellStepJob, At::TellStepJobFunctions, reinterpret_cast<u64>(&with_step), list, R<u32>(list + offsetof(GameArray, count)), [&](u32 lo, u32 hi) { TellEach(list, u32{offsetof(SteppedBodyFunctions, step_begins)}, with_step, lo, hi); });
             }
             for (const u64 list : lists) {
-                Spread(At::TellStepContextJob, At::TellStepContextJobFunctions, reinterpret_cast<u64>(&ctx), list, R<u32>(list + offsetof(GameArray, count)), [&](u32 lo, u32 hi) { TellEach(list, 0x38, reinterpret_cast<u64>(&ctx) + offsetof(WithManager, step), lo, hi); });
+                Spread(At::TellStepContextJob, At::TellStepContextJobFunctions, reinterpret_cast<u64>(&ctx), list, R<u32>(list + offsetof(GameArray, count)), [&](u32 lo, u32 hi) { TellEach(list, u32{offsetof(SteppedBodyFunctions, step_begins_second)}, reinterpret_cast<u64>(&ctx) + offsetof(WithManager, step), lo, hi); });
             }
         } else {
             CallA(At::TellPhysicsStep, reinterpret_cast<u64>(&with_step), lists[0]);
@@ -475,7 +475,7 @@ void EndPhase0(u64 p) {
                 tell(i);
             }
         } else if (BodiesOurs() || Sliced()) {
-            Spread(At::WorldStepJob, At::WorldStepJobFunctions, reinterpret_cast<u64>(&ctx), list, n, [&](u32 lo, u32 hi) { TellEach(list, 0x40, step_copy, lo, hi); });
+            Spread(At::WorldStepJob, At::WorldStepJobFunctions, reinterpret_cast<u64>(&ctx), list, n, [&](u32 lo, u32 hi) { TellEach(list, u32{offsetof(SteppedBodyFunctions, step_told)}, step_copy, lo, hi); });
         } else {
             const u32 fifth = n / 5;
             const u32 four = static_cast<u32>((u64{n} * 0xcccccccdull) >> 32) & 0xfffffffcu;

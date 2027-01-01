@@ -13,6 +13,7 @@
 #include <nlohmann/json_fwd.hpp>
 #include "base/types.h"
 #include "arico/device/frame_stream.h"
+#include "arico/device/job_queue.h"
 #include "arico/vk/vk_common.h"
 
 namespace Core::Vk {
@@ -22,11 +23,6 @@ class Context;
 /// V3b of the engine-to-Vulkan backend: the frame's command stream. The engine's work calls record into one command buffer (in the order the game makes them); a graphics submit
 /// submits it to the graphics queue with the next value of our timeline. What must wait for the GPU (the queue's fences and interrupts, the flip) runs on the submitting thread
 /// once the timeline has passed the frame's value.
-namespace Core::Vkb {
-/// Issue 74: the game queue of the jobs this thread makes now (native_vkb.h: QueueScope)
-[[nodiscard]] u8 CurrentQueue();
-bool LateDataNow(); ///< (native_vkb.h: LateDataScope)
-} // namespace Core::Vkb
 
 namespace Core::Vkb::Stream {
 
@@ -74,10 +70,10 @@ struct Job {
     u32 weight{1}; ///< G2: the jobs it stands for in the submission split (a batch: its draws)
     bool past_runners{false}; ///< an unlocked job that touches nothing a pass still being prepared needs: it does not wait for the runners (the go for the physics question)
     bool splice{false}; ///< P1 (parallel passes): a Splice placeholder (the resolver waits for its jobs and handles them in its place)
-    /// issue 74: the game queue the job belongs to: the one of the hook it is made in (Core::Vkb::CurrentQueue(); a draw batch: its first draw's). 0xff NoQueue: none.
+    /// issue 74: the game queue the job belongs to: the one of the hook it is made in (Core::Device::CurrentQueue(); a draw batch: its first draw's). 0xff NoQueue: none.
     /// Uploads and unlocked jobs are set to NoQueue where they are enqueued.
-    bool late_data{Core::Vkb::LateDataNow()}; ///< the game may still write what it reads: it waits for the game's submit
-    u8 queue{Core::Vkb::CurrentQueue()};
+    bool late_data{Core::Device::LateDataNow()}; ///< the game may still write what it reads: it waits for the game's submit
+    u8 queue{Core::Device::CurrentQueue()};
     u8 mark{}; ///< issue 74: 0 work; 1 the queue signals a label here, 2 the queue waits for a label here (NoteSignal / NoteWait: no GPU work)
     std::vector<Transition> transitions;
     /// issue 111: buffer copies its Prepare asked for (CopyInStream): recorded in the stream in front of the job

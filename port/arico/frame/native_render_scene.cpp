@@ -269,7 +269,7 @@
 #include "arico/binding/game_addresses.h"
 #include "platform/native_intrin.h"
 #include "arico/diag/trims.h"
-#include "arico/vk/native_vkb_compute.h"
+#include "arico/device/particle_constants.h"
 // the engine computes in plain float multiplies and adds (no fused multiply-add): keep ours the same, bit for bit
 #pragma clang fp contract(off)
 #include <immintrin.h>
@@ -2193,8 +2193,8 @@ void NoteSameAsBefore(u64 buffer, u64 source) {
 bool ConstantsDirect(u64 ctx, u64 buffer, u64 source) {
     if (buffer == 0 || Vcall(ctx, offsetof(ContextFunctions, update_buffer)) != Global(At::ComputeUpdateSubresource) || R<u32>(buffer + offsetof(ConstantBuffer, usage)) != 1 ||
         (R<u8>(buffer + offsetof(ConstantBuffer, access_flags)) & 4) == 0 ||
-        R<u8>(ctx + 0x2310) == 0) {
-        return false; // (without + 0x2310 the block is taken inside the command buffer: the engine's)
+        R<u8>(ctx + offsetof(AsyncContext, constants_in_frame_memory)) == 0) {
+        return false; // (without constants_in_frame_memory the block is taken inside the command buffer: the engine's)
     }
     const u32 size = R<u32>(buffer + offsetof(ConstantBuffer, byte_count));
     if (size == 0 || size >= 4096) {
@@ -2264,7 +2264,7 @@ void UpdateBuffer(u64 ctx, u64 buffer, u64 source) {
     if (!Core::Trims::On(Core::Trims::DirectConstants) || !PlainConstantsWrite(ctx, buffer, source)) {
         reinterpret_cast<Update7>(Vcall(ctx, offsetof(ContextFunctions, update_buffer)))(ctx, buffer, 0, 0, source, 0, 0);
     }
-    Core::Vkb::Compute::NoteConstants(buffer, source);
+    Core::Device::ParticleConstants::Note(buffer, source);
 }
 /// An engine growable array {ptr, u32 count, u32 capacity, u32 allocator id} of 8-byte items: append `value` with the engine's growth (count + count / 2 + 1, the step at
 /// most 0x80000, at most 0x1fffffff items) through its allocator table Allocators (virtual + 0x20 alloc, + 0x28 realloc; a block's allocator id at block - 0x10 >> 16).

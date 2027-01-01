@@ -6,6 +6,7 @@
 #pragma once
 
 #include <immintrin.h>
+#include "arico/binding/animation.h"
 #include "base/types.h"
 
 namespace Core::NewEngine::AnimWork::Pose {
@@ -167,10 +168,10 @@ struct Joint {
     float* out;
 };
 ANIM_INLINE u32 Flags(const float* element) {
-    return *reinterpret_cast<const u32*>(element + 12);
+    return *reinterpret_cast<const u32*>(element + offsetof(Binding::PoseBone, state) / sizeof(float));
 }
 ANIM_INLINE float* Element(u64 pose, u32 i) {
-    return reinterpret_cast<float*>(pose + 0x10 + 0x40ull * i);
+    return reinterpret_cast<float*>(pose + offsetof(Binding::Pose, bones) + sizeof(Binding::PoseBone) * i);
 }
 
 /// 0x01caba40 for joint(s) i: out = a + b * w. Returns false (nothing done) when two joints do not have the same channels
@@ -217,7 +218,7 @@ ANIM_INLINE bool Additive(u64 out_pose, u64 a_pose, u64 b_pose, u64 ref_pose, fl
         O::store(out, 8, O::template blend<8>(O::mul(s, sa), sa));
     }
     for (u32 k = 0; k < O::Joints; ++k) {
-        *reinterpret_cast<u32*>(out[k] + 12) = fa[k] | fb[k];
+        *reinterpret_cast<u32*>(out[k] + offsetof(Binding::PoseBone, state) / sizeof(float)) = fa[k] | fb[k];
     }
     return true;
 }
@@ -264,7 +265,7 @@ ANIM_INLINE bool Difference(u64 out_pose, u64 v_pose, u64 b_pose, u64 ref_pose, 
         O::store(out, 8, O::template blend<8>(s, one));
     }
     for (u32 k = 0; k < O::Joints; ++k) {
-        *reinterpret_cast<u32*>(out[k] + 12) = fv[k];
+        *reinterpret_cast<u32*>(out[k] + offsetof(Binding::PoseBone, state) / sizeof(float)) = fv[k];
     }
     return true;
 }
@@ -327,7 +328,7 @@ ANIM_INLINE bool Mix(u64 out_pose, u64 a_pose, u64 b_pose, u64 ref_pose, const f
         O::store(out, 8, O::template blend<8>(lerp(from, O::load(pb, 8)), from));
     }
     for (u32 k = 0; k < O::Joints; ++k) {
-        *reinterpret_cast<u32*>(out[k] + 12) = fa[k] | fb[k];
+        *reinterpret_cast<u32*>(out[k] + offsetof(Binding::PoseBone, state) / sizeof(float)) = fa[k] | fb[k];
     }
     return true;
 }

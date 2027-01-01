@@ -7,19 +7,17 @@
 //   - ours are only the usual ways of the usual commands (a field that is there, two numbers, a script function with a fixed list of arguments ...);
 //   - everything else, each command for itself, is done by the game's own code: a copy of its loop (30 KB) whose head does not fetch the next command but comes back here. So errors, the machine's
 //     rewriting of its commands, garbage steps, varargs, metamethods in functions are the game's;
-//   - what lies in memory between two commands is what the game's loop would have left there; only its statistics of the clock (global part + 0x4a8 to + 0x4ef, a page nobody opens) are not kept;
+//   - what lies in memory between two commands is what the game's loop would have left there; only its statistics of the clock (ScriptGlobals::profile_level and the fields behind it, a page nobody opens) are not kept;
 //   - who may ask which command runs (an error's text, a function of the game) finds it: it is written down before every call out of here.
 // What is not a plain run of commands:
-//   - a debugger or the profiler (global part + 0x498, + 0x4a0): looked at when the loop is entered; then the game's loop runs, as with the part off. One attached in the middle of a script is
+//   - a debugger or the profiler (ScriptGlobals::debug_hook, profiler): looked at when the loop is entered; then the game's loop runs, as with the part off. One attached in the middle of a script is
 //     noticed at the next call into the machine. The game's other two loops (0x024b07f0, 0x024b6a10, for hooks) are not touched.
 //   - a coroutine has a state of its own, and going on with it enters the loop again. When it rests, the function of the game that says so returns a negative number: the loop leaves with it, as
 //     the game's does; its place is in its call record, not in our frame, so either loop can go on with it.
 //   - an error inside a function of the game (or in the copy) jumps to whoever wants to catch it and never comes back: our frame is just dropped. It holds nothing to give back (no lock, no memory).
 //
 // A command: bits 0-7 A, 8-16 C (bit 16: a constant), 17-24 B (bit 25, the lowest of the command's number, in the "BK" forms: a constant), 25-31 which. A value: type (32 bits, the low four count), then
-// 64 bits. A table: + 0x10 its metatable, + 0x18 a stamp, + 0x1c mask, + 0x20 entries (32 bytes: key, value; the links lie below, backwards), + 0x28 list, + 0x30 its length.
-// The state: + 0x10 global part, + 0x20 end of the call records, + 0x28 the running one, + 0x30 the command (for error texts), + 0x48 top, + 0x50 registers, + 0x58 the stack's end, + 0x68 open upvalues,
-// + 0x98 depth of C calls. A call record: the caller's registers, its next command, + 0x10, + 0x12 further arguments, + 0x14 results wanted.
+// 64 bits. The records of the machine (state, global part, table, function, call record) are in arico/binding/script.h.
 
 #include "arico/systems/new_engine/script_machine.h"
 
@@ -37,21 +35,28 @@
 #include <immintrin.h>
 #include <nlohmann/json.hpp>
 
+#include "arico/binding/cpu_patches.h"
+#include "arico/binding/game_constants.h"
+#include "arico/binding/game_function_tables.h"
+#include "arico/binding/game_functions.h"
+#include "arico/binding/game_variables.h"
 #include "arico/binding/native_guest.h"
 #include "arico/binding/native_hooks.h"
-#include "arico/binding/cpu_patches.h"
+#include "arico/binding/script.h"
+#include "arico/binding/script_clock_reads.h"
 
 namespace Core::NewEngine::Machine {
 namespace {
 using namespace Core::NativeGuest;
+namespace At = Core::Binding::At;
+using Core::Binding::ScriptCallRecord, Core::Binding::ScriptClosure, Core::Binding::ScriptEntry, Core::Binding::ScriptGameFunction, Core::Binding::ScriptGlobals,
+    Core::Binding::ScriptString, Core::Binding::ScriptTable, Core::Binding::ScriptUpvalue, Core::Binding::ScriptValue, Core::Binding::ScriptVm, Core::Binding::ScriptVmHead;
 
-constexpr u64 Loop = 0x024a8e80, LoopBytes = 0x7970, Head = 0x024a8fd0, Fetch = 0x024a9073, TableOfCommands = 0x0253afb0, TableAddress = 0x024a90ab + 3;
+constexpr u64 Loop = At::ScriptExecute, LoopBytes = 0x7970, Head = At::ScriptExecuteHead, Fetch = At::ScriptExecuteFetch, TableOfCommands = At::ScriptExecuteCommandTable,
+              TableAddress = At::ScriptExecuteTableDistance;
 constexpr u32 Commands = 92, Kinds = 128;
 constexpr u16 Places[] = {
 #include "arico/systems/new_engine/script_machine_places.inc"
-};
-constexpr u32 Clocks[] = {
-#include "arico/systems/new_engine/scripts_clocks.inc"
 };
 constexpr const char* Names[Commands] = {
     "GETFIELD", "TEST", "CALL_I", "CALL_C", "EQ", "EQ_BK", "GETGLOBAL", "MOVE", "SELF", "RETURN", "GETTABLE_S", "GETTABLE_N", "GETTABLE", "LOADBOOL", "TFORLOOP", "SETFIELD", "SETTABLE_S", "SETTABLE_S_BK",
@@ -103,7 +108,7 @@ struct Place {
     u64 address;
     u32 narrow; ///< which of the arguments are 32 bits
 };
-constexpr Place AskedPlaces[Askeds] = {{0x01e9c780, 1 << 1 | 1 << 3 | 1 << 6}, {0x01e9cd90, 1 << 1 | 1 << 3 | 1 << 6}, {0x01e85760, 0}, {0x01e9f080, 1 << 1}};
+constexpr Place AskedPlaces[Askeds] = {{At::ScriptFieldOfClass, 1 << 1 | 1 << 3 | 1 << 6}, {At::ScriptFieldOfObject, 1 << 1 | 1 << 3 | 1 << 6}, {At::ScriptSetText, 0}, {At::ScriptSetTextClass, 1 << 1}};
 std::array<u64, Askeds> asked{};                    ///< the functions
 std::array<std::atomic<u64>, Askeds> asked_by_copy; ///< where the copy goes for them: there, or the check's way there
 LengthFn table_length = nullptr;
@@ -122,7 +127,7 @@ bool MakeCopy() {
     const u64 from = Global(Loop);
     std::vector<u8> code(LoopBytes);
     std::memcpy(code.data(), reinterpret_cast<const void*>(from), LoopBytes);
-    const u64 guard = R<u64>(Global(0x02700698));
+    const u64 guard = R<u64>(Global(At::FinishReturnValue));
     OneFn entry = nullptr;
     const bool made = EmitInTrampolineArea(reinterpret_cast<const void*>(from), [&](Xbyak::CodeGenerator& c) {
         using namespace Xbyak::util;
@@ -140,8 +145,8 @@ bool MakeCopy() {
             std::memcpy(&distance, &code[place], 4);
             s64 there = distance + static_cast<s64>(from) - static_cast<s64>(reinterpret_cast<u64>(copy));
             for (u32 i = 0; i < Askeds; ++i) {
-                if (code[place - 1] == 0xe8 && from + place + 4 + distance == asked[i]) {
-                    there = static_cast<s64>(reinterpret_cast<u64>(ways[i])) - static_cast<s64>(reinterpret_cast<u64>(copy) + place + 4);
+                if (code[place - 1] == 0xe8 && from + place + sizeof(distance) + distance == asked[i]) {
+                    there = static_cast<s64>(reinterpret_cast<u64>(ways[i])) - static_cast<s64>(reinterpret_cast<u64>(copy) + place + sizeof(distance));
                     break;
                 }
             }
@@ -151,7 +156,7 @@ bool MakeCopy() {
             }
             std::memcpy(&code[place], &distance, 4);
         }
-        for (const u32 clock : Clocks) { // read for a statistics page nobody opens (see scripts.cpp)
+        for (const u32 clock : At::ScriptStatisticClockReads) { // read for a statistics page nobody opens (see scripts.cpp)
             if (clock >= Loop && clock < Loop + LoopBytes) {
                 code[clock - Loop] = 0x66, code[clock - Loop + 1] = 0x90;
             }
@@ -210,7 +215,7 @@ bool MakeCopy() {
         c.mov(ptr[rbp - 0x30], rax);
         c.mov(r11, ptr[rdi + offsetof(One, state)]);
         c.mov(ptr[rbp - 0xb0], r11);
-        c.lea(rax, ptr[r11 + 0x18]);
+        c.lea(rax, ptr[r11 + offsetof(ScriptVm, calls_memory)]);
         c.mov(ptr[rbp - 0xe8], rax);
         c.mov(rax, ptr[rdi + offsetof(One, depth)]);
         c.mov(dword[rbp - 0xec], eax);
@@ -222,11 +227,11 @@ bool MakeCopy() {
         c.mov(ptr[rbp - 0xa8], rax);
         c.mov(rax, ptr[rdi + offsetof(One, last_value)]);
         c.mov(ptr[rbp - 0xb8], rax);
-        c.mov(r8, ptr[r11 + 0x50]);
+        c.mov(r8, ptr[r11 + offsetof(ScriptVm, stack_base)]);
         c.mov(ptr[rbp - 0x68], r8);
-        c.mov(rax, ptr[r8 - 8]);
+        c.mov(rax, ptr[r8 - (sizeof(ScriptValue) - offsetof(ScriptValue, value))]); // (the running function: the value below the registers)
         c.mov(ptr[rbp - 0x98], rax);
-        c.mov(rax, ptr[rax + 0x21]);
+        c.mov(rax, ptr[rax + offsetof(ScriptClosure, constants)]);
         c.mov(ptr[rbp - 0xa0], rax);
         c.mov(r13, ptr[rdi + offsetof(One, pc)]);
         c.xor_(r15d, r15d);
@@ -274,48 +279,48 @@ MACHINE_INLINE void Got(Value* to, u32 type, u64 v) {
     if (Is(type) == Table) {
         Look(v);
     } else if (Is(type) == ScriptFunction) {
-        Look(R<u64>(v + 0x29)), Look(R<u64>(v + 0x21));
+        Look(R<u64>(v + offsetof(ScriptClosure, code))), Look(R<u64>(v + offsetof(ScriptClosure, constants)));
     }
     Put(to, type, v);
 }
 /// The entry of a key in a table's named part; 0: none
 MACHINE_INLINE u64 Find(u64 table, u32 type, u64 key) {
-    const u64 first = R<u64>(table + 0x20);
+    const u64 first = R<u64>(table + offsetof(ScriptTable, entries));
     if (!USUAL(first != 0)) {
         return 0;
     }
-    u64 at = first + (((key >> 5 ^ key >> 8 ^ key) & R<u32>(table + 0x1c)) << 5);
-    while (!USUAL(R<u64>(at + 8) == key && Is(R<u32>(at) ^ type) == 0)) {
-        at = R<u64>(first - 8 - ((at - first) >> 2));
+    u64 at = first + (((key >> 5 ^ key >> 8 ^ key) & R<u32>(table + offsetof(ScriptTable, mask))) * sizeof(ScriptEntry));
+    while (!USUAL(R<u64>(at + offsetof(ScriptEntry, key.value)) == key && Is(R<u32>(at) ^ type) == 0)) {
+        at = R<u64>(first - sizeof(u64) - ((at - first) >> 2));
         if (at == 0) {
             return 0;
         }
     }
     return at;
 }
-/// While the garbage walk marks (global part + 0xb8 = 1) it has to be told what comes into a container it has seen: the game's work. True: nothing to tell
+/// While the garbage walk marks (ScriptGlobals::garbage_state = 1) it has to be told what comes into a container it has seen: the game's work. True: nothing to tell
 MACHINE_INLINE bool Quiet(u64 global, u64 container, const Value* what) {
-    if (USUAL(R<u32>(global + 0xb8) != 1) || (R<u8>(container) & 1) == 0) {
+    if (USUAL(R<u32>(global + offsetof(ScriptGlobals, garbage_state)) != 1) || (R<u8>(container) & 1) == 0) {
         return true;
     }
-    const u32 type = Is(what->type); // (kinds 4 to 10 and 12 are objects; a text with the highest bit at + 8 stays for ever)
-    return (0x17f0 >> type & 1) == 0 || (type == String && R<s64>(what->v + 8) < 0) || (R<u64>(what->v) & 1) != 0;
+    const u32 type = Is(what->type); // (kinds 4 to 10 and 12 are objects; a text with the highest bit of length_and_mark stays for ever)
+    return (0x17f0 >> type & 1) == 0 || (type == String && R<s64>(what->v + offsetof(ScriptString, length_and_mark)) < 0) || (R<u64>(what->v) & 1) != 0;
 }
 /// The same for an entry that is there but empty: its key counts as new
 MACHINE_INLINE bool QuietEmpty(u64 global, u64 container) {
-    return R<u32>(global + 0xb8) != 1 || (R<u8>(container) & 1) == 0;
+    return R<u32>(global + offsetof(ScriptGlobals, garbage_state)) != 1 || (R<u8>(container) & 1) == 0;
 }
 /// The entry of a whole number in a table's named part; 0: none
 MACHINE_INLINE u64 FindNumber(u64 table, u32 n, float x) {
-    const u64 first = R<u64>(table + 0x20);
+    const u64 first = R<u64>(table + offsetof(ScriptTable, entries));
     if (first == 0) {
         return 0;
     }
-    for (u64 at = first + (static_cast<u64>(n & R<u32>(table + 0x1c)) << 5);;) {
-        if (Is(R<u32>(at)) == Number && !(R<float>(at + 8) < x) && !(R<float>(at + 8) > x)) {
+    for (u64 at = first + (static_cast<u64>(n & R<u32>(table + offsetof(ScriptTable, mask))) * sizeof(ScriptEntry));;) {
+        if (Is(R<u32>(at)) == Number && !(R<float>(at + offsetof(ScriptEntry, key.value)) < x) && !(R<float>(at + offsetof(ScriptEntry, key.value)) > x)) {
             return at;
         }
-        at = R<u64>(first - 8 - ((at - first) >> 2));
+        at = R<u64>(first - sizeof(u64) - ((at - first) >> 2));
         if (at == 0) {
             return 0;
         }
@@ -323,16 +328,16 @@ MACHINE_INLINE u64 FindNumber(u64 table, u32 n, float x) {
 }
 /// A new value for an entry that is there (0x01e85760): the table's stamp goes on too
 MACHINE_INLINE void SetEntry(u64 table, u64 at, const Value* what) {
-    W<u32>(at + 0x10, what->type), W<u64>(at + 0x18, what->v);
-    const u32 stamp = R<u32>(table + 0x18);
-    W<u32>(table + 0x18, (stamp >> 1 & 0x7ffffff0) | (stamp >> 6 ^ stamp >> 4) << 31);
+    W<u32>(at + offsetof(ScriptEntry, value), what->type), W<u64>(at + offsetof(ScriptEntry, value.value), what->v);
+    const u32 stamp = R<u32>(table + offsetof(ScriptTable, stamp));
+    W<u32>(table + offsetof(ScriptTable, stamp), (stamp >> 1 & 0x7ffffff0) | (stamp >> 6 ^ stamp >> 4) << 31);
 }
 /// A field the table does not have, looked for in its class, the class's class and so on (0x01e9c780, 0x01e9c900), as long as those are plain tables. False: the game's function has to do it
 MACHINE_INLINE bool FromClass(u64 global, u64 table, u32 type, u64 key, Two& found, u32 hops = 0) {
-    const u32 index_type = R<u32>(global + 0x218);
-    const u64 index = R<u64>(global + 0x220);
+    const u32 index_type = R<u32>(global + offsetof(ScriptGlobals, index_name));
+    const u64 index = R<u64>(global + offsetof(ScriptGlobals, index_name.value));
     for (; hops < 0x20; ++hops) {
-        const u64 meta = R<u64>(table + 0x10);
+        const u64 meta = R<u64>(table + offsetof(ScriptTable, metatable));
         if (meta == 0) {
             found = {0, 0};
             return true;
@@ -341,16 +346,16 @@ MACHINE_INLINE bool FromClass(u64 global, u64 table, u32 type, u64 key, Two& fou
             return false;
         }
         const u64 in = Find(meta, index_type, index);
-        if (in == 0 || Is(R<u32>(in + 0x10)) == Nil) {
+        if (in == 0 || Is(R<u32>(in + offsetof(ScriptEntry, value))) == Nil) {
             found = {0, 0};
             return true;
         }
-        if (Is(R<u32>(in + 0x10)) != Table) {
+        if (Is(R<u32>(in + offsetof(ScriptEntry, value))) != Table) {
             return false;
         }
-        table = R<u64>(in + 0x18);
-        if (const u64 at = Find(table, type, key); at != 0 && Is(R<u32>(at + 0x10)) != Nil) {
-            found = {R<u32>(at + 0x10), R<u64>(at + 0x18)};
+        table = R<u64>(in + offsetof(ScriptEntry, value.value));
+        if (const u64 at = Find(table, type, key); at != 0 && Is(R<u32>(at + offsetof(ScriptEntry, value))) != Nil) {
+            found = {R<u32>(at + offsetof(ScriptEntry, value)), R<u64>(at + offsetof(ScriptEntry, value.value))};
             return true;
         }
     }
@@ -410,14 +415,14 @@ thread_local Stop* stop = nullptr; ///< How::Check
             TAIL return table[i >> 25].go(L, pc, base, constants, depth, i);                                                                                              \
         }                                                                                                                                                                                         \
     } while (0)
-#define MARK W<const u32*>(L + 0x30, pc - 1) // (which command runs: whoever is called may ask)
+#define MARK W<const u32*>(L + offsetof(ScriptVm, command_at), pc - 1) // (which command runs: whoever is called may ask)
 // The check's second round: what the table pointed to may be gone since the call
 #define AFTER_CALL (how == How::Check && stop->answers)
 // A text as the key (0x01e85760, 0x01e9f080): the entry is there, or the game's function makes it
 #define SETTEXT(in, key, what, ask)                                                                                                                                                               \
     do {                                                                                                                                                                                          \
-        if (const u64 at = Is(in.type) == Table && R<u32>(in.v + 0x1c) != 0xffffffffu && !AFTER_CALL ? Find(in.v, String, key) : 0;                                                               \
-            USUAL(at != 0 && (Is(R<u32>(at + 0x10)) != Nil || (R<u64>(in.v + 0x10) == 0 && QuietEmpty(G, in.v))) && Quiet(G, in.v, what))) {                                                      \
+        if (const u64 at = Is(in.type) == Table && R<u32>(in.v + offsetof(ScriptTable, mask)) != 0xffffffffu && !AFTER_CALL ? Find(in.v, String, key) : 0;                                                               \
+            USUAL(at != 0 && (Is(R<u32>(at + offsetof(ScriptEntry, value))) != Nil || (R<u64>(in.v + offsetof(ScriptTable, metatable)) == 0 && QuietEmpty(G, in.v))) && Quiet(G, in.v, what))) {                                                      \
             SetEntry(in.v, at, what);                                                                                                                                                             \
             NEXT;                                                                                                                                                                                 \
         }                                                                                                                                                                                         \
@@ -428,7 +433,7 @@ thread_local Stop* stop = nullptr; ///< How::Check
         if (Is(in.type) == Struct) {                                                                                                                                                              \
             TO(copy);                                                                                                                                                                             \
         }                                                                                                                                                                                         \
-        const bool plain = Is(in.type) == Table && R<u64>(in.v + 0x10) == 0;                                                                                                                      \
+        const bool plain = Is(in.type) == Table && R<u64>(in.v + offsetof(ScriptTable, metatable)) == 0;                                                                                                                      \
         MARK;                                                                                                                                                                                     \
         if constexpr (how == How::Check) {                                                                                                                                                        \
             if (!(plain ? stop->Ask(asked[SetText], {in.v, L, key, reinterpret_cast<u64>(what)}, found)                                                                                           \
@@ -440,7 +445,7 @@ thread_local Stop* stop = nullptr; ///< How::Check
         } else {                                                                                                                                                                                  \
             reinterpret_cast<SetTextClassFn>(asked[SetTextClass])(L, in.type, in.v, key, what, pc);                                                                                               \
         }                                                                                                                                                                                         \
-        base = R<Value*>(L + 0x50);                                                                                                                                                               \
+        base = R<Value*>(L + offsetof(ScriptVm, stack_base));                                                                                                                                                               \
         NEXT;                                                                                                                                                                                     \
     } while (0)
 #define JUMP_IF(x) pc += (x) ? WIDE(*pc) - 0xfffe : 1
@@ -485,15 +490,15 @@ MACHINE_WAY u64 jump(MACHINE_STATE) {
 }
 MACHINE_WAY u64 getupvalue(MACHINE_STATE) {
     const u64 function = base[-1].v;
-    Copy(base + A, R<const Value*>(R<u64>(function + 0x38 + 8ull * B) + 0x20));
+    Copy(base + A, R<const Value*>(R<u64>(function + offsetof(ScriptClosure, upvalues) + 8ull * B) + offsetof(ScriptUpvalue, value)));
     NEXT;
 }
 MACHINE_WAY u64 getglobal_mem(MACHINE_STATE) {
     const u64 function = base[-1].v;
     Two found; // (the table's stamp has not changed: the value is the one kept among the constants)
     const Value* const kept = constants + WIDE(*pc);
-    const u64 globals = R<u64>(function + 0x18);
-    if (!USUAL(kept->type == R<u32>(globals + 0x18) && kept->v == globals)) {
+    const u64 globals = R<u64>(function + offsetof(ScriptClosure, globals));
+    if (!USUAL(kept->type == R<u32>(globals + offsetof(ScriptTable, stamp)) && kept->v == globals)) {
         TO(getglobal);
     }
     Got(base + A, kept[1].type, kept[1].v);
@@ -503,13 +508,13 @@ MACHINE_WAY u64 getglobal_mem(MACHINE_STATE) {
 MACHINE_WAY u64 getglobal(MACHINE_STATE) {
     const u64 function = base[-1].v;
     Two found; // (keeps the value and the table's stamp for the command above)
-    const u64 globals = R<u64>(function + 0x18);
+    const u64 globals = R<u64>(function + offsetof(ScriptClosure, globals));
     const Value* const key = constants + WIDE(i);
-    if (const u64 at = Find(globals, key->type, key->v); USUAL(at != 0 && Is(R<u32>(at + 0x10)) != Nil)) {
+    if (const u64 at = Find(globals, key->type, key->v); USUAL(at != 0 && Is(R<u32>(at + offsetof(ScriptEntry, value))) != Nil)) {
         Value* const kept = const_cast<Value*>(constants) + WIDE(*pc);
-        const u32 type = R<u32>(at + 0x10);
-        const u64 value = R<u64>(at + 0x18);
-        Put(kept, R<u32>(globals + 0x18), globals), Put(kept + 1, type, value);
+        const u32 type = R<u32>(at + offsetof(ScriptEntry, value));
+        const u64 value = R<u64>(at + offsetof(ScriptEntry, value.value));
+        Put(kept, R<u32>(globals + offsetof(ScriptTable, stamp)), globals), Put(kept + 1, type, value);
         Got(base + A, type, value);
         ++pc;
         NEXT;
@@ -518,23 +523,23 @@ MACHINE_WAY u64 getglobal(MACHINE_STATE) {
 }
 MACHINE_WAY u64 getglobal_class(MACHINE_STATE) {
     Two found;
-    const u64 G = R<u64>(L + 0x10), globals = R<u64>(base[-1].v + 0x18);
+    const u64 G = R<u64>(L + offsetof(ScriptVm, globals_record)), globals = R<u64>(base[-1].v + offsetof(ScriptClosure, globals));
     const Value* const key = constants + WIDE(i);
     Value* const kept = const_cast<Value*>(constants) + WIDE(*pc);
     // a file's own table: the names of all stand in the table its class leads to. Nothing is kept
-    const u64 meta = R<u64>(globals + 0x10);
+    const u64 meta = R<u64>(globals + offsetof(ScriptTable, metatable));
     if (meta != 0) {
         if ((meta & 1) != 0) {
             TO(copy);
         }
-        const u64 in = Find(meta, R<u32>(G + 0x218), R<u64>(G + 0x220));
-        if (in != 0 && Is(R<u32>(in + 0x10)) != Nil) {
-            if (Is(R<u32>(in + 0x10)) != Table) {
+        const u64 in = Find(meta, R<u32>(G + offsetof(ScriptGlobals, index_name)), R<u64>(G + offsetof(ScriptGlobals, index_name.value)));
+        if (in != 0 && Is(R<u32>(in + offsetof(ScriptEntry, value))) != Nil) {
+            if (Is(R<u32>(in + offsetof(ScriptEntry, value))) != Table) {
                 TO(copy);
             }
-            const u64 all = R<u64>(in + 0x18);
-            if (const u64 at = Find(all, key->type, key->v); USUAL(at != 0 && Is(R<u32>(at + 0x10)) != Nil)) {
-                found = {R<u32>(at + 0x10), R<u64>(at + 0x18)};
+            const u64 all = R<u64>(in + offsetof(ScriptEntry, value.value));
+            if (const u64 at = Find(all, key->type, key->v); USUAL(at != 0 && Is(R<u32>(at + offsetof(ScriptEntry, value))) != Nil)) {
+                found = {R<u32>(at + offsetof(ScriptEntry, value)), R<u64>(at + offsetof(ScriptEntry, value.value))};
             } else if (!FromClass(G, all, key->type, key->v, found, 1)) {
                 TO(copy);
             }
@@ -553,8 +558,8 @@ MACHINE_WAY u64 getfield(MACHINE_STATE) {
     const Value from = base[B];
     if (USUAL(Is(from.type) == Table)) {
         const Value* const key = constants + C;
-        if (const u64 at = Find(from.v, key->type, key->v); USUAL(at != 0 && Is(R<u32>(at + 0x10)) != Nil)) {
-            Got(base + A, R<u32>(at + 0x10), R<u64>(at + 0x18));
+        if (const u64 at = Find(from.v, key->type, key->v); USUAL(at != 0 && Is(R<u32>(at + offsetof(ScriptEntry, value))) != Nil)) {
+            Got(base + A, R<u32>(at + offsetof(ScriptEntry, value)), R<u64>(at + offsetof(ScriptEntry, value.value)));
             pc += 2;
             NEXT;
         }
@@ -565,7 +570,7 @@ MACHINE_WAY u64 getfield_class(MACHINE_STATE) {
     Two found;
     const Value from = base[B];
     const Value* const key = constants + C;
-    if (USUAL(Is(from.type) == Table && FromClass(R<u64>(L + 0x10), from.v, key->type, key->v, found))) {
+    if (USUAL(Is(from.type) == Table && FromClass(R<u64>(L + offsetof(ScriptVm, globals_record)), from.v, key->type, key->v, found))) {
         Got(base + A, static_cast<u32>(found.type), found.v);
         pc += 2;
         NEXT;
@@ -581,7 +586,7 @@ MACHINE_WAY u64 getfield_ask(MACHINE_STATE) {
     }
     MARK;
     FIELD(Is(from.type) == Table ? FieldOfClass : FieldOfObject, from, key->type, key->v);
-    base = R<Value*>(L + 0x50);
+    base = R<Value*>(L + offsetof(ScriptVm, stack_base));
     Put(base + A, static_cast<u32>(found.type), found.v);
     pc += 2;
     NEXT;
@@ -590,9 +595,9 @@ MACHINE_WAY u64 self(MACHINE_STATE) {
     const Value from = base[B];
     if (USUAL(Is(from.type) == Table)) {
         const Value* const key = VALUE_C;
-        if (const u64 at = Find(from.v, key->type, key->v); at != 0 && Is(R<u32>(at + 0x10)) != Nil) {
+        if (const u64 at = Find(from.v, key->type, key->v); at != 0 && Is(R<u32>(at + offsetof(ScriptEntry, value))) != Nil) {
             Put(base + A + 1, from.type, from.v);
-            Got(base + A, R<u32>(at + 0x10), R<u64>(at + 0x18));
+            Got(base + A, R<u32>(at + offsetof(ScriptEntry, value)), R<u64>(at + offsetof(ScriptEntry, value.value)));
             NEXT;
         }
     }
@@ -602,7 +607,7 @@ MACHINE_WAY u64 self_class(MACHINE_STATE) {
     Two found;
     const Value from = base[B];
     const Value* const key = VALUE_C;
-    if (USUAL(Is(from.type) == Table && FromClass(R<u64>(L + 0x10), from.v, key->type, key->v, found))) {
+    if (USUAL(Is(from.type) == Table && FromClass(R<u64>(L + offsetof(ScriptVm, globals_record)), from.v, key->type, key->v, found))) {
         Put(base + A + 1, from.type, from.v);
         Got(base + A, static_cast<u32>(found.type), found.v);
         NEXT;
@@ -618,7 +623,7 @@ MACHINE_WAY u64 self_ask(MACHINE_STATE) {
     Put(base + A + 1, from.type, from.v);
     MARK;
     FIELD(Is(from.type) == Table ? FieldOfClass : FieldOfObject, from, key.type, key.v);
-    base = R<Value*>(L + 0x50);
+    base = R<Value*>(L + offsetof(ScriptVm, stack_base));
     Put(base + A, static_cast<u32>(found.type), found.v);
     NEXT;
 }
@@ -626,8 +631,8 @@ MACHINE_WAY u64 gettable_s(MACHINE_STATE) {
     const Value from = base[B];
     const Value* const key = VALUE_C;
     if (USUAL(Is(key->type) == String && Is(from.type) == Table)) {
-        if (const u64 at = Find(from.v, key->type, key->v); USUAL(at != 0 && Is(R<u32>(at + 0x10)) != Nil)) {
-            Got(base + A, R<u32>(at + 0x10), R<u64>(at + 0x18));
+        if (const u64 at = Find(from.v, key->type, key->v); USUAL(at != 0 && Is(R<u32>(at + offsetof(ScriptEntry, value))) != Nil)) {
+            Got(base + A, R<u32>(at + offsetof(ScriptEntry, value)), R<u64>(at + offsetof(ScriptEntry, value.value)));
             pc += 2;
             NEXT;
         }
@@ -638,7 +643,7 @@ MACHINE_WAY u64 gettable_s(MACHINE_STATE) {
 MACHINE_WAY u64 gettable_s_class(MACHINE_STATE) {
     Two found;
     const Value* const key = VALUE_C;
-    if (USUAL(FromClass(R<u64>(L + 0x10), base[B].v, key->type, key->v, found))) {
+    if (USUAL(FromClass(R<u64>(L + offsetof(ScriptVm, globals_record)), base[B].v, key->type, key->v, found))) {
         Got(base + A, static_cast<u32>(found.type), found.v);
         pc += 2;
         NEXT;
@@ -654,15 +659,15 @@ MACHINE_WAY u64 gettable_n(MACHINE_STATE) {
     const float x = Float(key);
     const u32 n = static_cast<u32>(_mm_cvttss_si32(_mm_set_ss(x)));
     const Value* got;
-    if (const Value* const list = R<const Value*>(from.v + 0x28); USUAL(list != nullptr && static_cast<float>(static_cast<s32>(n)) == x && n - 1 < R<u32>(from.v + 0x30))) {
+    if (const Value* const list = R<const Value*>(from.v + offsetof(ScriptTable, list)); USUAL(list != nullptr && static_cast<float>(static_cast<s32>(n)) == x && n - 1 < R<u32>(from.v + offsetof(ScriptTable, list_length)))) {
         got = list + (n - 1);
     } else {
         const u64 at = FindNumber(from.v, n, x);
-        got = at != 0 ? reinterpret_cast<const Value*>(at + 0x10) : nullptr;
+        got = at != 0 ? reinterpret_cast<const Value*>(at + offsetof(ScriptEntry, value)) : nullptr;
     }
     if (USUAL(got != nullptr && Is(got->type) != Nil)) {
         Got(base + A, got->type, got->v);
-    } else if (R<u64>(from.v + 0x10) == 0) {
+    } else if (R<u64>(from.v + offsetof(ScriptTable, metatable)) == 0) {
         Put(base + A, Nil, 0);
     } else {
         TO(copy);
@@ -671,7 +676,7 @@ MACHINE_WAY u64 gettable_n(MACHINE_STATE) {
     NEXT;
 }
 MACHINE_WAY u64 setfield(MACHINE_STATE) {
-    const u64 G = R<u64>(L + 0x10);
+    const u64 G = R<u64>(L + offsetof(ScriptVm, globals_record));
     const Value in = base[A];
     const Value *const key = constants + B, *const what = VALUE_C;
     SETTEXT(in, key->v, what, setfield_ask);
@@ -683,7 +688,7 @@ MACHINE_WAY u64 setfield_ask(MACHINE_STATE) {
     ASKSETTEXT(in, key->v, what);
 }
 MACHINE_WAY u64 settable_s(MACHINE_STATE) { // the same with a key from a register
-    const u64 G = R<u64>(L + 0x10);
+    const u64 G = R<u64>(L + offsetof(ScriptVm, globals_record));
     const Value in = base[A];
     const Value *const key = VALUE_B, *const what = VALUE_C;
     if (!USUAL(Is(key->type) == String)) {
@@ -698,29 +703,29 @@ MACHINE_WAY u64 settable_s_ask(MACHINE_STATE) {
     ASKSETTEXT(in, key->v, what);
 }
 MACHINE_WAY u64 setglobal(MACHINE_STATE) {
-    const u64 G = R<u64>(L + 0x10);
-    const Value in{Table, 0, R<u64>(base[-1].v + 0x18)};
+    const u64 G = R<u64>(L + offsetof(ScriptVm, globals_record));
+    const Value in{Table, 0, R<u64>(base[-1].v + offsetof(ScriptClosure, globals))};
     const Value* const what = base + A;
     SETTEXT(in, constants[WIDE(i)].v, what, setglobal_ask);
 }
 MACHINE_WAY u64 setglobal_ask(MACHINE_STATE) {
     Two found;
-    const Value in{Table, 0, R<u64>(base[-1].v + 0x18)};
+    const Value in{Table, 0, R<u64>(base[-1].v + offsetof(ScriptClosure, globals))};
     const Value* const what = base + A;
     ASKSETTEXT(in, constants[WIDE(i)].v, what);
 }
 MACHINE_WAY u64 settable_n(MACHINE_STATE) {
-    const u64 G = R<u64>(L + 0x10);
-    Two found; // a place inside the table's list (0x01e9f820; no new stamp). A list that starts with one certain text belongs to the game (its references): the game checks more there
+    const u64 G = R<u64>(L + offsetof(ScriptVm, globals_record));
+    Two found; // a place inside the table's list (no new stamp). A list that starts with one certain text belongs to the game (its references): the game checks more there
     const Value in = base[A];
     const Value *const key = VALUE_B, *const what = VALUE_C;
-    if (!USUAL(Is(in.type) == Table && Is(key->type) == Number && R<u64>(in.v + 0x10) == 0 && Quiet(G, in.v, what))) {
+    if (!USUAL(Is(in.type) == Table && Is(key->type) == Number && R<u64>(in.v + offsetof(ScriptTable, metatable)) == 0 && Quiet(G, in.v, what))) {
         TO(copy);
     }
     const float x = Float(key);
     const u32 n = static_cast<u32>(_mm_cvttss_si32(_mm_set_ss(x)));
-    Value* const list = R<Value*>(in.v + 0x28);
-    if (!USUAL(static_cast<s32>(n) > 0 && static_cast<float>(static_cast<s32>(n)) == x && n - 1 < R<u32>(in.v + 0x30) && list->v != references)) {
+    Value* const list = R<Value*>(in.v + offsetof(ScriptTable, list));
+    if (!USUAL(static_cast<s32>(n) > 0 && static_cast<float>(static_cast<s32>(n)) == x && n - 1 < R<u32>(in.v + offsetof(ScriptTable, list_length)) && list->v != references)) {
         TO(copy);
     }
     Put(list + (n - 1), what->type, what->v);
@@ -728,13 +733,13 @@ MACHINE_WAY u64 settable_n(MACHINE_STATE) {
 }
 MACHINE_WAY u64 setupvalue(MACHINE_STATE) {
     const u64 function = base[-1].v;
-    const u64 G = R<u64>(L + 0x10);
+    const u64 G = R<u64>(L + offsetof(ScriptVm, globals_record));
     const Value v = base[A];
-    const u64 captured = R<u64>(function + 0x38 + 8ull * B);
+    const u64 captured = R<u64>(function + offsetof(ScriptClosure, upvalues) + 8ull * B);
     if (!USUAL(Quiet(G, captured, &v))) {
         TO(copy);
     }
-    Put(R<Value*>(captured + 0x20), v.type, v.v);
+    Put(R<Value*>(captured + offsetof(ScriptUpvalue, value)), v.type, v.v);
     NEXT;
 }
 MACHINE_WAY u64 length(MACHINE_STATE) {
@@ -746,12 +751,12 @@ MACHINE_WAY u64 length(MACHINE_STATE) {
     NEXT;
 }
 MACHINE_WAY u64 tforloop(MACHINE_STATE) {
-    Two found; // one step of ipairs inside the table's list (0x01ea13e0) or of pairs (0x01ea21f0)
+    Two found; // one step of ipairs inside the table's list (At::ScriptNextOfList) or of pairs (At::ScriptNextOfTable)
     Value* const f = base + A;
     if (!USUAL(C == 2 && Is(f->type) == GameFunction && Is(f[1].type) == Table)) {
         TO(copy);
     }
-    const u64 step = R<u64>(f->v + 0x10);
+    const u64 step = R<u64>(f->v + offsetof(ScriptGameFunction, function));
     if (step == next_of_table) {
         const Two got = table_next(f[1].v, f + 2);
         if (Is(static_cast<u32>(got.type)) == Nil) {
@@ -768,14 +773,14 @@ MACHINE_WAY u64 tforloop(MACHINE_STATE) {
     const float x = Float(f + 2);
     const u32 n = static_cast<u32>(_mm_cvttss_si32(_mm_set_ss(x)));
     Value got{Nil, 0, 0};
-    if (USUAL(n < R<u32>(f[1].v + 0x30))) {
-        const Value* const list = R<const Value*>(f[1].v + 0x28);
+    if (USUAL(n < R<u32>(f[1].v + offsetof(ScriptTable, list_length)))) {
+        const Value* const list = R<const Value*>(f[1].v + offsetof(ScriptTable, list));
         got = list[n];
-        if (n + 2 < R<u32>(f[1].v + 0x30) && Is(list[n + 2].type) == Table) { // (the one after the next)
+        if (n + 2 < R<u32>(f[1].v + offsetof(ScriptTable, list_length)) && Is(list[n + 2].type) == Table) { // (the one after the next)
             Look(list[n + 2].v);
         }
     } else if (const u64 at = FindNumber(f[1].v, n + 1, static_cast<float>(static_cast<s32>(n + 1))); at != 0) {
-        got = *reinterpret_cast<const Value*>(at + 0x10);
+        got = *reinterpret_cast<const Value*>(at + offsetof(ScriptEntry, value));
     }
     Got(f + 4, got.type, got.v);
     if (Is(got.type) != Nil) {
@@ -915,36 +920,36 @@ MACHINE_WAY u64 call_script(MACHINE_STATE) {
         TO(copy);
     }
     const u64 to = f->v;
-    const u32 room = R<u16>(to + 0x31), wanted = R<u8>(to + 0x34);
-    Record* const r = R<Record*>(L + 0x28) + 1;
+    const u32 room = R<u16>(to + offsetof(ScriptClosure, registers)), wanted = R<u8>(to + offsetof(ScriptClosure, fixed_arguments));
+    Record* const r = R<Record*>(L + offsetof(ScriptVm, running_call)) + 1;
     Value* end = f + B;
-    if (!USUAL(reinterpret_cast<u64>(r) != R<u64>(L + 0x20) && R<u64>(L + 0x58) >= reinterpret_cast<u64>(end + room + 1) && (R<u8>(to + 0x33) & 2) == 0)) {
+    if (!USUAL(reinterpret_cast<u64>(r) != R<u64>(L + offsetof(ScriptVm, calls_end)) && R<u64>(L + offsetof(ScriptVm, stack_end)) >= reinterpret_cast<u64>(end + room + 1) && (R<u8>(to + offsetof(ScriptClosure, argument_flags)) & 2) == 0)) {
         TO(copy);
     }
-    W<Record*>(L + 0x28, r);
+    W<Record*>(L + offsetof(ScriptVm, running_call), r);
     r->base = base, r->a = 0, r->further = 0, r->results = static_cast<s32>(C) - 1, r->pc = pc;
     base = f + 1;
-    W<Value*>(L + 0x50, base);
+    W<Value*>(L + offsetof(ScriptVm, stack_base), base);
     for (Value* const last = base + wanted; end < last; ++end) {
         end->type = Nil;
     }
-    W<Value*>(L + 0x48, base + room);
-    constants = R<const Value*>(to + 0x21), pc = R<const u32*>(to + 0x29);
+    W<Value*>(L + offsetof(ScriptVm, stack_top), base + room);
+    constants = R<const Value*>(to + offsetof(ScriptClosure, constants)), pc = R<const u32*>(to + offsetof(ScriptClosure, code));
     ++depth;
     NEXT;
 }
 MACHINE_WAY u64 tailcall_script(MACHINE_STATE) {
     Two found; // the called function takes the place of the running one
     const Value* from = base + A;
-    if (!USUAL(Is(from->type) == ScriptFunction && B != 0 && (R<u8>(base[-1].v + 0x20) == 0 || R<u64>(L + 0x68) == 0))) {
+    if (!USUAL(Is(from->type) == ScriptFunction && B != 0 && (R<u8>(base[-1].v + offsetof(ScriptClosure, captures_locals)) == 0 || R<u64>(L + offsetof(ScriptVm, open_upvalues)) == 0))) {
         TO(copy);
     }
     const u64 to = from->v;
-    const u32 room = R<u16>(to + 0x31), wanted = R<u8>(to + 0x34);
-    Record* const r = R<Record*>(L + 0x28);
+    const u32 room = R<u16>(to + offsetof(ScriptClosure, registers)), wanted = R<u8>(to + offsetof(ScriptClosure, fixed_arguments));
+    Record* const r = R<Record*>(L + offsetof(ScriptVm, running_call));
     Value* const start = base - r->further;
     Value* put = start - 1;
-    if (!USUAL((R<u8>(to + 0x33) & 2) == 0 && R<u64>(L + 0x58) >= reinterpret_cast<u64>(put + B + room + 1))) {
+    if (!USUAL((R<u8>(to + offsetof(ScriptClosure, argument_flags)) & 2) == 0 && R<u64>(L + offsetof(ScriptVm, stack_end)) >= reinterpret_cast<u64>(put + B + room + 1))) {
         TO(copy);
     }
     ++r->a, r->further = 0;
@@ -955,8 +960,8 @@ MACHINE_WAY u64 tailcall_script(MACHINE_STATE) {
     for (Value* const last = base + wanted; put < last; ++put) {
         put->type = Nil;
     }
-    W<Value*>(L + 0x50, base), W<Value*>(L + 0x48, base + room);
-    constants = R<const Value*>(to + 0x21), pc = R<const u32*>(to + 0x29);
+    W<Value*>(L + offsetof(ScriptVm, stack_base), base), W<Value*>(L + offsetof(ScriptVm, stack_top), base + room);
+    constants = R<const Value*>(to + offsetof(ScriptClosure, constants)), pc = R<const u32*>(to + offsetof(ScriptClosure, code));
     NEXT;
 }
 MACHINE_WAY u64 call_game(MACHINE_STATE) {
@@ -966,33 +971,33 @@ MACHINE_WAY u64 call_game(MACHINE_STATE) {
         TO(copy);
     }
     const u64 to = f->v;
-    Record* r = R<Record*>(L + 0x28) + 1;
+    Record* r = R<Record*>(L + offsetof(ScriptVm, running_call)) + 1;
     Value* const end = f + B;
-    if (!USUAL(reinterpret_cast<u64>(r) != R<u64>(L + 0x20) && static_cast<s32>((R<u64>(L + 0x58) - reinterpret_cast<u64>(end)) >> 4) > 0x13 && R<s32>(L + 0x98) < 0x80)) {
+    if (!USUAL(reinterpret_cast<u64>(r) != R<u64>(L + offsetof(ScriptVm, calls_end)) && static_cast<s32>((R<u64>(L + offsetof(ScriptVm, stack_end)) - reinterpret_cast<u64>(end)) >> 4) > 0x13 && R<s32>(L + offsetof(ScriptVm, c_call_depth)) < 0x80)) {
         TO(copy);
     }
     MARK;
-    W<Record*>(L + 0x28, r);
+    W<Record*>(L + offsetof(ScriptVm, running_call), r);
     r->base = base, r->a = 0, r->further = 0, r->results = static_cast<s32>(C) - 1, r->pc = pc;
-    W<Value*>(L + 0x50, f + 1), W<Value*>(L + 0x48, end);
-    const u32 statistics = R<u32>(L + 0xc4);
-    W<u32>(L + 0xc4, 0);
-    W<s32>(L + 0x98, R<s32>(L + 0x98) + 1);
+    W<Value*>(L + offsetof(ScriptVm, stack_base), f + 1), W<Value*>(L + offsetof(ScriptVm, stack_top), end);
+    const u32 statistics = R<u32>(L + offsetof(ScriptVm, status));
+    W<u32>(L + offsetof(ScriptVm, status), 0);
+    W<s32>(L + offsetof(ScriptVm, c_call_depth), R<s32>(L + offsetof(ScriptVm, c_call_depth)) + 1);
     s32 got;
     if constexpr (how == How::Check) {
-        if (!stop->Ask(R<u64>(to + 0x10), {to}, found)) {
+        if (!stop->Ask(R<u64>(to + offsetof(ScriptGameFunction, function)), {to}, found)) {
             return 0;
         }
         got = static_cast<s32>(found.type);
     } else {
-        got = R<GameFn>(to + 0x10)(L);
+        got = R<GameFn>(to + offsetof(ScriptGameFunction, function))(L);
     }
-    if (!USUAL(got <= static_cast<s32>((R<u64>(L + 0x48) - R<u64>(L + 0x50)) >> 4))) { // (more results than there are: the game stops with a text)
+    if (!USUAL(got <= static_cast<s32>((R<u64>(L + offsetof(ScriptVm, stack_top)) - R<u64>(L + offsetof(ScriptVm, stack_base))) >> 4))) { // (more results than there are: the game stops with a text)
         __builtin_trap();
     }
-    W<s32>(L + 0x98, R<s32>(L + 0x98) - 1);
-    if (R<s32>(L + 0xc4) != -500) {
-        W<u32>(L + 0xc4, statistics);
+    W<s32>(L + offsetof(ScriptVm, c_call_depth), R<s32>(L + offsetof(ScriptVm, c_call_depth)) - 1);
+    if (R<s32>(L + offsetof(ScriptVm, status)) != -500) {
+        W<u32>(L + offsetof(ScriptVm, status), statistics);
     }
     if (got < 0) { // (a coroutine rests)
         if constexpr (how == How::Check) {
@@ -1000,27 +1005,27 @@ MACHINE_WAY u64 call_game(MACHINE_STATE) {
         }
         return static_cast<u32>(got);
     }
-    r = R<Record*>(L + 0x28);
-    Value* to_value = R<Value*>(L + 0x50) - 1;
-    const Value* from = R<const Value*>(L + 0x48) - got;
+    r = R<Record*>(L + offsetof(ScriptVm, running_call));
+    Value* to_value = R<Value*>(L + offsetof(ScriptVm, stack_base)) - 1;
+    const Value* from = R<const Value*>(L + offsetof(ScriptVm, stack_top)) - got;
     const u32 results = static_cast<u32>(r->results), n = std::min(results, static_cast<u32>(got));
     for (u32 k = 0; k < n; ++k) {
         Copy(to_value++, from++);
     }
     base = r->base;
     if (results != 0xffffffffu) {
-        Value* const top = base + R<u16>(base[-1].v + 0x31);
+        Value* const top = base + R<u16>(base[-1].v + offsetof(ScriptClosure, registers));
         for (; to_value < top; ++to_value) {
             to_value->type = Nil;
         }
         to_value = top;
     }
-    W<Record*>(L + 0x28, r - 1), W<Value*>(L + 0x50, base), W<Value*>(L + 0x48, to_value);
+    W<Record*>(L + offsetof(ScriptVm, running_call), r - 1), W<Value*>(L + offsetof(ScriptVm, stack_base), base), W<Value*>(L + offsetof(ScriptVm, stack_top), to_value);
     NEXT;
 }
 MACHINE_WAY u64 leave(MACHINE_STATE) {
     Two found; // RETURN
-    if (!USUAL(R<u8>(base[-1].v + 0x20) == 0 || R<u64>(L + 0x68) == 0)) {
+    if (!USUAL(R<u8>(base[-1].v + offsetof(ScriptClosure, captures_locals)) == 0 || R<u64>(L + offsetof(ScriptVm, open_upvalues)) == 0)) {
         TO(copy);
     }
     const Value* from = base + A;
@@ -1028,17 +1033,17 @@ MACHINE_WAY u64 leave(MACHINE_STATE) {
         MARK;
         u32 n = B - 1;
         if (B != 0) {
-            W<const Value*>(L + 0x48, from + n);
+            W<const Value*>(L + offsetof(ScriptVm, stack_top), from + n);
         } else {
-            n = static_cast<u32>((R<u64>(L + 0x48) - reinterpret_cast<u64>(from)) >> 4);
+            n = static_cast<u32>((R<u64>(L + offsetof(ScriptVm, stack_top)) - reinterpret_cast<u64>(from)) >> 4);
         }
         if constexpr (how == How::Check) {
             stop->what = Stop::Over, stop->result = n, stop->pc = pc, stop->depth = depth;
         }
         return n;
     }
-    Record* const r = R<Record*>(L + 0x28);
-    const u32 there = static_cast<u32>((R<u64>(L + 0x48) - reinterpret_cast<u64>(from)) >> 4), results = static_cast<u32>(r->results);
+    Record* const r = R<Record*>(L + offsetof(ScriptVm, running_call));
+    const u32 there = static_cast<u32>((R<u64>(L + offsetof(ScriptVm, stack_top)) - reinterpret_cast<u64>(from)) >> 4), results = static_cast<u32>(r->results);
     const u32 n = std::min(std::min(B - 1, there), results);
     Value* to = base - 1 - r->further;
     for (u32 k = 0; k < n; ++k) {
@@ -1047,13 +1052,13 @@ MACHINE_WAY u64 leave(MACHINE_STATE) {
     base = r->base, pc = r->pc;
     const u64 function = base[-1].v;
     if (results != 0xffffffffu) {
-        Value* const top = base + r->further + R<u16>(function + 0x31);
+        Value* const top = base + r->further + R<u16>(function + offsetof(ScriptClosure, registers));
         for (; to < top; ++to) {
             to->type = Nil;
         }
     }
-    W<Value*>(L + 0x50, base), W<Value*>(L + 0x48, to), W<Record*>(L + 0x28, r - 1);
-    constants = R<const Value*>(function + 0x21);
+    W<Value*>(L + offsetof(ScriptVm, stack_base), base), W<Value*>(L + offsetof(ScriptVm, stack_top), to), W<Record*>(L + offsetof(ScriptVm, running_call), r - 1);
+    constants = R<const Value*>(function + offsetof(ScriptClosure, constants));
     --depth;
     NEXT;
 }
@@ -1079,8 +1084,8 @@ MACHINE_WAY u64 copy(MACHINE_STATE) {
             return result;
         }
     } while ((o.args_end | o.tail_end) != 0); // (a call that belongs to it follows)
-    base = R<Value*>(L + 0x50), pc = o.pc, depth = static_cast<s64>(o.depth);
-    constants = R<const Value*>(base[-1].v + 0x21);
+    base = R<Value*>(L + offsetof(ScriptVm, stack_base)), pc = o.pc, depth = static_cast<s64>(o.depth);
+    constants = R<const Value*>(base[-1].v + offsetof(ScriptClosure, constants));
     NEXT;
 }
 
@@ -1119,12 +1124,12 @@ const Step Ways<how>::table[Kinds] = {
 /// The machine's loop
 template <How how>
 MACHINE __attribute__((noinline)) u64 Run(u64 L, const u32* pc, s64 depth) {
-    Value* const base = R<Value*>(L + 0x50);
+    Value* const base = R<Value*>(L + offsetof(ScriptVm, stack_base));
     const u32 i = *pc++;
     if constexpr (how == How::Count) {
         ++c_ours[i >> 25];
     }
-    return Ways<how>::table[i >> 25].go(L, pc, base, R<const Value*>(base[-1].v + 0x21), depth, i);
+    return Ways<how>::table[i >> 25].go(L, pc, base, R<const Value*>(base[-1].v + offsetof(ScriptClosure, constants)), depth, i);
 }
 
 // ---- the check: every command of ours, then the game's on the same input ----
@@ -1181,7 +1186,7 @@ struct {
 } patched;
 void Unpatch() {
     if (patched.object != 0) {
-        W<u64>(patched.object + 0x10, patched.function);
+        W<u64>(patched.object + offsetof(ScriptGameFunction, function), patched.function);
         patched.object = 0;
     }
 }
@@ -1190,14 +1195,14 @@ void Differs(u32 command, u64 where, u64 theirs, u64 ours, const u32* pc) {
         first_different = {command >> 25, command, where, theirs, ours, reinterpret_cast<u64>(pc)};
     }
 }
-/// `with_command`: the command's place (+ 0x30) counts too. It is kept up only where somebody can ask for it: at a call
+/// `with_command`: ScriptVm::command_at counts too. It is kept up only where somebody can ask for it: at a call
 void Compare(const Level& v, const Memory::Shot& theirs, const Memory::Shot& ours, bool with_command, u32 kind) {
     size_t at = 0;
     for (u32 i = 0; i < v.memory.n; ++i) {
         for (u32 k = 0; k < v.memory.pieces[i].bytes; k += 4) {
             u32 a, b;
             std::memcpy(&a, theirs.data() + at + k, 4), std::memcpy(&b, ours.data() + at + k, 4);
-            if (a != b && (with_command || i != 0 || (k != 0x30 && k != 0x34))) {
+            if (a != b && (with_command || i != 0 || (k != offsetof(ScriptVm, command_at) && k != offsetof(ScriptVm, command_at) + sizeof(u32)))) {
                 Differs(v.command, static_cast<u64>(kind + i) << 32 | k, a, b, v.at);
                 break;
             }
@@ -1247,7 +1252,8 @@ void BehindCall(Level* v, Two answer) {
     };
     // (registers and call records can have moved to a bigger place: then the first round alone counts)
     const Memory::Piece& registers = v->memory.pieces[2];
-    if (R<u64>(v->state + 0x60) != word(0x60) || R<u64>(v->state + 0x18) != word(0x18) || R<u64>(v->state + 0x48) > registers.at + registers.bytes) {
+    if (R<u64>(v->state + offsetof(ScriptVm, stack_memory)) != word(u32{offsetof(ScriptVm, stack_memory)}) ||
+        R<u64>(v->state + offsetof(ScriptVm, calls_memory)) != word(u32{offsetof(ScriptVm, calls_memory)}) || R<u64>(v->state + offsetof(ScriptVm, stack_top)) > registers.at + registers.bytes) {
         return;
     }
     v->answer = answer, v->over = true;
@@ -1327,43 +1333,43 @@ MACHINE __attribute__((noinline)) u64 RunChecked(u64 L, const u32* pc, s64 depth
             }
             continue;
         }
-        const Value* const base = R<const Value*>(L + 0x50);
-        const Record* const r = R<const Record*>(L + 0x28);
+        const Value* const base = R<const Value*>(L + offsetof(ScriptVm, stack_base));
+        const Record* const r = R<const Record*>(L + offsetof(ScriptVm, running_call));
         v.memory.n = 0, v.command = command, v.at = at, v.called = v.over = false, v.function = 0;
         const u64 first = reinterpret_cast<u64>(o.depth != 0 && static_cast<s64>(o.depth) > 0 ? std::min(r->base, const_cast<Value*>(base)) - 1 : base - 1);
         // (the function's registers, the called one's, and some room for a function of the game)
         const Value& f = base[command & 0xff];
-        const u32 room = Is(f.type) == ScriptFunction ? R<u16>(f.v + 0x31) : 0;
-        const u64 last = std::max(R<u64>(L + 0x48), reinterpret_cast<u64>(base + R<u16>(base[-1].v + 0x31) + room + 1)) + 0x400;
-        v.memory.Add(L, 0x100);
+        const u32 room = Is(f.type) == ScriptFunction ? R<u16>(f.v + offsetof(ScriptClosure, registers)) : 0;
+        const u64 last = std::max(R<u64>(L + offsetof(ScriptVm, stack_top)), reinterpret_cast<u64>(base + R<u16>(base[-1].v + offsetof(ScriptClosure, registers)) + room + 1)) + 0x400;
+        v.memory.Add(L, sizeof(ScriptVmHead));
         v.memory.Add(reinterpret_cast<u64>(r - 1), 3 * sizeof(Record));
-        v.memory.Add(first, std::min(R<u64>(L + 0x58), last) - first);
+        v.memory.Add(first, std::min(R<u64>(L + offsetof(ScriptVm, stack_end)), last) - first);
         if (kind == 6 || kind == 91) {
-            v.memory.Add(R<u64>(base[-1].v + 0x21) + ((at[1] >> 8 & 0x1ffffull) << 4), 0x20);
+            v.memory.Add(R<u64>(base[-1].v + offsetof(ScriptClosure, constants)) + ((at[1] >> 8 & 0x1ffffull) * sizeof(ScriptValue)), 2 * sizeof(ScriptValue));
         }
         if (kind == 39 || kind == 70) {
-            v.memory.Add(R<u64>(R<u64>(base[-1].v + 0x38 + 8ull * (command >> 17 & 0xff)) + 0x20), 0x10);
+            v.memory.Add(R<u64>(R<u64>(base[-1].v + offsetof(ScriptClosure, upvalues) + 8ull * (command >> 17 & 0xff)) + offsetof(ScriptUpvalue, value)), 0x10);
         }
         if (kind == 27) {
-            const u64 globals = R<u64>(base[-1].v + 0x18);
+            const u64 globals = R<u64>(base[-1].v + offsetof(ScriptClosure, globals));
             v.memory.Add(globals, 0x40);
-            if (const u64 entry = Find(globals, String, R<const Value*>(base[-1].v + 0x21)[command >> 8 & 0x1ffff].v); entry != 0) {
-                v.memory.Add(entry, 0x20);
+            if (const u64 entry = Find(globals, String, R<const Value*>(base[-1].v + offsetof(ScriptClosure, constants))[command >> 8 & 0x1ffff].v); entry != 0) {
+                v.memory.Add(entry, sizeof(ScriptEntry));
             }
         }
         if ((kind == 18 || kind == 19) && Is(f.type) == Table) {
-            const Value* const from = kind == 18 ? base : R<const Value*>(base[-1].v + 0x21);
+            const Value* const from = kind == 18 ? base : R<const Value*>(base[-1].v + offsetof(ScriptClosure, constants));
             v.memory.Add(f.v, 0x40);
-            if (const u32 n = static_cast<u32>(_mm_cvttss_si32(_mm_set_ss(Float(from + (command >> 17 & 0xff))))) - 1; n < R<u32>(f.v + 0x30)) {
-                v.memory.Add(R<u64>(f.v + 0x28) + 16ull * n, 0x10);
+            if (const u32 n = static_cast<u32>(_mm_cvttss_si32(_mm_set_ss(Float(from + (command >> 17 & 0xff))))) - 1; n < R<u32>(f.v + offsetof(ScriptTable, list_length))) {
+                v.memory.Add(R<u64>(f.v + offsetof(ScriptTable, list)) + sizeof(ScriptValue) * n, 0x10);
             }
         }
         if (((kind >= 15 && kind <= 17) || kind == 74) && Is(f.type) == Table) {
-            const Value* const from = kind == 16 ? base : R<const Value*>(base[-1].v + 0x21);
+            const Value* const from = kind == 16 ? base : R<const Value*>(base[-1].v + offsetof(ScriptClosure, constants));
             const u64 table = f.v, key = from[command >> 17 & 0xff].v;
             v.memory.Add(table, 0x40);
             if (const u64 entry = Find(table, String, key); entry != 0) {
-                v.memory.Add(entry, 0x20);
+                v.memory.Add(entry, sizeof(ScriptEntry));
             }
         }
         v.memory.Take(v.input);
@@ -1393,7 +1399,7 @@ MACHINE __attribute__((noinline)) u64 RunChecked(u64 L, const u32* pc, s64 depth
             waiting = &v;
             if (kind == 3) {
                 patched.object = v.arguments[0], patched.function = v.function;
-                W<u64>(patched.object + 0x10, reinterpret_cast<u64>(&CallOnce));
+                W<u64>(patched.object + offsetof(ScriptGameFunction, function), reinterpret_cast<u64>(&CallOnce));
             }
         }
         const u64 result = game();
@@ -1432,8 +1438,8 @@ MACHINE __attribute__((noinline)) u64 RunChecked(u64 L, const u32* pc, s64 depth
 
 /// 0x024a8e80 (state, command, depth)
 u64 PS4_SYSV_ABI Enter(u64 L, const u32* pc, s32 depth) {
-    const u64 G = R<u64>(L + 0x10);
-    if (!on.load(std::memory_order_relaxed) || R<u64>(G + 0x498) != 0 || R<u64>(G + 0x4a0) != 0) { // (a debugger, the profiler)
+    const u64 G = R<u64>(L + offsetof(ScriptVm, globals_record));
+    if (!on.load(std::memory_order_relaxed) || R<u64>(G + offsetof(ScriptGlobals, debug_hook)) != 0 || R<u64>(G + offsetof(ScriptGlobals, profiler)) != 0) { // (a debugger, the profiler)
         ++c_game_runs;
         static const LoopFn game = reinterpret_cast<LoopFn>(GuestHooks::OriginalEntry("HksExecute")); // (the first scripts run long before the part can be switched on)
         return game(L, pc, depth);
@@ -1475,8 +1481,8 @@ void Switch(bool wanted) {
             asked[i] = Global(AskedPlaces[i].address);
         }
         Point();
-        table_length = reinterpret_cast<LengthFn>(Global(0x01ea24e0)), next_of_list = Global(0x01ea13e0);
-        table_next = reinterpret_cast<NextFn>(Global(0x01e85ba0)), next_of_table = Global(0x01ea21f0), references = Global(0x069f4200);
+        table_length = reinterpret_cast<LengthFn>(Global(At::ScriptTableLength)), next_of_list = Global(At::ScriptNextOfList);
+        table_next = reinterpret_cast<NextFn>(Global(At::ScriptTableNext)), next_of_table = Global(At::ScriptNextOfTable), references = Global(At::ScriptReferenceListMark);
         if (game_loop == nullptr || !MakeCopy()) {
             failed.store(true);
             return;

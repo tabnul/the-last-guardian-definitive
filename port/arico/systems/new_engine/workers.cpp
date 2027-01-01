@@ -35,9 +35,16 @@ extern "C" __declspec(dllimport) void __stdcall WakeByAddressSingle(void* addres
 #include <nlohmann/json.hpp>
 
 #include "base/log.h"
+#include "arico/binding/animation.h"
 #include "arico/binding/class_registry.h"
+#include "arico/binding/frame_functions.h"
 #include "arico/binding/game_app.h"
+#include "arico/binding/game_functions.h"
+#include "arico/binding/job.h"
 #include "arico/binding/native_guest.h"
+#include "arico/binding/sound_manager.h"
+#include "arico/binding/task_graph.h"
+#include "arico/binding/thread_words.h"
 #include "arico/binding/world.h"
 #include "arico/systems/new_engine/engine.h"
 #include "arico/systems/new_engine/plan.h"
@@ -45,9 +52,9 @@ extern "C" __declspec(dllimport) void __stdcall WakeByAddressSingle(void* addres
 namespace Core::NewEngine::Workers {
 namespace {
 using namespace Core::NativeGuest;
+using namespace Core::Binding;
 
 constexpr u32 MainSeat = 0, MostWorkers = 15, Outside = MostWorkers + 1, Seats = Outside + 1; // the main thread, the game's workers, everybody else (no thread sits there)
-constexpr u64 SignalSema = 0x024bf028;
 
 u32 FromEnv(Diag::Name name, u32 otherwise) {
     const char* e = Diag::Raw(name);
@@ -252,11 +259,11 @@ std::mutex aside_lock;
 std::vector<u64> aside;
 std::atomic<u32> aside_count{0}, aside_untold{0}; ///< all of them; those with a word nobody tells of
 std::atomic<bool> lookout{false};                 ///< somebody sleeps with a short limit and looks at them
-/// Whoever opens this job's word tells us: a character's animation job (callback 0x01caa310, the character + 0x40) that waits for its lock + 0x8c (DelayPrepareTick opens it:
-/// JobLocksOpened), and the job that reads the card's answer (0x01729b90, the query label: NotifyQueryLabel)
+/// Whoever opens this job's word tells us: a character's animation job (CharacterJob, the character first in its payload) that waits for the character's stopped_lock (DelayPrepareTick opens it:
+/// JobLocksOpened), and the job that reads the card's answer (CollectJob, the query label: NotifyQueryLabel)
 bool IsTold(u64 job) {
-    const u64 callback = R<u64>(job + 8);
-    return (callback == Global(0x01caa310) && R<u64>(job + 0x18) == R<u64>(job + 0x40) + 0x8c) || callback == Global(0x01729b90);
+    const u64 callback = R<u64>(job + offsetof(JobRecord, callback));
+    return (callback == Global(At::CharacterJob) && R<u64>(job + offsetof(JobRecord, sync_word)) == R<u64>(job + offsetof(JobRecord, payload)) + offsetof(CharacterAnimation, stopped_lock)) || callback == Global(At::CollectJob);
 }
 /// (under the lock)
 void CountAside() {
@@ -265,8 +272,8 @@ void CountAside() {
 }
 
 bool MayRun(u64 job) {
-    const u64 word = R<u64>(job + 0x18);
-    return word == 0 || (std::atomic_ref<u32>(*reinterpret_cast<u32*>(word)).load(std::memory_order_acquire) & R<u32>(job + 0x20)) == 0;
+    const u64 word = R<u64>(job + offsetof(JobRecord, sync_word));
+    return word == 0 || (std::atomic_ref<u32>(*reinterpret_cast<u32*>(word)).load(std::memory_order_acquire) & R<u32>(job + offsetof(JobRecord, sync_mask))) == 0;
 }
 void Queued(u64 entry, u32 level) {
     const u32 seat = t_seat >= 0 ? static_cast<u32>(t_seat) : Outside;
@@ -282,13 +289,13 @@ void Queued(u64 entry, u32 level) {
     News();
 }
 u32 LevelOfJob(u64 job) {
-    if (const u64 task = R<u64>(job); task != 0) {
+    if (const u64 task = R<u64>(job + offsetof(JobRecord, owner_task)); task != 0) {
         return Plan::LevelOf(task);
     }
     if (t_seat == static_cast<s32>(MainSeat)) {
         return Chain; // (made between two steps by the main thread, which waits for it)
     }
-    return (R<u32>(job + 0x24) & 0x20) != 0 ? Later : Soon;
+    return (R<u32>(job + offsetof(JobRecord, kind)) & 0x20) != 0 ? Later : Soon;
 }
 /// Those whose word is open now go into the queues. How many
 u32 LookAside() {
@@ -333,8 +340,8 @@ std::string WhatIsAside() {
     const std::scoped_lock lock{aside_lock};
     std::string text = fmt::format("{}", aside.size());
     for (std::size_t i = 0; i < aside.size() && i < 12; ++i) {
-        const u64 job = aside[i], word = R<u64>(job + 0x18), base = NativeDraw::ImageBase();
-        text += fmt::format(" [callback {:x}, word {:#x} = {:#x}]", R<u64>(job + 8) - base + 0x1000000, word, word != 0 ? R<u32>(word) : 0);
+        const u64 job = aside[i], word = R<u64>(job + offsetof(JobRecord, sync_word)), base = NativeDraw::ImageBase();
+        text += fmt::format(" [callback {:x}, word {:#x} = {:#x}]", R<u64>(job + offsetof(JobRecord, callback)) - base + At::ImageStart, word, word != 0 ? R<u32>(word) : 0);
     }
     return text;
 }
@@ -372,35 +379,35 @@ u64 Find(u32 me) {
     }
     return 0;
 }
-/// The game's two special duties of a worker: number 7 meets the holder of the app's recursive lock (app + 0x100: mutex + 0x170, owner + 0x178, depth + 0x180), number 1 tells the
-/// render device that a worker is free (App + 0x48, virtual + 0x48; under its default skip hook that call does nothing)
+/// The game's two special duties of a worker: number 7 meets the holder of the sound manager's recursive lock, number 1 tells the graphics owner that a worker is free (its step function; under
+/// its default skip hook that call does nothing)
 void Duty(s32 kind) {
     if (kind != 7 && kind != 1) {
         return;
     }
     const u64 app = R<u64>(Global(Binding::At::App));
-    if (app == 0 || R<u64>(app + (kind == 7 ? 0x100 : 0x48)) == 0) {
+    if (app == 0 || R<u64>(app + (kind == 7 ? offsetof(GameApp, sound_manager) : offsetof(GameApp, graphics))) == 0) {
         return; // (not made yet)
     }
     if (kind == 7) {
-        const u64 lock = R<u64>(app + 0x100);
+        const u64 sound = R<u64>(app + offsetof(GameApp, sound_manager));
         const u64 self = CallA(Binding::At::ThreadSelf);
-        if (R<u64>(lock + 0x178) != self) {
-            CallA(Binding::At::MutexLock, lock + 0x170);
-            W<u64>(lock + 0x178, self);
+        if (R<u64>(sound + offsetof(SoundManager, lock.holder)) != self) {
+            CallA(At::MutexLock, sound + offsetof(SoundManager, lock.mutex));
+            W<u64>(sound + offsetof(SoundManager, lock.holder), self);
         }
-        W<s32>(lock + 0x180, R<s32>(lock + 0x180) + 1);
-        W<u32>(lock + 0x188, 1);
-        const u64 again = R<u64>(R<u64>(Global(Binding::At::App)) + 0x100);
-        W<u32>(again + 0x188, 0);
-        W<s32>(again + 0x180, R<s32>(again + 0x180) - 1);
-        if (R<s32>(again + 0x180) == 0) {
-            W<u64>(again + 0x178, 0);
-            CallA(Binding::At::MutexUnlock, again + 0x170);
+        W<s32>(sound + offsetof(SoundManager, lock.depth), R<s32>(sound + offsetof(SoundManager, lock.depth)) + 1);
+        W<u32>(sound + offsetof(SoundManager, lock_wanted), 1);
+        const u64 again = R<u64>(R<u64>(Global(At::App)) + offsetof(GameApp, sound_manager));
+        W<u32>(again + offsetof(SoundManager, lock_wanted), 0);
+        W<s32>(again + offsetof(SoundManager, lock.depth), R<s32>(again + offsetof(SoundManager, lock.depth)) - 1);
+        if (R<s32>(again + offsetof(SoundManager, lock.depth)) == 0) {
+            W<u64>(again + offsetof(SoundManager, lock.holder), 0);
+            CallA(At::MutexUnlock, again + offsetof(SoundManager, lock.mutex));
         }
     } else {
-        const u64 device = R<u64>(app + 0x48);
-        reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Vcall(device, 0x48))(device); // (as the loop in native_frame.cpp; its hook WaitRenderChain returns at once)
+        const u64 device = R<u64>(app + offsetof(GameApp, graphics));
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Vcall(device, offsetof(GraphicsOwnerFunctions, step)))(device); // (as the loop in native_frame.cpp; its hook WaitRenderChain returns at once)
     }
 }
 /// One entry run on this thread. Returns the job of the game it set free and this thread goes on with itself (0: none)
@@ -410,14 +417,14 @@ u64 RunEntry(u64 entry, u64 system, u64 tcb, u32 me) {
         if (work->handed_ns != 0) {
             piece_after.Add(NowNs() - work->handed_ns);
         }
-        const u64 before = R<u64>(tcb - 0x18);
-        W<u64>(tcb - 0x18, work->task);
+        const u64 before = R<u64>(ThreadJobOwnerPlace(tcb));
+        W<u64>(ThreadJobOwnerPlace(tcb), work->task);
         work->run(work);
-        W<u64>(tcb - 0x18, before);
+        W<u64>(ThreadJobOwnerPlace(tcb), before);
         Bump(seats[me].pieces);
         return 0;
     }
-    const u64 task = R<u64>(entry); // (read now: the job record goes back to the pool)
+    const u64 task = R<u64>(entry + offsetof(JobRecord, owner_task)); // (read now: the job record goes back to the pool)
     t_right = true;               // (what its signal group sets free may stay here: JobRun in native_frame.cpp asks TakeKeepRight)
     CallA(Binding::At::RunJob, system, entry); // the game's address: our run and the tools' hooks on it
     t_right = false;
@@ -425,8 +432,8 @@ u64 RunEntry(u64 entry, u64 system, u64 tcb, u32 me) {
         t_keeps = true;
         Plan::JobEnded(task);
         t_keeps = false;
-        if (!InStep() && std::atomic_ref<s32>(*reinterpret_cast<s32*>(task + 0x78)).load(std::memory_order_acquire) <= 1) {
-            CallA(SignalSema, R<u64>(system + 0x1b0), u64{1}); // (the game's own graph run waits on it)
+        if (!InStep() && std::atomic_ref<s32>(*reinterpret_cast<s32*>(task + offsetof(TaskNode, pending_jobs))).load(std::memory_order_acquire) <= 1) {
+            CallA(At::SignalSema, R<u64>(system + offsetof(JobPoolRecord, idle_semaphore)), u64{1}); // (the game's own graph run waits on it)
         }
     }
     Bump(seats[me].jobs);
@@ -481,13 +488,13 @@ void Rest(u32 me, u64 system, bool (*done)()) {
     s.since.store(NowNs(), std::memory_order_relaxed);
     idle.fetch_or(bit, std::memory_order_seq_cst);
     std::atomic_thread_fence(std::memory_order_seq_cst);
-    const bool news = (works && Anything()) || (done != nullptr && done()) || R<u32>(system + 0x118) != 0 || (works && !looks && aside_untold.load(std::memory_order_seq_cst) != 0 && !lookout.load(std::memory_order_seq_cst));
+    const bool news = (works && Anything()) || (done != nullptr && done()) || R<u32>(system + offsetof(JobPoolRecord, quit_wanted)) != 0 || (works && !looks && aside_untold.load(std::memory_order_seq_cst) != 0 && !lookout.load(std::memory_order_seq_cst));
     if (!news) {
         const bool worker = me != MainSeat;
-        if (worker) { // the game counts the workers that are awake (+ 0x110); outside a step of ours its main thread waits for one that goes to sleep
-            std::atomic_ref<s32>(*reinterpret_cast<s32*>(system + 0x110)).fetch_sub(1);
+        if (worker) { // the game counts the workers that are awake; outside a step of ours its main thread waits for one that goes to sleep
+            std::atomic_ref<s32>(*reinterpret_cast<s32*>(system + offsetof(JobPoolRecord, awake_workers))).fetch_sub(1);
             if (!InStep()) {
-                CallA(SignalSema, R<u64>(system + 0x1b0), u64{1});
+                CallA(At::SignalSema, R<u64>(system + offsetof(JobPoolRecord, idle_semaphore)), u64{1});
             }
         }
         Asleep(s, looks ? LookUs : aside_count.load(std::memory_order_relaxed) != 0 ? 2000 : 100000); // (2 ms: a net under those who should have told)
@@ -495,7 +502,7 @@ void Rest(u32 me, u64 system, bool (*done)()) {
             woke_after.Add(NowNs() - s.roused_ns.load(std::memory_order_relaxed));
         }
         if (worker) {
-            std::atomic_ref<s32>(*reinterpret_cast<s32*>(system + 0x110)).fetch_add(1);
+            std::atomic_ref<s32>(*reinterpret_cast<s32*>(system + offsetof(JobPoolRecord, awake_workers))).fetch_add(1);
         }
         Bump(looks ? s.looks : s.sleeps);
     }
@@ -514,16 +521,16 @@ void Rest(u32 me, u64 system, bool (*done)()) {
 }
 /// The game's own rings: nothing goes there with our scheduler on. A job found there all the same is not left behind
 void EmptyRings(u64 system) {
-    for (const u64 ring : {system + 0x160, system + 0x148, system + 0x178, system + 0x190}) {
-        const auto read = std::atomic_ref<u32>(*reinterpret_cast<u32*>(ring + 0xc)), write = std::atomic_ref<u32>(*reinterpret_cast<u32*>(ring + 0x10));
+    for (const u64 ring : {system + offsetof(JobPoolRecord, main_ring), system + offsetof(JobPoolRecord, second_ring), system + offsetof(JobPoolRecord, third_ring), system + offsetof(JobPoolRecord, blocked_ring)}) {
+        const auto read = std::atomic_ref<u32>(*reinterpret_cast<u32*>(ring + offsetof(JobRing, read_index))), write = std::atomic_ref<u32>(*reinterpret_cast<u32*>(ring + offsetof(JobRing, write_index)));
         while (read.load(std::memory_order_acquire) != write.load(std::memory_order_acquire)) {
-            SpinLock(ring + 0x14);
+            SpinLock(ring + offsetof(JobRing, lock));
             u64 job = 0;
             if (const u32 r = read.load(std::memory_order_relaxed); r != write.load(std::memory_order_relaxed)) {
-                job = R<u64>(R<u64>(ring) + 8ull * ((R<u32>(ring + 8) - 1) & r));
+                job = R<u64>(R<u64>(ring + offsetof(JobRing, entries)) + 8ull * ((R<u32>(ring + offsetof(JobRing, size)) - 1) & r));
                 read.store(r + 1, std::memory_order_release);
             }
-            SpinUnlock(ring + 0x14);
+            SpinUnlock(ring + offsetof(JobRing, lock));
             if (job != 0) {
                 Post(job);
             }
@@ -536,7 +543,7 @@ void Yield() {
     std::this_thread::yield();
 }
 u64 CurrentTask() {
-    return R<u64>(GuestTcb() - 0x18);
+    return R<u64>(ThreadJobOwnerPlace());
 }
 bool Begun() {
     return c_posted.load(std::memory_order_acquire) != 0;
@@ -628,7 +635,7 @@ void Loop(u64 system, u64 tcb, s32 kind) {
         }
         Taken();
         if (entry == 0) {
-            if (R<u32>(system + 0x118) != 0) {
+            if (R<u32>(system + offsetof(JobPoolRecord, quit_wanted)) != 0) {
                 break;
             }
             EmptyRings(system);
@@ -639,7 +646,7 @@ void Loop(u64 system, u64 tcb, s32 kind) {
             PutAside(entry);
             continue;
         }
-        W<u64>(tcb - 0x40, 0); // (no allocator chosen by the job before)
+        W<u64>(ThreadAllocatorPlace(tcb), 0); // (no allocator chosen by the job before)
         next = RunEntry(entry, system, tcb, me);
     }
     Taken();
@@ -655,7 +662,6 @@ void Loop(u64 system, u64 tcb, s32 kind) {
 namespace {
 /// For the report of a step that hangs: who holds the two locks that most tasks meet at, the world's and the class table's
 std::string TheLocks() {
-    using namespace Binding;
     const u64 app = R<u64>(Global(At::App)), world = app != 0 ? R<u64>(app + offsetof(GameApp, world)) : 0, classes = R<u64>(Global(At::ObjectManager));
     if (world == 0 || classes == 0) {
         return "no world";
@@ -667,9 +673,10 @@ std::string TheLocks() {
 void HelpUntil(u64 system, bool (*done)()) {
     const u64 tcb = GuestTcb();
     t_seat = static_cast<s32>(MainSeat);
-    // While the main thread waits for the step, the last reference of an object does not destroy it here in the middle of it (TCB - 0x48 bit 0)
-    const u8 rights = R<u8>(tcb - 0x48);
-    W<u8>(tcb - 0x48, rights & ~u8{1});
+    // While the main thread waits for the step, the last reference of an object does not destroy it here in the middle of it (ThreadWords::destroys bit 0)
+    const u64 destroys = ThreadWordsAt(tcb) + offsetof(ThreadWords, destroys);
+    const u8 rights = R<u8>(destroys);
+    W<u8>(destroys, rights & ~u8{1});
     u64 quiet_since = NowNs();
     while (!done()) {
         Rest(MainSeat, system, done);
@@ -680,7 +687,7 @@ void HelpUntil(u64 system, bool (*done)()) {
             }
         }
     }
-    W<u8>(tcb - 0x48, rights);
+    W<u8>(destroys, rights);
 }
 void WakeMain() {
     std::atomic_thread_fence(std::memory_order_seq_cst);

@@ -6244,33 +6244,6 @@ nlohmann::json Report() {
 
 } // namespace Core::Vkb::Stream
 
-namespace Core::Vkb {
-namespace {
-thread_local u8 t_queue = NoQueue; ///< issue 74: the queue of the jobs this thread makes now
-} // namespace
-QueueScope::QueueScope(u32 queue) : saved(t_queue) {
-    t_queue = queue <= 64 || queue == UnknownQueue ? static_cast<u8>(queue) : NoQueue;
-}
-QueueScope::~QueueScope() {
-    t_queue = saved;
-}
-u8 CurrentQueue() {
-    return t_queue;
-}
-namespace {
-thread_local u32 t_late_data = 0; ///< > 0 inside a LateData scope: the jobs made now wait for the game's submit
-}
-LateDataScope::LateDataScope() {
-    ++t_late_data;
-}
-LateDataScope::~LateDataScope() {
-    --t_late_data;
-}
-bool LateDataNow() {
-    return t_late_data != 0;
-}
-} // namespace Core::Vkb
-
 /// The answers for the output code (arico/vk/frame_work.h)
 namespace Core::Vk::FrameWork {
 

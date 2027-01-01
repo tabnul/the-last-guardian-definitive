@@ -26,6 +26,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "arico/binding/ai.h"
 #include "arico/binding/game_addresses.h"
 #include "base/types.h"
 #include "arico/binding/frame_counts.h"
@@ -483,7 +484,7 @@ u64 PS4_SYSV_ABI ImpactPost(GuestHooks::MidContext* context) {
     return 0;
 }
 
-// C-h. A soldier turns to a new random direction in 5 to 35 updates (SoldierAi2_PlayerInteract: + 0x360 = the updates left, + 0x350 = one update's part). Hooked where
+// C-h. A soldier turns to a new random direction in 5 to 35 updates (SoldierAi2_PlayerInteract: turn_updates_left = the updates left, + 0x350 = one update's part). Hooked where
 // the count is known and the part is not worked out yet (0x01540050, eax = the count, rdi = the soldier's data): the count becomes the same time in updates of now.
 u64 PS4_SYSV_ABI SoldierTurn(GuestHooks::MidContext* context) {
     const float f = RawFrameTime() * 30.0f;
@@ -495,7 +496,7 @@ u64 PS4_SYSV_ABI SoldierTurn(GuestHooks::MidContext* context) {
     if (count <= 0 || own == count) {
         return 0;
     }
-    std::memcpy(reinterpret_cast<void*>(context->rdi + 0x360), &own, sizeof(own));
+    std::memcpy(reinterpret_cast<void*>(context->rdi + offsetof(SoldierData, turn_updates_left)), &own, sizeof(own));
     context->rax = static_cast<u32>(own);
     if (c_soldier_turns.fetch_add(1, std::memory_order_relaxed) == 0) {
         std::printf("Frame counts: a soldier's turn takes the time it takes at 30 FPS (%d updates for %d)\n", own, count);

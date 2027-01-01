@@ -254,8 +254,11 @@ public:
         // the number of records and the first one as they were written: the memory they went to is slow to read right after
         std::array<u32, Tracker::RecordFirstWord + 1> noted{};
         const BufferBinding* const block = At(stage.constants, program.buffers[0].slot.slot);
-        if (Trims::On(Trims::KeepBatch) && constants.size() >= noted.size() && block != nullptr &&
-            Vkb::Compute::NotedConstants(block->buffer.value, block->memory.address, noted[Tracker::RecordCountWord], noted[Tracker::RecordFirstWord])) {
+        const ParticleConstants::Given given = Trims::On(Trims::KeepBatch) && constants.size() >= noted.size() && block != nullptr
+                                                   ? ParticleConstants::Noted(block->buffer.value, block->memory.address)
+                                                   : ParticleConstants::Given{};
+        if (given.known) {
+            noted[Tracker::RecordCountWord] = given.count, noted[Tracker::RecordFirstWord] = given.first;
             Count(batch_kept);
             if (Trims::On(Trims::FlatCheck) && (noted[Tracker::RecordCountWord] != constants[Tracker::RecordCountWord] || noted[Tracker::RecordFirstWord] != constants[Tracker::RecordFirstWord])) {
                 Count(batch_different);

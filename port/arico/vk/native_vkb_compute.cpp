@@ -788,21 +788,6 @@ const Core::Device::Dispatches::Program* ProgramOf(Core::Device::ProgramId id) {
 
 namespace {
 std::atomic<u64> c_fewer_dispatches{0}, c_fewer_failed{0};
-/// NoteConstants: the last particle constants this thread wrote
-struct Noted {
-    u64 buffer{}, id{}, address{};
-    u32 version{}, count{}, first{};
-};
-thread_local Noted t_noted;
-thread_local const GivenConstants* t_given = nullptr;
-constexpr u64 MemoryOfBuffer = 0x60, VersionOfBuffer = 0x160, BytesOfBuffer = 0x180; ///< of the game's buffer object: its V#, the number each new memory gets, its size
-constexpr u32 ParticleBlockBytes = 0x1f0;
-template <class T>
-T Read(u64 at) {
-    T value;
-    std::memcpy(&value, reinterpret_cast<const void*>(at), sizeof(T));
-    return value;
-}
 } // namespace
 
 vk::Pipeline FewerFeathers(u64 program) {
@@ -833,38 +818,12 @@ vk::Pipeline FewerFeathers(u64 program) {
     return made;
 }
 
-void NoteConstants(u64 buffer, u64 source) {
-    if (Read<u32>(buffer + BytesOfBuffer) != ParticleBlockBytes) {
-        return;
-    }
-    t_noted = {.buffer = buffer, .id = Bound::NumberOf(buffer), .address = Read<u64>(buffer + MemoryOfBuffer) & 0xff'ffff'ffffull, .version = Read<u32>(buffer + VersionOfBuffer),
-               .count = Read<u32>(source + Core::Tracker::RecordCountWord * 4), .first = Read<u32>(source + Core::Tracker::RecordFirstWord * 4)};
-}
-
-bool NotedConstants(u64 buffer_id, u64 address, u32& count, u32& first) {
-    if (t_given != nullptr) { // (a thread that records for another one)
-        count = t_given->count, first = t_given->first;
-        return t_given->known;
-    }
-    if (buffer_id == 0 || t_noted.id != buffer_id || t_noted.address != address || Read<u32>(t_noted.buffer + VersionOfBuffer) != t_noted.version) { // (the id is bound now: its object is there)
-        return false;
-    }
-    count = t_noted.count, first = t_noted.first;
-    return true;
-}
-
-GivenConstants NotedFor(const Core::Device::Dispatches::Program& program, const Core::Device::StageBindings& stage) {
-    GivenConstants out;
+Core::Device::ParticleConstants::Given NotedFor(const Core::Device::Dispatches::Program& program, const Core::Device::StageBindings& stage) {
     if (!Stream::IsLanternShader(program.hash) || program.buffers.empty() || program.buffers[0].slot.kind != Core::Device::SlotKind::Constant) {
-        return out;
+        return {};
     }
-    if (const auto* block = Core::Device::At(stage.constants, program.buffers[0].slot.slot); block != nullptr) {
-        out.known = NotedConstants(block->buffer.value, block->memory.address, out.count, out.first);
-    }
-    return out;
-}
-void GiveConstants(const GivenConstants* constants) {
-    t_given = constants;
+    const auto* const block = Core::Device::At(stage.constants, program.buffers[0].slot.slot);
+    return block != nullptr ? Core::Device::ParticleConstants::Noted(block->buffer.value, block->memory.address) : Core::Device::ParticleConstants::Given{};
 }
 bool FrameDumpArmed() {
     return frame_dump.armed.load(std::memory_order_relaxed);

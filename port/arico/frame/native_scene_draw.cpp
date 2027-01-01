@@ -3631,7 +3631,7 @@ void NapUntil(WaitPlace& place, Ready&& ready, u32 setting) {
 u64 PS4_SYSV_ABI FramePost(u64, u64, u64, u64, u64, u64, u64, u64) {
     const u64 app = R<u64>(Global(At::App));
     const u64 fd = R<u64>(app + offsetof(GameApp, frame_data) + 8ull * R<u32>(app + offsetof(GameApp, frame_data_index)));
-    W<u32>(fd + 0x31efc, 0);
+    W<u32>(fd + offsetof(FrameData, cleared_at_post), 0);
     CallA(At::FrameDataBeforePost, fd);
     std::atomic_ref<s32> state(*reinterpret_cast<s32*>(fd + offsetof(FrameData, state)));
     const auto begun = [&] { return state.load(std::memory_order_acquire) > 1; };

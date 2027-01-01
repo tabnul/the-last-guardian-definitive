@@ -150,7 +150,8 @@ struct PhysicsManagerFunctions {
     u64 cast; ///< (manager, query): a ray or a shape through the world
     u8 unused_088[0x8];
     u64 find_bodies; ///< (manager, query)
-    u8 unused_098[0xb8];
+    u64 ask_body_triangles; ///< (manager, question): the triangles of one thing in a box
+    u8 unused_0a0[0xb0];
     u64 before_flush; ///< (manager)
     u64 after_flush; ///< (manager)
 };
@@ -161,14 +162,19 @@ static_assert(offsetof(PhysicsManagerFunctions, collect_step) == 0x68);
 static_assert(offsetof(PhysicsManagerFunctions, end_step) == 0x78);
 static_assert(offsetof(PhysicsManagerFunctions, cast) == 0x80);
 static_assert(offsetof(PhysicsManagerFunctions, find_bodies) == 0x90);
+static_assert(offsetof(PhysicsManagerFunctions, ask_body_triangles) == 0x98);
 static_assert(offsetof(PhysicsManagerFunctions, before_flush) == 0x150);
 static_assert(offsetof(PhysicsManagerFunctions, after_flush) == 0x158);
 
 /// of an object the PhysicsManager tells of its step
 struct SteppedBodyFunctions {
-    u8 unused_000[0x40];
+    u8 unused_000[0x30];
+    u64 step_begins; ///< (object, address of the StepInfo's address): the first round at a step's begin
+    u64 step_begins_second; ///< (object, StepInfo): the second round
     u64 step_told; ///< (object, StepInfo)
 };
+static_assert(offsetof(SteppedBodyFunctions, step_begins) == 0x30);
+static_assert(offsetof(SteppedBodyFunctions, step_begins_second) == 0x38);
 static_assert(offsetof(SteppedBodyFunctions, step_told) == 0x40);
 
 /// of a PhysicsCharacter

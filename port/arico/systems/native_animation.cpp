@@ -868,7 +868,7 @@ u64 PS4_SYSV_ABI UpdateBonesTick(u64, u64, u64, u64, u64, u64, u64, u64) {
 /// its hooks.json entry must stay BEFORE K2_TaskObject (K2 runs first, returns 0, then this).
 u64 PS4_SYSV_ABI ActiveTick(GuestHooks::MidContext* c) {
     const u64 x = c->rdi;
-    const NewEngine::Piece piece{"animation", x, R<u32>(x + 0x54), R<u32>(x + 0x4c)};
+    const NewEngine::Piece piece{"animation", x, R<u32>(x + offsetof(CharacterAnimation, stage)), R<u32>(x + offsetof(CharacterAnimation, flags))};
     const auto t0 = std::chrono::steady_clock::now();
     struct Timer {
         std::chrono::steady_clock::time_point t;

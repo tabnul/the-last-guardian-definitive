@@ -2,9 +2,9 @@
 // The new engine's plan of a step: see plan.h. Written from the game's graph run (0x01e4a040), its announcing (0x01e4a5d0), starting (0x01e4a6f0), body (0x01e4a840), counting down (0x01e4a8a0)
 // and removing (0x01e49580).
 //
-// A task of the game (0x98 bytes): name + 0xc, what it waits for + 0x28 (declared) and + 0x40 (in use), + 0x20 bit 0: declared changed; count of what is still open + 0x78 (one for itself from
-// the announcing to the end of its start, one for each of its jobs), state + 0x80 (2 announced, 3 starting, 4 started), flags + 0x84 (1 off, 2 waits for its own last run when it starts,
-// 4 may run on after the step and is waited for before the next, 8 a script's, 0x10 kept in every mode, 0x20 its body one priority step higher), the word its body waits for + 0x88.
+// A task of the game (TaskNode): what it waits for is declared in staged_dependencies and in use in dependencies; dependency_bits bit 0: declared changed; pending_jobs counts what is still open (one
+// for itself from the announcing to the end of its start, one for each of its jobs); state: 2 announced, 3 starting, 4 started; flags: 1 off, 2 waits for its own last run when it starts,
+// 4 may run on after the step and is waited for before the next, 8 a script's, 0x10 kept in every mode, 0x20 its body one priority step higher; body_wait_word is what its body waits for.
 
 #include "arico/systems/new_engine/plan.h"
 
@@ -24,15 +24,21 @@
 #include <fmt/format.h>
 #include <nlohmann/json.hpp>
 
+#include "arico/binding/game_app.h"
+#include "arico/binding/game_function_tables.h"
+#include "arico/binding/game_functions.h"
+#include "arico/binding/game_object.h"
+#include "arico/binding/job.h"
 #include "arico/binding/native_guest.h"
+#include "arico/binding/scene_node.h"
+#include "arico/binding/task_graph.h"
 #include "arico/systems/new_engine/engine.h"
 #include "arico/systems/new_engine/workers.h"
 
 namespace Core::NewEngine::Plan {
 namespace {
 using namespace Core::NativeGuest;
-
-constexpr u64 NodeStart = 0x01e4a6f0, NodeBody = 0x01e4a840, BodyRecord = 0x026d7090, CountDown = 0x01e4a8a0, InputsReset = 0x01e49810, ApplyRemovals = 0x01e49580, Delete = 0x024bd8a8;
+using namespace Core::Binding;
 
 // ---- the table ----
 struct Row {
@@ -130,10 +136,10 @@ nlohmann::json report_plan, report_row;           ///< (lock) of the last plan m
 double step_us = 0, row_us = 0;                   ///< (lock) smoothed
 
 std::atomic_ref<s32> Open(u64 node) {
-    return std::atomic_ref<s32>(*reinterpret_cast<s32*>(node + 0x78));
+    return std::atomic_ref<s32>(*reinterpret_cast<s32*>(node + offsetof(TaskNode, pending_jobs)));
 }
 std::atomic_ref<u32> State(u64 node) {
-    return std::atomic_ref<u32>(*reinterpret_cast<u32*>(node + 0x80));
+    return std::atomic_ref<u32>(*reinterpret_cast<u32*>(node + offsetof(TaskNode, state)));
 }
 /// The game's own test: a task that is just being started holds one count itself
 bool NodeOver(u64 node) {
@@ -141,45 +147,45 @@ bool NodeOver(u64 node) {
     return State(node).load(std::memory_order_acquire) == 3 ? open == 1 : open == 0;
 }
 std::string_view NameOf(u64 node) {
-    std::string_view name = NameTextOf(R<u32>(node + 0xc));
+    std::string_view name = NameTextOf(R<u32>(node + offsetof(TaskNode, name)));
     return name.starts_with("Task:") ? name.substr(5) : name;
 }
 /// As the game does it at this place: the inputs in use made anew from the declared ones where they changed
 void RenewInputs(u64 system) {
-    if (R<u32>(R<u64>(Global(Binding::At::App)) + 0x1bc) != 0) {
+    if (R<u32>(R<u64>(Global(At::App)) + offsetof(GameApp, paused)) != 0) {
         return;
     }
-    const u32 n = R<u32>(system + 0x30);
+    const u32 n = R<u32>(system + offsetof(TaskGraph, nodes.count));
     for (u32 i = 0; i < n; ++i) {
-        const u64 node = R<u64>(R<u64>(system + 0x28) + 8ull * i);
-        if ((R<u8>(node + 0x20) & 1) == 0) {
+        const u64 node = R<u64>(R<u64>(system + offsetof(TaskGraph, nodes.data)) + 8ull * i);
+        if ((R<u8>(node + offsetof(TaskNode, dependency_bits)) & 1) == 0) {
             continue;
         }
-        const u32 inputs = R<u32>(node + 0x30);
-        CallA(InputsReset, node + 0x40, u64{inputs});
+        const u32 inputs = R<u32>(node + offsetof(TaskNode, staged_dependencies.count));
+        CallA(At::ReleaseAndReserveReferences, node + offsetof(TaskNode, dependencies), u64{inputs});
         if (inputs != 0) {
-            W<u32>(node + 0x48, inputs);
-            const u64 from = R<u64>(node + 0x28), to = R<u64>(node + 0x40);
+            W<u32>(node + offsetof(TaskNode, dependencies.count), inputs);
+            const u64 from = R<u64>(node + offsetof(TaskNode, staged_dependencies.data)), to = R<u64>(node + offsetof(TaskNode, dependencies.data));
             for (u32 k = 0; k < inputs; ++k) {
                 const u64 input = R<u64>(from + 8ull * k);
                 W<u64>(to + 8ull * k, input);
                 AddRef(input);
             }
         }
-        W<u8>(node + 0x20, R<u8>(node + 0x20) & 0xfe);
+        W<u8>(node + offsetof(TaskNode, dependency_bits), R<u8>(node + offsetof(TaskNode, dependency_bits)) & 0xfe);
     }
 }
 /// What the plan depends on
 void Look(u64 system, std::vector<u64>& out) {
-    const u32 n = R<u32>(system + 0x30);
-    const u64 list = R<u64>(system + 0x28);
+    const u32 n = R<u32>(system + offsetof(TaskGraph, nodes.count));
+    const u64 list = R<u64>(system + offsetof(TaskGraph, nodes.data));
     for (u32 i = 0; i < n; ++i) {
         const u64 node = R<u64>(list + 8ull * i);
-        const u32 inputs = R<u32>(node + 0x48);
+        const u32 inputs = R<u32>(node + offsetof(TaskNode, dependencies.count));
         out.push_back(node);
-        out.push_back(u64{R<u32>(node + 0xc)} << 32 | (R<u32>(node + 0x84) & 0xff) << 16 | inputs);
+        out.push_back(u64{R<u32>(node + offsetof(TaskNode, name))} << 32 | (R<u32>(node + offsetof(TaskNode, flags)) & 0xff) << 16 | inputs);
         for (u32 k = 0; k < inputs; ++k) {
-            out.push_back(R<u64>(R<u64>(node + 0x40) + 8ull * k));
+            out.push_back(R<u64>(R<u64>(node + offsetof(TaskNode, dependencies.data)) + 8ull * k));
         }
     }
 }
@@ -211,11 +217,11 @@ bool Connect(Data& d, u64 system) {
             before[b].push_back(a);
         }
     };
-    const u64 list = R<u64>(system + 0x28);
+    const u64 list = R<u64>(system + offsetof(TaskGraph, nodes.data));
     for (u32 b = 0; b < d.count; ++b) {
         const u64 node = R<u64>(list + 8ull * b);
-        for (u32 k = 0, n = R<u32>(node + 0x48); k < n; ++k) {
-            const Task* a = d.Find(R<u64>(R<u64>(node + 0x40) + 8ull * k));
+        for (u32 k = 0, n = R<u32>(node + offsetof(TaskNode, dependencies.count)); k < n; ++k) {
+            const Task* a = d.Find(R<u64>(R<u64>(node + offsetof(TaskNode, dependencies.data)) + 8ull * k));
             if (a == nullptr) {
                 continue; // (not one of the system's tasks: nobody starts it, the game's test finds it over at once)
             }
@@ -264,15 +270,15 @@ void NotePlan(const Data& d) {
 }
 std::unique_ptr<Data> Make(u64 system, std::vector<u64>&& looks, const Data* last) {
     auto d = std::make_unique<Data>();
-    d->count = std::min(R<u32>(system + 0x30), 900u); // (some 125 in play)
+    d->count = std::min(R<u32>(system + offsetof(TaskGraph, nodes.count)), 900u); // (some 125 in play)
     d->tasks = std::make_unique<Task[]>(d->count);
     d->looks = std::move(looks);
     d->names.resize(d->count);
-    const u64 list = R<u64>(system + 0x28);
+    const u64 list = R<u64>(system + offsetof(TaskGraph, nodes.data));
     for (u32 i = 0; i < d->count; ++i) {
         Task& t = d->tasks[i];
         t.node = R<u64>(list + 8ull * i);
-        t.flags = R<u32>(t.node + 0x84);
+        t.flags = R<u32>(t.node + offsetof(TaskNode, flags));
         const std::string_view name = NameOf(t.node);
         d->names[i] = name;
         if (const auto it = RowOf().find(name); it != RowOf().end()) {
@@ -385,7 +391,7 @@ void LookWhetherOver(Data& d, Task& t) {
         Finish(d, t);
     }
 }
-/// The game's start of a task (0x01e4a6f0 and what follows it in 0x01e4a040), on any thread: its body as a job in our queues. The name the game prints for a profiler is left out
+/// The game's start of a task (NodeStart and what follows it in the graph run), on any thread: its body as a job in our queues. The name the game prints for a profiler is left out
 void Start(Data& d, Task& t) {
     const u64 node = t.node;
     if ((t.flags & 2) != 0 && Open(node).load(std::memory_order_acquire) > 1) { // jobs of its last run still go. The game waits here; ours goes on, and whoever ends the last of them starts it
@@ -395,30 +401,30 @@ void Start(Data& d, Task& t) {
             return;
         }
     }
-    const u64 tcb = GuestTcb(), before = R<u64>(tcb - 0x18);
+    const u64 tcb = GuestTcb(), before = R<u64>(ThreadJobOwnerPlace(tcb));
     t.started_ns.store(NowNs(), std::memory_order_relaxed);
-    CallA(NodeStart, node); // state 3, this thread's current task: a job made now belongs to it (the game's function, so that the timeline still sees each start; it waits for nothing here)
+    CallA(At::NodeStart, node); // state 3, this thread's current task: a job made now belongs to it (the game's function, so that the timeline still sees each start; it waits for nothing here)
     struct alignas(8) {
         u64 callback;
         u32 kind, pad0;
         u64 signal, word;
         u32 mask, pad1;
-    } const what{Global(NodeBody), (R<u32>(node + 0x84) & 0x20) * 2 + 0x10, 0, 0, R<u64>(node + 0x88), 0xffffffffu, 0};
-    const u64 job = CallA(Binding::At::NewJob, reinterpret_cast<u64>(&what));
-    W<u64>(job + 0x30, Global(BodyRecord));
-    W<u64>(job + 0x38, 0);
-    W<u64>(tcb - 0x18, before);
+    } const what{Global(At::NodeBody), (R<u32>(node + offsetof(TaskNode, flags)) & 0x20) * 2 + 0x10, 0, 0, R<u64>(node + offsetof(TaskNode, body_wait_word)), 0xffffffffu, 0};
+    const u64 job = CallA(At::NewJob, reinterpret_cast<u64>(&what));
+    W<u64>(job + offsetof(JobRecord, payload_functions), Global(At::JobRecordFunctions));
+    W<u64>(job + offsetof(JobRecord, group_id), 0);
+    W<u64>(ThreadJobOwnerPlace(tcb), before);
     const u32 phase = t.phase.load(std::memory_order_relaxed);
-    if (std::atomic_ref<s32>(*reinterpret_cast<s32*>(job + 0x28)).fetch_sub(1) == 1) {
-        if ((R<u8>(R<u64>(Global(Binding::At::JobSystem)) + 0x100) & 1) != 0) { // the game's switch "every job at once on the thread that makes it"
-            CallA(Binding::At::RunJob, R<u64>(Global(Binding::At::JobSystem)), job, u64{0xffffffffu});
+    if (std::atomic_ref<s32>(*reinterpret_cast<s32*>(job + offsetof(JobRecord, references))).fetch_sub(1) == 1) {
+        if ((R<u8>(R<u64>(Global(At::JobSystem)) + offsetof(JobPoolRecord, run_at_once)) & 1) != 0) { // the game's switch "every job at once on the thread that makes it"
+            CallA(At::RunJob, R<u64>(Global(At::JobSystem)), job, u64{0xffffffffu});
         } else {
             Workers::Post(job);
         }
     }
     State(node).store(4, std::memory_order_release);
     t.phase.store(phase + 1, std::memory_order_seq_cst); // (before the count goes down: whoever takes it to 0 finds the task started)
-    CallA(CountDown, node + 0x58);
+    CallA(At::NodeRelease, node + offsetof(TaskNode, completion));
     to_start.fetch_sub(1, std::memory_order_acq_rel);
     LookWhetherOver(d, t);
     MaybeOver();
@@ -571,18 +577,18 @@ void End(u64 system) {
             }
             for (u32 i = 0, n = std::min<u32>(pieces_count.load(), static_cast<u32>(pieces.size())); i < n; ++i) {
                 const NotedPiece& p = pieces[i];
-                const u64 entity = R<u64>(p.object + 0x28); // (the characters' and the AI's extensions: the object they belong to, its name + 0xc)
-                last_step["pieces"].push_back({{"what", p.what}, {"name", entity != 0 ? NameTextOf(R<u32>(entity + 0xc)) : ""}, {"object", p.object}, {"stage", p.stage}, {"flags", p.flags},
+                const u64 entity = R<u64>(p.object + offsetof(ObjectComponent, object)); // (the characters' and the AI's extensions: the object they belong to)
+                last_step["pieces"].push_back({{"what", p.what}, {"name", entity != 0 ? NameTextOf(R<u32>(entity + offsetof(SceneNode, name))) : ""}, {"object", p.object}, {"stage", p.stage}, {"flags", p.flags},
                                                {"start_us", (static_cast<double>(p.from) - static_cast<double>(step_from)) / 1000.0}, {"took_us", static_cast<double>(p.to - p.from) / 1000.0}});
             }
         }
     }
-    // what the game does when all is over: tasks that asked to be removed go, and the list + 0x130 (count + 0x138) loses the entries marked + 0x18
-    CallA(ApplyRemovals, system);
-    if (const u32 n = R<u32>(system + 0x30); n < d.count) {
+    // what the game does when all is over: tasks that asked to be removed go, and owned_entries loses the entries marked to_delete
+    CallA(At::GraphFinish, system);
+    if (const u32 n = R<u32>(system + offsetof(TaskGraph, nodes.count)); n < d.count) {
         std::vector<u64> there(n);
         for (u32 i = 0; i < n; ++i) {
-            there[i] = R<u64>(R<u64>(system + 0x28) + 8ull * i);
+            there[i] = R<u64>(R<u64>(system + offsetof(TaskGraph, nodes.data)) + 8ull * i);
         }
         std::sort(there.begin(), there.end());
         for (u32 i = 0; i < d.count; ++i) {
@@ -591,18 +597,18 @@ void End(u64 system) {
             }
         }
     }
-    for (s32 i = R<s32>(system + 0x138) - 1; i >= 0; --i) {
-        const u64 at = R<u64>(system + 0x130);
+    for (s32 i = R<s32>(system + offsetof(TaskGraph, owned_entries.count)) - 1; i >= 0; --i) {
+        const u64 at = R<u64>(system + offsetof(TaskGraph, owned_entries.data));
         const u64 entry = R<u64>(at + 8ull * static_cast<u32>(i));
-        if (entry == 0 || R<u32>(entry + 0x18) == 0) {
+        if (entry == 0 || R<u32>(entry + offsetof(TaskGraphEntry, to_delete)) == 0) {
             continue;
         }
-        const u32 last = R<u32>(system + 0x138) - 1;
+        const u32 last = R<u32>(system + offsetof(TaskGraph, owned_entries.count)) - 1;
         if (static_cast<u32>(i) < last) {
             W<u64>(at + 8ull * static_cast<u32>(i), R<u64>(at + 8ull * last));
         }
-        W<u32>(system + 0x138, last);
-        CallA(Delete, entry);
+        W<u32>(system + offsetof(TaskGraph, owned_entries.count), last);
+        CallA(At::Delete, entry);
     }
 }
 
@@ -634,7 +640,7 @@ std::string WhatIsOpen() {
     for (u32 i = 0; i < d->count; ++i) {
         const Task& t = d->tasks[i];
         const u32 phase = t.phase.load(std::memory_order_acquire) & 3;
-        const s32 open = std::atomic_ref<s32>(*reinterpret_cast<s32*>(t.node + 0x78)).load(std::memory_order_acquire);
+        const s32 open = std::atomic_ref<s32>(*reinterpret_cast<s32*>(t.node + offsetof(TaskNode, pending_jobs))).load(std::memory_order_acquire);
         if (phase == 1) {
             started += fmt::format(" {} ({} jobs open)", d->names[i], open);
         } else if (phase == 0) {
@@ -649,12 +655,12 @@ std::string WhatIsOpen() {
 }
 nlohmann::json OpenTasks() {
     nlohmann::json j = nlohmann::json::array();
-    const u64 system = R<u64>(Global(Binding::At::JobSystem));
+    const u64 system = R<u64>(Global(At::JobSystem));
     if (system == 0) {
         return j;
     }
-    const u64 list = R<u64>(system + 0x28);
-    for (u32 i = 0, n = std::min(R<u32>(system + 0x30), 900u); i < n; ++i) {
+    const u64 list = R<u64>(system + offsetof(TaskGraph, nodes.data));
+    for (u32 i = 0, n = std::min(R<u32>(system + offsetof(TaskGraph, nodes.count)), 900u); i < n; ++i) {
         const u64 node = R<u64>(list + 8ull * i);
         if (const s32 open = Open(node).load(std::memory_order_acquire); open != 0) { // (state 2: announced, 3 and 4: started; an announced task has one open itself)
             j.push_back(fmt::format("{} state {} open {}", NameOf(node), State(node).load(std::memory_order_acquire), open));

@@ -183,7 +183,7 @@ void NoteDynamic(u64 entry, u64 gpu) {
     const u64 size = static_cast<u64>(static_cast<u32>(shape >> 32) * R<u32>(entry + offsetof(GpuBufferObject, used_count)));
     const u8* source = reinterpret_cast<const u8*>(R<u64>(entry + offsetof(GpuBufferObject, memory)));
     if (static_cast<u32>(shape) - 1 > 1 || size == 0 || source == nullptr || R<u64>(Global(At::RenderDevice)) == 0 ||
-        R<u64>(R<u64>(Global(At::RenderDevice)) + offsetof(Binding::RenderDevice, frame_counter)) == R<u64>(gpu + 0x38)) {
+        R<u64>(R<u64>(Global(At::RenderDevice)) + offsetof(Binding::RenderDevice, frame_counter)) == R<u64>(gpu + offsetof(MappedBufferHolder, upload_frame))) {
         return; // (nothing is uploaded)
     }
     dynamic_counted.fetch_add(1, std::memory_order_relaxed);
@@ -1398,7 +1398,7 @@ u64 PS4_SYSV_ABI MotionHistory(GuestHooks::MidContext* c) {
                     }
                     if (b + 3 < count) {
                         if (const u64 next = R<u64>(batches + 8ull * (b + 3)); R<u16>(next + offsetof(BatchHead, part_count)) != 0) {
-                            fetch(R<u64>(R<u64>(next + offsetof(BatchHead, parts)) + offsetof(InstanceRecord, part_data)) + 0xc8);
+                            fetch(R<u64>(R<u64>(next + offsetof(BatchHead, parts)) + offsetof(InstanceRecord, part_data)) + offsetof(TransformHistory, current_slot));
                         }
                     }
                 }

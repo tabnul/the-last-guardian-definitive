@@ -26,7 +26,7 @@
 #include "arico/binding/game_image.h"
 #include "arico/frame/native_scene_prep.h"
 #include "arico/systems/new_engine/engine.h"
-#include "arico/systems/new_engine/materials.h"
+#include "arico/frame/new_engine_materials.h"
 
 namespace Core::NativeScenePrep {
 using namespace Core::Binding;

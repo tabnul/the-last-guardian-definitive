@@ -51,7 +51,7 @@ struct FrameData {
     GameArray dynamic_buffers; ///< also handed to the job that makes the view's jobs
     u64 view_values; ///< address of the FogBlockData made for the current view
     u32 state; ///< 0: free, 1: being filled, 3: filled
-    u8 unused_31efc[0x4];
+    u32 cleared_at_post; ///< set to 0 just before the frame is handed to the render thread
 };
 static_assert(offsetof(FrameData, frustums) == 0x0);
 static_assert(offsetof(FrameData, next_free) == 0x5b8);
@@ -83,6 +83,7 @@ static_assert(offsetof(FrameData, particle_index_buffer) == 0x31ed0);
 static_assert(offsetof(FrameData, dynamic_buffers) == 0x31ed8);
 static_assert(offsetof(FrameData, view_values) == 0x31ef0);
 static_assert(offsetof(FrameData, state) == 0x31ef8);
+static_assert(offsetof(FrameData, cleared_at_post) == 0x31efc);
 static_assert(sizeof(FrameData) == 0x31f00);
 
 struct ComputeTargets {

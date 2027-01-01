@@ -17,8 +17,8 @@
 #include <nlohmann/json.hpp>
 
 #include "base/log.h"
-#include "arico/output/native_capture.h"
 #include "arico/diag/native_debug_server.h"
+#include "arico/binding/job.h"
 #include "arico/binding/native_guest.h"
 #include "arico/binding/native_hooks.h"
 #include "arico/frame/native_scene_draw.h"
@@ -28,7 +28,7 @@
 #include "arico/systems/new_engine/waits.h"
 #include "arico/systems/new_engine/late_tasks.h"
 #include "arico/systems/new_engine/bodies.h"
-#include "arico/systems/new_engine/materials.h"
+#include "arico/frame/new_engine_materials.h"
 #include "arico/systems/new_engine/node_walks.h"
 #include "arico/systems/new_engine/plan.h"
 #include "arico/systems/new_engine/positions.h"
@@ -53,7 +53,6 @@ std::atomic<u64> c_game_runs{0};
 u64 StepNs() {
     return static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
 }
-/// 0x01e4a040 (job system): one run of the task graph, called by the app's frame update on the main thread
 /// The last steps' lengths, us, the same clock and the same place for the game's way and ours (one writer: the main thread)
 std::array<std::atomic<u32>, 512> lengths{};
 std::atomic<u32> lengths_at{0};
@@ -72,14 +71,14 @@ nlohmann::json LengthsReport(bool fresh) {
     return {{"steps", v.size()}, {"middle_us", at(.5)}, {"fastest_tenth_us", at(.1)}, {"slowest_tenth_us", at(.9)}, {"new_engine", On()}, {"parts", parts.load()}};
 }
 u64 PS4_SYSV_ABI RunGraph(u64 system, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 a6, u64) {
-    if (!On() && TimesSteps() && system == R<u64>(Global(Binding::At::JobSystem)) && R<u32>(system + 0x104) == 0) { // the game's own run, timed
+    if (!On() && TimesSteps() && system == R<u64>(Global(Binding::At::JobSystem)) && R<u32>(system + offsetof(Binding::JobPoolRecord, start_up_phase)) == 0) { // the game's own run, timed
         static const u64 original = GuestHooks::OriginalEntry("GraphRunNew");
         const u64 from = StepNs();
         const u64 result = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64, u64, u64)>(original)(system, a1, a2, a3, a4, a5, a6);
         NoteLength(from);
         return (1ull << 63) | result;
     }
-    if (!On() || system != R<u64>(Global(Binding::At::JobSystem)) || R<u32>(system + 0x104) != 0) { // (+ 0x104: the game's start-up phase runs every task on this thread first)
+    if (!On() || system != R<u64>(Global(Binding::At::JobSystem)) || R<u32>(system + offsetof(Binding::JobPoolRecord, start_up_phase)) != 0) { // (the game's start-up phase runs every task on this thread first)
         c_game_runs.fetch_add(1, std::memory_order_relaxed);
         if (On() && system == R<u64>(Global(Binding::At::JobSystem))) {
             Plan::HandOver(system);
@@ -136,7 +135,7 @@ bool On() {
             LOG_INFO(Core, "the new engine needs a processor with AVX2 and BMI1: the game's own order runs");
         }
         { // (also when it is off: the page's picture command, to compare with the game's way)
-            DebugServer::Register("/new_engine", "the new engine for the game step: report; ?parts=bits (1 places, 4 slices, 32 bodies around the physics, 64 scripts, 128 the draw batches of SceneDraw), ?spin=us, ?main_spin=us (the main thread's seat alone), ?lengths=1 (how long the last 512 steps took; 0: and forget them), ?scene=1 (the counts of SceneDraw), ?step=1 (the tasks of the last step with their times), ?open=1 (every task with something open), ?check=1 (compare objects at rest; 2: ask the game for every animation answer as well), ?scene_check=1 (make the draw batches both ways and compare them), ?script_check=1 (compare every read of the scripts with the game's own), ?machine_count=1 (part 1048576: count the scripts' commands), ?machine_check=1 (every command of our loop, then the game's on the same input), ?shot=path (the next picture)", [](const DebugServer::Params& p) {
+            DebugServer::Register("/new_engine", "the new engine for the game step: report; ?parts=bits (1 places, 4 slices, 32 bodies around the physics, 64 scripts, 128 the draw batches of SceneDraw), ?spin=us, ?main_spin=us (the main thread's seat alone), ?lengths=1 (how long the last 512 steps took; 0: and forget them), ?scene=1 (the counts of SceneDraw), ?step=1 (the tasks of the last step with their times), ?open=1 (every task with something open), ?check=1 (compare objects at rest; 2: ask the game for every animation answer as well), ?scene_check=1 (make the draw batches both ways and compare them), ?script_check=1 (compare every read of the scripts with the game's own), ?machine_count=1 (part 1048576: count the scripts' commands), ?machine_check=1 (every command of our loop, then the game's on the same input)", [](const DebugServer::Params& p) {
                 if (const auto it = p.find("parts"); it != p.end()) {
                     wanted_parts.store(static_cast<u32>(std::strtoul(it->second.c_str(), nullptr, 0)) & AllParts);
                 }
@@ -208,9 +207,6 @@ bool On() {
                 }
                 if (const auto it = p.find("material_check"); it != p.end()) {
                     Materials::SetCheck(it->second == "1");
-                }
-                if (const auto it = p.find("shot"); it != p.end()) {
-                    TlgCapture::RequestScreenshotTo(it->second); // (the next picture shown, for comparing)
                 }
                 if (const auto it = p.find("lengths"); it != p.end()) {
                     return LengthsReport(it->second == "0");

@@ -40,12 +40,22 @@
 #include <unordered_map>
 #include <nlohmann/json.hpp>
 
+#include "arico/binding/class_registry.h"
+#include "arico/binding/counted_object.h"
+#include "arico/binding/game_functions.h"
+#include "arico/binding/game_variables.h"
 #include "arico/binding/native_guest.h"
 #include "arico/binding/native_hooks.h"
+#include "arico/binding/navigation.h"
+#include "arico/binding/script.h"
 
 namespace Core::NewEngine::AiWork {
 namespace {
 using namespace Core::NativeGuest;
+namespace At = Binding::At;
+using Binding::CountedObject, Binding::GameArray, Binding::NameEntry;
+using Binding::NavFilter, Binding::NavGrid, Binding::NavPolygon, Binding::NavTile, Binding::NavTileHeader;
+using Binding::ScriptEntry, Binding::ScriptGlobals, Binding::ScriptObjectSearch, Binding::ScriptString, Binding::ScriptStringTable, Binding::ScriptTable, Binding::ScriptValue, Binding::ScriptVm, Binding::ShortText;
 
 enum : u32 { Names = 1, GcRest = 2, Nearest = 4, Strings = 16, ObjectNodes = 32, Searches = 64, Camera = 128, AllWork = 215 }; // (32 is off by default)
 std::atomic<bool> on{false}, check{false};
@@ -56,14 +66,13 @@ std::atomic<u64> c_checked{0}, c_different{0};
 }
 
 // ---- names ----
-constexpr u64 NameTable = 0x02716230, NameFree = 0x01e45a60;
 std::array<std::atomic<u64>, 8192> known_names{}; ///< hash in the upper half, id in the lower
 std::atomic<u64> c_name_quick{0}, c_name_game{0}, c_name_undone{0}, c_name_first_different{0};
 
 void NameDrop(u32 id) {
-    std::atomic_ref<s32> refs(*reinterpret_cast<s32*>(Global(NameTable) + 0x20ull * id + 0x10));
+    std::atomic_ref<s32> refs(*reinterpret_cast<s32*>(Global(At::NameTable) + sizeof(NameEntry) * id + offsetof(NameEntry, references)));
     if (refs.fetch_sub(1, std::memory_order_acq_rel) == 1) {
-        CallA(NameFree, u64{id});
+        CallA(At::NameFree, u64{id});
     }
 }
 /// The id of the live name `text`, with one more reference (as the game's function gives it), or 0: not known here
@@ -72,11 +81,11 @@ u32 QuickName(const char* text, u32 hash, u32 length, u64 known) {
     if (id == 0 || static_cast<u32>(known >> 32) != hash) {
         return 0;
     }
-    const u64 entry = Global(NameTable) + 0x20ull * id;
-    if (R<u32>(entry + 8) != hash) {
+    const u64 entry = Global(At::NameTable) + sizeof(NameEntry) * id;
+    if (R<u32>(entry + offsetof(NameEntry, hash)) != hash) {
         return 0;
     }
-    std::atomic_ref<s32> refs(*reinterpret_cast<s32*>(entry + 0x10));
+    std::atomic_ref<s32> refs(*reinterpret_cast<s32*>(entry + offsetof(NameEntry, references)));
     s32 have = refs.load(std::memory_order_relaxed);
     do {
         if (have <= 0) {
@@ -84,7 +93,7 @@ u32 QuickName(const char* text, u32 hash, u32 length, u64 known) {
         }
     } while (!refs.compare_exchange_weak(have, have + 1, std::memory_order_acq_rel, std::memory_order_relaxed));
     // our reference holds the record: now it can be read
-    if (R<u32>(entry + 8) == hash && R<u16>(entry + 0x14) == length && std::memcmp(reinterpret_cast<const void*>(R<u64>(entry)), text, length) == 0) {
+    if (R<u32>(entry + offsetof(NameEntry, hash)) == hash && R<u16>(entry + offsetof(NameEntry, length)) == length && std::memcmp(reinterpret_cast<const void*>(R<u64>(entry)), text, length) == 0) {
         return id;
     }
     c_name_undone.fetch_add(1, std::memory_order_relaxed);
@@ -143,15 +152,16 @@ std::atomic<u64> c_path_hit{0}, c_path_miss{0}, c_path_changed{0}, c_path_checke
 
 /// The tiles the question can see, as one number; 0 = a box too large to be worth it
 u64 TileStamp(u64 mesh, const float* centre, const float* half) {
-    const float orig_x = R<float>(mesh + 0x1c), orig_z = R<float>(mesh + 0x24), width = R<float>(mesh + 0x28), height = R<float>(mesh + 0x2c);
+    const float orig_x = R<float>(mesh + offsetof(NavGrid, origin)), orig_z = R<float>(Binding::ItemAt<float>(mesh + offsetof(NavGrid, origin), 2)),
+                width = R<float>(mesh + offsetof(NavGrid, tile_width)), height = R<float>(mesh + offsetof(NavGrid, tile_depth));
     const float fx0 = std::floor((centre[0] - half[0] - orig_x) / width) - 1, fx1 = std::floor((centre[0] + half[0] - orig_x) / width) + 1;
     const float fy0 = std::floor((centre[2] - half[2] - orig_z) / height) - 1, fy1 = std::floor((centre[2] + half[2] - orig_z) / height) + 1;
     if (!(fx1 - fx0 >= 0 && fx1 - fx0 < 8 && fy1 - fy0 >= 0 && fy1 - fy0 < 8 && std::fabs(fx0) < 1e6f && std::fabs(fy0) < 1e6f)) {
         return 0;
     }
-    const u32 mask = R<u32>(mesh + 0x38);
-    const u64 lookup = R<u64>(mesh + 0x40);
-    u64 stamp = 0xcbf29ce484222325ull ^ R<u64>(mesh + 0x50);
+    const u32 mask = R<u32>(mesh + offsetof(NavGrid, lookup_mask));
+    const u64 lookup = R<u64>(mesh + offsetof(NavGrid, lookup));
+    u64 stamp = 0xcbf29ce484222325ull ^ R<u64>(mesh + offsetof(NavGrid, tiles));
     const auto mix = [&stamp](u64 v) { stamp = (stamp ^ v) * 0x100000001b3ull; };
     mix(nav_setups.load(std::memory_order_acquire));
     // the cells the game's query walks (0x019a2230, its own operations): there the polygons' areas are part of the stamp as well
@@ -161,19 +171,19 @@ u64 TileStamp(u64 mesh, const float* centre, const float* half) {
     for (s32 y = static_cast<s32>(fy0); y <= static_cast<s32>(fy1); ++y) {
         for (s32 x = static_cast<s32>(fx0); x <= static_cast<s32>(fx1); ++x) {
             const u32 place = (static_cast<u32>(x) * 0x8da6b343u + static_cast<u32>(y) * 0xd8163841u) & mask;
-            for (u64 tile = R<u64>(lookup + 8ull * place); tile != 0; tile = R<u64>(tile + 0x60)) {
-                const u64 header = R<u64>(tile + 8);
-                if (header != 0 && R<s32>(header + 8) == x && R<s32>(header + 0xc) == y) {
+            for (u64 tile = R<u64>(lookup + 8ull * place); tile != 0; tile = R<u64>(tile + offsetof(NavTile, next))) {
+                const u64 header = R<u64>(tile + offsetof(NavTile, header));
+                if (header != 0 && R<s32>(header + offsetof(NavTileHeader, cell_x)) == x && R<s32>(header + offsetof(NavTileHeader, cell_y)) == y) {
                     mix(tile);
                     mix(R<u32>(tile));
                     mix(header);
-                    mix(R<u64>(tile + 0x10));
-                    if (x >= qx0 && x <= qx1 && y >= qy0 && y <= qy1) { // (0x20 bytes a polygon, the area and type byte at + 0x1f)
-                        const u64 polys = R<u64>(tile + 0x10);
-                        const s32 n = std::min(R<s32>(header + 0x18), 0x10000);
+                    mix(R<u64>(tile + offsetof(NavTile, polygons)));
+                    if (x >= qx0 && x <= qx1 && y >= qy0 && y <= qy1) { // (of each polygon its area_and_type)
+                        const u64 polys = R<u64>(tile + offsetof(NavTile, polygons));
+                        const s32 n = std::min(R<s32>(header + offsetof(NavTileHeader, polygon_count)), 0x10000);
                         u64 eight = 0;
                         for (s32 i = 0; i < n; ++i) {
-                            eight = eight << 8 | R<u8>(polys + 0x20ull * i + 0x1f);
+                            eight = eight << 8 | R<u8>(polys + sizeof(NavPolygon) * i + offsetof(NavPolygon, area_and_type));
                             if ((i & 7) == 7 || i == n - 1) {
                                 mix(eight);
                                 eight = 0;
@@ -196,10 +206,10 @@ void PS4_SYSV_ABI NearestPoly(float min_area, u64 query, u64 centre, u64 half, u
         game();
         return;
     }
-    Question q{R<u64>(query), R<u64>(filter + 0x100), R<u64>(filter + 0x108), {}};
+    Question q{R<u64>(query), R<u64>(filter + offsetof(NavFilter, include_flags)), R<u64>(filter + offsetof(NavFilter, exclude_flags)), {}};
     std::memcpy(q.numbers.data(), &min_area, 4);
-    std::memcpy(q.numbers.data() + 1, reinterpret_cast<const void*>(centre), 12);
-    std::memcpy(q.numbers.data() + 4, reinterpret_cast<const void*>(half), 12);
+    std::memcpy(q.numbers.data() + 1, reinterpret_cast<const void*>(centre), sizeof(float[3]));
+    std::memcpy(q.numbers.data() + 4, reinterpret_cast<const void*>(half), sizeof(float[3]));
     std::array<float, 6> box;
     std::memcpy(box.data(), q.numbers.data() + 1, 24);
     const u64 stamp = q.mesh != 0 ? TileStamp(q.mesh, box.data(), box.data() + 3) : 0;
@@ -227,7 +237,7 @@ void PS4_SYSV_ABI NearestPoly(float min_area, u64 query, u64 centre, u64 half, u
         if (!checking) { // (the point is written exactly when a polygon is found, as the game does it)
             W<u32>(out_ref, known.ref);
             if (known.ref != 0) {
-                std::memcpy(reinterpret_cast<void*>(out_point), known.point.data(), 12);
+                std::memcpy(reinterpret_cast<void*>(out_point), known.point.data(), sizeof(float[3]));
             }
             return;
         }
@@ -237,7 +247,7 @@ void PS4_SYSV_ABI NearestPoly(float min_area, u64 query, u64 centre, u64 half, u
     game();
     Answer now{q, stamp, R<u32>(out_ref), {}};
     if (now.ref != 0) {
-        std::memcpy(now.point.data(), reinterpret_cast<const void*>(out_point), 12);
+        std::memcpy(now.point.data(), reinterpret_cast<const void*>(out_point), sizeof(float[3]));
     }
     if (hit) {
         c_path_checked.fetch_add(1, std::memory_order_relaxed);
@@ -263,15 +273,15 @@ std::atomic<u64> c_string_quick{0}, c_string_game{0}, c_string_checked{0}, c_str
 
 /// The string's object, or 0: not in the table
 u64 FindString(u64 table, u64 bytes, u64 length, u32 hash) {
-    const u32 mask = R<u32>(table + 0xc);
+    const u32 mask = R<u32>(table + offsetof(ScriptStringTable, mask));
     const u64 slots = R<u64>(table);
     for (u32 i = hash;; ++i) {
         const u64 string = R<u64>(slots + 8ull * (i & mask));
         if (string == 0) {
             return 0;
         }
-        if (R<u32>(string + 0x10) == hash && (R<u64>(string + 8) & 0x3fffffffffffffffull) == length &&
-            (length == 0 || std::memcmp(reinterpret_cast<const void*>(string + 0x14), reinterpret_cast<const void*>(bytes), length) == 0)) {
+        if (R<u32>(string + offsetof(ScriptString, check_sum)) == hash && (R<u64>(string + offsetof(ScriptString, length_and_mark)) & 0x3fffffffffffffffull) == length &&
+            (length == 0 || std::memcmp(reinterpret_cast<const void*>(string + offsetof(ScriptString, text)), reinterpret_cast<const void*>(bytes), length) == 0)) {
             return string;
         }
     }
@@ -298,7 +308,7 @@ u64 PS4_SYSV_ABI FindOrAddString(u64 table, u64 state, u64 ready, u64 bytes, u64
     }
     c_string_quick.fetch_add(1, std::memory_order_relaxed);
     // as the game does on a hit: keep the string from a collector that is under way (phases 2 to 4)
-    if (static_cast<s64>(R<u64>(found + 8)) >= 0 && R<u32>(R<u64>(state + 0x10) + 0xb8) - 2u <= 2u) {
+    if (static_cast<s64>(R<u64>(found + offsetof(ScriptString, length_and_mark))) >= 0 && R<u32>(R<u64>(state + offsetof(ScriptVm, globals_record)) + offsetof(ScriptGlobals, garbage_state)) - 2u <= 2u) {
         W<u8>(found, R<u8>(found) | 1);
     }
     return found;
@@ -314,15 +324,15 @@ u64 PS4_SYSV_ABI FindNode(u64 table, u64 key) {
     if (!Active(ObjectNodes) || (R<u32>(key) & 15) != 2) {
         return game();
     }
-    const u32 mask = R<u32>(table + 0x1c);
+    const u32 mask = R<u32>(table + offsetof(ScriptTable, mask));
     if (mask == 0xffffffffu) {
         return game();
     }
-    const u64 object = R<u64>(key + 8), nodes = R<u64>(table + 0x20);
+    const u64 object = R<u64>(key + offsetof(ScriptValue, value)), nodes = R<u64>(table + offsetof(ScriptTable, entries));
     auto& place = known_nodes[((object ^ table) * 0x9e3779b97f4a7c15ull) >> 50];
     const u64 node = place.load(std::memory_order_relaxed);
     const u64 offset = node - nodes; // (unsigned: a node below the array is far outside it too)
-    if (offset < (u64{mask} + 1) * 0x20 && (offset & 0x1f) == 0 && (R<u32>(node) & 15) == 2 && R<u64>(node + 8) == object) {
+    if (offset < (u64{mask} + 1) * sizeof(ScriptEntry) && (offset & (sizeof(ScriptEntry) - 1)) == 0 && (R<u32>(node) & 15) == 2 && R<u64>(node + offsetof(ScriptEntry, key) + offsetof(ScriptValue, value)) == object) {
         if (check.load(std::memory_order_relaxed)) {
             const u64 theirs = game();
             c_node_checked.fetch_add(1, std::memory_order_relaxed);
@@ -365,19 +375,19 @@ u64 PS4_SYSV_ABI SearchRan(GuestHooks::MidContext*) {
 }
 /// An object found by the search is marked deleted: the scripts' FindObject gives nothing for it, whatever the game's test of the list says. `content`: what is listed
 bool SearchListDead(u64 entry, u64& content) {
-    const u32 count = R<u32>(entry + 0x38);
-    const u64 ids = R<u64>(entry + 0x30);
-    if ((R<u8>(entry + 0x16) & 0x20) != 0 || count > 4096) {
+    const u32 count = R<u32>(entry + offsetof(ScriptObjectSearch, found) + offsetof(GameArray, count));
+    const u64 ids = R<u64>(entry + offsetof(ScriptObjectSearch, found));
+    if ((R<u8>(entry + offsetof(CountedObject, state_bits)) & 0x20) != 0 || count > 4096) {
         return true;
     }
     content = 0xcbf29ce484222325ull ^ count;
     bool dead = false;
     for (u32 i = 0; i < count; ++i) {
         const u32 id = R<u32>(ids + 4ull * i);
-        const u64 object = R<u64>(Global(NameTable) + 0x20ull * id + 0x18);
+        const u64 object = R<u64>(Global(At::NameTable) + sizeof(NameEntry) * id + offsetof(NameEntry, object));
         content = (content ^ id) * 0x100000001b3ull;
         content = (content ^ object) * 0x100000001b3ull;
-        dead = dead || object == 0 || (R<u8>(object + 0x16) & 0x20) != 0;
+        dead = dead || object == 0 || (R<u8>(object + offsetof(CountedObject, state_bits)) & 0x20) != 0;
     }
     return dead;
 }
@@ -387,16 +397,16 @@ bool SearchListDead(u64 entry, u64& content) {
 u64 PS4_SYSV_ABI SearchObject(u64 state) {
     static const u64 original = GuestHooks::OriginalEntry("ScriptSearchObject");
     const auto game = [&] { return reinterpret_cast<u64(PS4_SYSV_ABI*)(u64)>(original)(state); };
-    const u64 base = R<u64>(state + 0x50), args = (R<u64>(state + 0x48) - base) >> 4;
+    const u64 base = R<u64>(state + offsetof(ScriptVm, stack_base)), args = (R<u64>(state + offsetof(ScriptVm, stack_top)) - base) >> 4;
     const u32 first = args != 0 ? R<u32>(base) & 0xf : 0;
     if (args == 1 && first == 1) {
-        (R<u32>(base + 8) != 0 ? c_search_checked : c_search_different).fetch_add(1, std::memory_order_relaxed);
+        (R<u32>(base + offsetof(ScriptValue, value)) != 0 ? c_search_checked : c_search_different).fetch_add(1, std::memory_order_relaxed);
         return 0;
     }
     if (first == 3) {
         if (args == 2) {
             c_camera_checked.fetch_add(1, std::memory_order_relaxed);
-            if (R<u32>(base + 0x18) == 0) {
+            if (R<u32>(base + sizeof(ScriptValue) + offsetof(ScriptValue, value)) == 0) {
                 c_camera_different.fetch_add(1, std::memory_order_relaxed);
             }
             return 0;
@@ -407,10 +417,10 @@ u64 PS4_SYSV_ABI SearchObject(u64 state) {
         }
         u32 bits;
         std::memcpy(&bits, &mode, 4);
-        const u64 top = R<u64>(state + 0x48);
+        const u64 top = R<u64>(state + offsetof(ScriptVm, stack_top));
         W<u64>(top, 3);
-        W<u64>(top + 8, bits);
-        W<u64>(state + 0x48, top + 0x10);
+        W<u64>(top + offsetof(ScriptValue, value), bits);
+        W<u64>(state + offsetof(ScriptVm, stack_top), top + sizeof(ScriptValue));
         return 1;
     }
     search_entry = 0;
@@ -437,15 +447,15 @@ u64 PS4_SYSV_ABI SearchObject(u64 state) {
         c_search_kept.fetch_add(1, std::memory_order_relaxed);
     }
     list.content = content;
-    const u64 top = R<u64>(state + 0x48);
+    const u64 top = R<u64>(state + offsetof(ScriptVm, stack_top));
     const float number = static_cast<float>(list.number);
     u32 bits;
     std::memcpy(&bits, &number, 4);
     W<u64>(top, 3); // a number
-    W<u64>(top + 8, bits);
-    W<u64>(top + 0x10, 1); // a boolean: compare
-    W<u64>(top + 0x18, check.load(std::memory_order_relaxed) ? 1 : 0);
-    W<u64>(state + 0x48, top + 0x20);
+    W<u64>(top + offsetof(ScriptValue, value), bits);
+    W<u64>(top + sizeof(ScriptValue), 1); // a boolean: compare
+    W<u64>(top + sizeof(ScriptValue) + offsetof(ScriptValue, value), check.load(std::memory_order_relaxed) ? 1 : 0);
+    W<u64>(state + offsetof(ScriptVm, stack_top), top + 2 * sizeof(ScriptValue));
     return 3;
 }
 /// 0x01979840, the game's printf into a 15 letter string; ours only for the searches' names
@@ -455,7 +465,7 @@ u64 PS4_SYSV_ABI SearchName(u64 out, u64 format, u64 value, u64, u64, u64, u64) 
     }
     char* const text = reinterpret_cast<char*>(out);
     text[0xf] = 0;
-    W<s32>(out + 0x10, std::snprintf(text, 0xf, "Soc_%x", static_cast<u32>(value)));
+    W<s32>(out + offsetof(ShortText, length), std::snprintf(text, 0xf, "Soc_%x", static_cast<u32>(value)));
     return 1;
 }
 

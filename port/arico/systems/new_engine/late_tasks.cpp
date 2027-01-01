@@ -29,13 +29,18 @@
 #include <fmt/format.h>
 #include <nlohmann/json.hpp>
 
+#include "arico/binding/camera.h"
+#include "arico/binding/game_functions.h"
 #include "arico/binding/native_guest.h"
 #include "arico/binding/native_hooks.h"
+#include "arico/binding/ray_answer.h"
+#include "arico/binding/site_stacks.h"
 #include "arico/systems/new_engine/workers.h"
 
 namespace Core::NewEngine::Late {
 namespace {
 using namespace Core::NativeGuest;
+using namespace Core::Binding;
 
 enum Bit : u32 { RayBatches = 1, CastPair = 2, AllBits = 3 };
 struct alignas(64) Switches {
@@ -73,8 +78,9 @@ struct RayBatchArgs {
     u32 count, filter, layer, pad;
 };
 using BatchFn = void(PS4_SYSV_ABI*)(const RayBatchArgs*);
-constexpr u32 Copies = 12, MissedFraction = 0xbf800000u, RayBytes = 0xb0, RaysAtOnce = 3, RayHelpers = 2;
-constexpr std::array<u64, Copies> CopyAt{0x01fe2ff0, 0x0208e960, 0x020d16f0, 0x020fdef0, 0x0211fd90, 0x021a2130, 0x021c3a10, 0x022d2260, 0x02327d20, 0x023e8320, 0x02405560, 0x02440130};
+constexpr u32 Copies = 12, MissedFraction = 0xbf800000u, RayBytes = sizeof(RayEntry), RaysAtOnce = 3, RayHelpers = 2;
+constexpr std::array<u64, Copies> CopyAt{At::RayBatchShared,      At::RayBatchBoyMiddle,    At::RayBatchBipedFootIk, At::RayBatchBoyFootIk,   At::RayBatchBoyWallTouch, At::RayBatchCondorPaws,
+                                       At::RayBatchQuadrupedRig, At::RayBatchQuadrupedIk, At::RayBatchCondorTail,  At::RayBatchBipedRig,    At::RayBatchTricoTail,    At::RayBatchTricoPaws};
 std::array<std::atomic<u64>, Copies> calls_of{}, rays_of{};
 
 void CastInPortions(BatchFn game, const RayBatchArgs& all) {
@@ -87,16 +93,16 @@ void CastInPortions(BatchFn game, const RayBatchArgs& all) {
         },
         RayHelpers);
     for (u32 i = 1; i < all.count; ++i) { // (in order: a run of them passes the last one written on)
-        // (a miss leaves these as the ray before left them; the object hit, + 0x98, is not among them: 0x01f89820 empties it before every ray)
+        // (a miss leaves these as the ray before left them; the object hit is not among them: the game empties it before every ray)
         const u64 at = all.entries + static_cast<u64>(i) * RayBytes;
         auto* const entry = reinterpret_cast<u8*>(at);
-        const bool missed = R<u32>(at + 0x30) == MissedFraction;
+        const bool missed = R<u32>(at + offsetof(RayEntry, answer.fraction)) == MissedFraction;
         if (missed) {
-            std::memcpy(entry + 0x20, entry + 0x20 - RayBytes, 0x10);
-            std::memcpy(entry + 0x88, entry + 0x88 - RayBytes, 0x10);
+            std::memcpy(entry + offsetof(RayEntry, answer.point), entry + offsetof(RayEntry, answer.point) - RayBytes, sizeof(RayAnswer::point));
+            std::memcpy(entry + offsetof(RayEntry, answer.late_part), entry + offsetof(RayEntry, answer.late_part) - RayBytes, sizeof(RayAnswer::late_part));
         }
-        if (missed || R<s32>(at + 0x34) < 0) {
-            std::memcpy(entry + 0x40, entry + 0x40 - RayBytes, 0x30);
+        if (missed || R<s32>(at + offsetof(RayEntry, answer.shape)) < 0) {
+            std::memcpy(entry + offsetof(RayEntry, answer.details), entry + offsetof(RayEntry, answer.details) - RayBytes, sizeof(RayAnswer::details));
         }
     }
 }
@@ -111,11 +117,14 @@ void Compare(BatchFn game, const RayBatchArgs& all, u32 which) {
     bool no_hit_yet = true, no_shape_yet = true; // (then those fields hold the stack's leftovers on both sides)
     for (u32 i = 0; i < all.count; ++i) {
         const u64 entry = all.entries + static_cast<u64>(i) * RayBytes;
-        const bool missed = R<u32>(entry + 0x30) == MissedFraction;
+        const bool missed = R<u32>(entry + offsetof(RayEntry, answer.fraction)) == MissedFraction;
         no_hit_yet = no_hit_yet && missed;
-        no_shape_yet = no_shape_yet && (missed || R<s32>(entry + 0x34) < 0);
-        for (u32 at = 0x20; at < 0xa0; at += 4) {
-            if ((at >= 0x38 && at < 0x40) || (at >= 0x70 && at < 0x80) || (no_hit_yet && (at < 0x30 || (at >= 0x88 && at < 0x98))) || (no_shape_yet && at >= 0x40 && at < 0x70)) {
+        no_shape_yet = no_shape_yet && (missed || R<s32>(entry + offsetof(RayEntry, answer.shape)) < 0);
+        constexpr u32 Answered = offsetof(RayEntry, answer), Fraction = offsetof(RayEntry, answer.fraction), Unwritten = offsetof(RayEntry, answer.never_written), Details = offsetof(RayEntry, answer.details),
+                      UnwrittenRow = offsetof(RayEntry, answer.never_written_row), Late = offsetof(RayEntry, answer.late_part), Object = offsetof(RayEntry, answer.object);
+        for (u32 at = Answered; at < Answered + sizeof(RayAnswer); at += 4) {
+            if ((at >= Unwritten && at < Details) || (at >= UnwrittenRow && at < UnwrittenRow + sizeof(RayAnswer::never_written_row)) || (no_hit_yet && (at < Fraction || (at >= Late && at < Object))) ||
+                (no_shape_yet && at >= Details && at < UnwrittenRow)) {
                 continue;
             }
             u32 ours_word, their_word;
@@ -127,7 +136,7 @@ void Compare(BatchFn game, const RayBatchArgs& all, u32 which) {
                         nlohmann::json rays = nlohmann::json::array();
                         for (u32 k = 0; k < all.count; ++k) {
                             std::array<u32, 32> a, b;
-                            std::memcpy(a.data(), ours.data() + k * RayBytes + 0x20, 0x80), std::memcpy(b.data(), entries + k * RayBytes + 0x20, 0x80);
+                            std::memcpy(a.data(), ours.data() + k * RayBytes + offsetof(RayEntry, answer), sizeof(RayAnswer)), std::memcpy(b.data(), entries + k * RayBytes + offsetof(RayEntry, answer), sizeof(RayAnswer));
                             rays.push_back({a, b});
                         }
                         cases.push_back({{"function", fmt::format("{:08x}", CopyAt[which])}, {"ray", i}, {"at", at}, {"rays", rays}});
@@ -163,9 +172,8 @@ void PS4_SYSV_ABI CastBatch(const RayBatchArgs* batch) {
 }
 
 // ---- the controller's two casts ----
-/// 0x0167f0e0(query, from, to, extra, flags, ignored, mode, immediate)
+/// At::CameraProbe: (query, from, to, extra, flags, ignored, mode, immediate)
 using CastFn = void(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64, u64, u64, u64);
-constexpr u64 CastQueryIssue = 0x0167f0e0, AfterFirstCast = 0x01780b35, AfterSecondCast = 0x01780c92;
 struct alignas(16) Held {
     std::array<u8, 16> from, to, extra;
     u64 query, flags, ignored, mode, immediate;
@@ -175,10 +183,10 @@ thread_local Held held;
 std::array<std::atomic<u64>, 2> first_pair_different{}; ///< offset in the query object, their word and ours
 
 void Cast(const Held& h) {
-    reinterpret_cast<CastFn>(Global(CastQueryIssue))(h.query, reinterpret_cast<u64>(h.from.data()), reinterpret_cast<u64>(h.to.data()), reinterpret_cast<u64>(h.extra.data()),
+    reinterpret_cast<CastFn>(Global(At::CameraProbe))(h.query, reinterpret_cast<u64>(h.from.data()), reinterpret_cast<u64>(h.to.data()), reinterpret_cast<u64>(h.extra.data()),
                                                       h.flags, h.ignored, h.mode, h.immediate);
 }
-/// Of a query object's answer, what a cast defines: with a collector (+ 0x1c4 = 1) the closest hit's index and the hits' places, fractions and objects; else the block from + 0x20
+/// Of a query object's (SweepProbe) answer, what a cast defines: with uses_shape the closest hit's index and the hits' places, fractions and objects; else the fraction and what comes with a hit
 void Answer(u64 query, std::vector<std::pair<u32, u32>>& out) {
     out.clear();
     const auto take = [&](u64 from, u32 at, u32 bytes) {
@@ -186,19 +194,21 @@ void Answer(u64 query, std::vector<std::pair<u32, u32>>& out) {
             out.emplace_back(at + i, R<u32>(from + i));
         }
     };
-    if (R<u32>(query + 0x1c4) != 0) {
-        take(query + 0x1d4, 0x1d4, 8);
-        const u32 hits = std::min(R<u32>(query + 0xe8), 32u);
-        out.emplace_back(0xe8, hits);
-        const u64 at = R<u64>(query + 0xe0);
+    constexpr u32 HitBytes = sizeof(SweepHit), HitObject = offsetof(SweepHit, object), Companion = offsetof(SweepProbe, nearest_hit_companion), HitCount = offsetof(SweepProbe, shape_hit_count),
+                  Fraction = offsetof(SweepProbe, hit_fraction), Vectors = offsetof(SweepProbe, hit_vectors);
+    if (R<u32>(query + offsetof(SweepProbe, uses_shape)) != 0) {
+        take(query + Companion, Companion, 8);
+        const u32 hits = std::min(R<u32>(query + HitCount), 32u);
+        out.emplace_back(static_cast<int>(HitCount), hits);
+        const u64 at = R<u64>(query + offsetof(SweepProbe, shape_hits));
         for (u32 i = 0; i < hits; ++i) {
-            take(at + i * 0x40, 0x1000 + i * 0x40, 0x24);
-            take(at + i * 0x40 + 0x38, 0x1000 + i * 0x40 + 0x38, 8);
+            take(at + i * HitBytes, 0x1000 + i * HitBytes, offsetof(SweepHit, fraction) + sizeof(float));
+            take(at + i * HitBytes + HitObject, 0x1000 + i * HitBytes + HitObject, sizeof(u64));
         }
     } else {
-        take(query + 0x70, 0x70, 4);
-        if (R<u32>(query + 0x70) != MissedFraction) {
-            take(query + 0x50, 0x50, 0x20);
+        take(query + Fraction, Fraction, sizeof(float));
+        if (R<u32>(query + Fraction) != MissedFraction) {
+            take(query + Vectors, Vectors, sizeof(SweepProbe::hit_vectors));
         }
     }
 }
@@ -227,7 +237,7 @@ void ComparePair(const std::array<const Held*, 2>& casts) {
 void Keep(Held& h, const GuestHooks::MidContext* c) {
     std::memcpy(h.from.data(), reinterpret_cast<const void*>(c->rsi), 16);
     std::memcpy(h.to.data(), reinterpret_cast<const void*>(c->rdx), 16);
-    h.query = c->rdi, h.flags = static_cast<u32>(c->r8), h.ignored = c->r9, h.mode = R<u32>(c->rsp), h.immediate = R<u32>(c->rsp + 8);
+    h.query = c->rdi, h.flags = static_cast<u32>(c->r8), h.ignored = c->r9, h.mode = R<u32>(c->rsp + offsetof(ControllerCastStack, mode)), h.immediate = R<u32>(c->rsp + offsetof(ControllerCastStack, immediate));
 }
 /// Mid hook 0x01780b28, one instruction before the first call (which is left out, with the lea before it)
 u64 PS4_SYSV_ABI FirstCast(GuestHooks::MidContext* c) {
@@ -235,9 +245,9 @@ u64 PS4_SYSV_ABI FirstCast(GuestHooks::MidContext* c) {
         return 0;
     }
     Keep(held, c);
-    std::memcpy(held.extra.data(), reinterpret_cast<const void*>(c->rsp + 0x200), 16); // (the fourth argument, its lea not run yet)
+    std::memcpy(held.extra.data(), reinterpret_cast<const void*>(c->rsp + offsetof(ControllerCastStack, first_extra)), 16); // (the fourth argument, its lea not run yet)
     held.waiting = true;
-    return Global(AfterFirstCast);
+    return Global(At::AfterControllerFirstCast);
 }
 /// Mid hook 0x01780c85, one instruction before the second call: both at once
 u64 PS4_SYSV_ABI SecondCast(GuestHooks::MidContext* c) {
@@ -245,7 +255,7 @@ u64 PS4_SYSV_ABI SecondCast(GuestHooks::MidContext* c) {
         return 0;
     }
     held.waiting = false;
-    W<u32>(c->rsp + 0x1fc, static_cast<u32>(c->r13)); // (the instruction this hook stands on)
+    W<u32>(c->rsp + offsetof(ControllerCastStack, kept_register), static_cast<u32>(c->r13)); // (the instruction this hook stands on)
     Held second;
     Keep(second, c);
     std::memcpy(second.extra.data(), reinterpret_cast<const void*>(c->rcx), 16);
@@ -255,7 +265,7 @@ u64 PS4_SYSV_ABI SecondCast(GuestHooks::MidContext* c) {
     if (switches.check.load(std::memory_order_relaxed)) {
         ComparePair(casts);
     }
-    return Global(AfterSecondCast);
+    return Global(At::AfterControllerSecondCast);
 }
 
 template <u32... I>

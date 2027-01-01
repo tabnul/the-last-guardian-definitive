@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // The new engine's part "Modules": Trico's movement modules (0x0212b450, 17 of them one after another in his animation job) and what they wait for. Same results as the game's code.
 //
-// Bit 1 (/new_engine?modules=bits, live): errands. The game has one helper thread for the pose code ("PAWorker", 0x01a70780). A job writes a function (0x0688c5b8) and its arguments
-//   (0x0688c5c0), raises the start flag, goes on, and later fetches the result: raises the stop flag and waits for a semaphore. The helper sleeps between all of these, so every fetch
+// Bit 1 (/new_engine?modules=bits, live): errands. The game has one helper thread for the pose code ("PAWorker"). A job writes a function (PoseWorkerFunction) and its arguments
+//   (PoseWorkerArguments), raises the start flag, goes on, and later fetches the result: raises the stop flag and waits for a semaphore. The helper sleeps between all of these, so every fetch
 //   waits for two wake-ups, also when the work was done long ago. Users: the surfaces around Trico (0x02331149, fetched in avoidWall), the paws' rays
 //   (0x021a194e), the bird head's rays (0x01a1b5e0), the pin channels (0x0161f13d). Ours: the errand goes to our workers; whoever fetches it either finds it done, waits awake for the
 //   rest, or does it himself when nobody has begun. The same function with the same arguments between the same two points, only on another thread.
@@ -35,8 +35,10 @@
 #endif
 
 #include "base/log.h"
+#include "arico/binding/clip_variables.h"
 #include "arico/binding/native_guest.h"
 #include "arico/binding/native_hooks.h"
+#include "arico/binding/trico_paws.h"
 #include "arico/systems/new_engine/surfaces.h"
 #include "arico/systems/new_engine/workers.h"
 
@@ -95,9 +97,6 @@ u64 NowNs() {
 }
 
 // ---- bit 1: errands ----
-constexpr u64 StartFlag = 0x0688b348, StopFlag = 0x0688b358, DoneSema = 0x0688b368, Ending = 0x0688b340, Function = 0x0688c5b8, Arguments = 0x0688c5c0, Heaps = 0x069ac2c0;
-constexpr u64 SetFlagSlot = 0x02701340, WaitSemaSlot = 0x02701380; ///< the image's import slots of sceKernelSetEventFlag and sceKernelWaitSema
-
 /// Who the errands are: by the function the job wrote, up to eight of them (the report: which one a job waits for, and how long it works)
 struct Kind {
     std::atomic<u64> function{0}, sent{0}, work_ns{0}, waited{0}, wait_ns{0};
@@ -119,13 +118,13 @@ struct Errand : Workers::Work {
     Kind* kind = nullptr;
 
     static void Do() {
-        const u64 heap_at = GuestTcb() - 0x40, before = R<u64>(heap_at); // (the helper thread's allocator: the engine's first one)
-        W<u64>(heap_at, R<u64>(Global(Heaps)));
+        const u64 heap_at = ThreadAllocatorPlace(), before = R<u64>(heap_at); // (the helper thread's allocator: the engine's first one)
+        W<u64>(heap_at, R<u64>(Global(Binding::At::Allocators)));
         const u64 from = NowNs();
-        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(R<u64>(Global(Function)))(Global(Arguments), 1);
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(R<u64>(Global(Binding::At::PoseWorkerFunction)))(Global(Binding::At::PoseWorkerArguments), 1);
         const u64 took = NowNs() - from;
         Count(WorkNs, took);
-        KindOf(R<u64>(Global(Function))).work_ns.fetch_add(took, std::memory_order_relaxed);
+        KindOf(R<u64>(Global(Binding::At::PoseWorkerFunction))).work_ns.fetch_add(took, std::memory_order_relaxed);
         W<u64>(heap_at, before);
     }
     void Leave() {
@@ -142,13 +141,13 @@ struct Errand : Workers::Work {
         e->Leave();
     }
 };
-std::atomic<Errand*> errand{nullptr}; ///< the one on its way: the game's own count (0x0688c6d0) lets out one at a time
+std::atomic<Errand*> errand{nullptr}; ///< the one on its way: the game's own count (PinHelperUsers) lets out one at a time
 
 void Send() {
     Count(Sent);
     auto* const e = new Errand;
     e->run = &Errand::Run, e->task = Workers::CurrentTask();
-    e->kind = &KindOf(R<u64>(Global(Function))); // (written before the flag is set)
+    e->kind = &KindOf(R<u64>(Global(Binding::At::PoseWorkerFunction))); // (written before the flag is set)
     e->kind->sent.fetch_add(1, std::memory_order_relaxed);
     if (Workers::Open()) {
         e->users.store(2, std::memory_order_relaxed);
@@ -191,18 +190,18 @@ SetFlagFn game_set_flag = nullptr;
 WaitSemaFn game_wait_sema = nullptr;
 /// In the place of the image's sceKernelSetEventFlag(flag, bits)
 u64 PS4_SYSV_ABI SetFlag(u64 flag, u64 bits) {
-    if (flag == R<u64>(Global(StartFlag)) && Has(Errands) && (R<u32>(Global(Ending)) & 1) == 0) { // (Ending: the pose manager goes and wakes the helper for the last time)
+    if (flag == R<u64>(Global(Binding::At::PoseWorkerStartFlag)) && Has(Errands) && (R<u32>(Global(Binding::At::PoseWorkerEnding)) & 1) == 0) { // (PoseWorkerEnding: the pose manager goes and wakes the helper for the last time)
         Send();
         return 0;
     }
-    if (errand.load(std::memory_order_acquire) != nullptr && flag == R<u64>(Global(StopFlag))) {
+    if (errand.load(std::memory_order_acquire) != nullptr && flag == R<u64>(Global(Binding::At::PoseWorkerStopFlag))) {
         return 0; // (the wait for the semaphore is right behind it)
     }
     return game_set_flag(flag, bits);
 }
 /// In the place of the image's sceKernelWaitSema(semaphore, how many, timeout)
 u64 PS4_SYSV_ABI WaitSema(u64 sema, u64 need, u64 timeout) {
-    if (Errand* const e = errand.load(std::memory_order_acquire); e != nullptr && sema == R<u64>(Global(DoneSema))) {
+    if (Errand* const e = errand.load(std::memory_order_acquire); e != nullptr && sema == R<u64>(Global(Binding::At::PoseWorkerDoneSema))) {
         Fetch(e);
         return 0;
     }
@@ -223,7 +222,7 @@ bool WriteSlot(u64 slot, u64 value) { // (the table is read only after the start
 }
 /// The two import slots, once, when the part is on for the first time (main thread, between two steps). They stay: with the switch off everything goes on to the game's functions
 bool Install() {
-    const u64 set_at = Global(SetFlagSlot), wait_at = Global(WaitSemaSlot), image = Global(0x1000000), image_end = Global(0x06b10000);
+    const u64 set_at = Global(Binding::At::SetEventFlagSlot), wait_at = Global(Binding::At::WaitSemaSlot), image = Global(Binding::At::ImageStart), image_end = Global(Binding::At::ImageEnd);
     const u64 set = R<u64>(set_at), wait = R<u64>(wait_at);
     if (set == 0 || wait == 0 || (set >= image && set < image_end) || (wait >= image && wait < image_end)) {
         LOG_ERROR(Core, "new engine, modules: the import slots hold {:#x} and {:#x}: errands stay the game's", set, wait);
@@ -235,12 +234,9 @@ bool Install() {
 std::atomic<bool> installed{false};
 
 // ---- bit 2: the variables that follow a clip ----
-// 0x02336710(step's length, owner, mode, stamp, source). [owner + 0x28] = the character's variables: + 0x68 table (0x58 bytes an entry), + 0x70 its count, + 0x188 the block they live in.
-//   entry: + 0 kind (2: a float that is blended when its source changes, 3 and 4: a whole number, 0 and 1: nothing), + 4 0 = in the block, + 0x18 where the value goes, + 0x20 and + 0x30
-//   the names' numbers (group, channel; made once, when the first owner of the class is made: 0x015e84d0), + 0x50 0 = in use, + 0x54 the float's record
-//   record: + 0 value, + 4 last value, + 8 stamp, + 0x10 last stamp, + 0x18 how far blended, + 0x1c speed, + 0x20 changed now, + 0x24 always blend, + 0x28 source just gone, + 0x2c blend time
-//   mode 0: every float back to its default; 1: from a clip; 2: blend. source: + 0 the clip, + 8 a list of curves that go before the clip's channels, + 0x10 the time
-//   clip: + 0x48 lock, + 0x98 {frames a second, , , frames}, + 0xa0 data, + 0xa8 the groups' names (+ 0xb0 count), + 0xc0 the channels' names
+// (step's length, owner, mode, stamp, source). The records are in arico/binding/clip_variables.h: the owner's ClipVariables, their table of ClipVariable, the ClipBlend of a float, the
+//   ClipSource and its MotionClip. The names' numbers are made once, when the first owner of the class is made.
+//   mode 0: every float back to its default; 1: from a clip; 2: blend.
 using BindFn = void(PS4_SYSV_ABI*)(float, u64, u64, u64, u64);
 std::atomic<u32> names_made{1}; ///< raised whenever the game numbers a table's names anew
 u64 PS4_SYSV_ABI NamesMade(u64, u64, u64, u64, u64, u64, u64, u64) {
@@ -299,20 +295,20 @@ const BindTable& TableOf(u64 at, u32 count, u32 names) {
     auto t = std::make_unique<BindTable>();
     t->at = at, t->count = count, t->names = names, t->ours = true;
     for (u32 i = 0; i < count; ++i) {
-        const u64 e = at + 0x58ull * i;
-        if (R<u32>(e + 0x50) != 0) {
+        const u64 e = at + sizeof(Binding::ClipVariable) * i;
+        if (R<u32>(e + offsetof(Binding::ClipVariable, out_of_use)) != 0) {
             continue;
         }
-        if (R<u32>(e + 4) != 0 || i > 0xffff) {
+        if (R<u32>(e + offsetof(Binding::ClipVariable, outside_block)) != 0 || i > 0xffff) {
             t->ours = false;
             break;
         }
-        const s32 value = R<s32>(e + 0x18), record = R<s32>(e + 0x54);
+        const s32 value = R<s32>(e + offsetof(Binding::ClipVariable, value_place)), record = R<s32>(e + offsetof(Binding::ClipVariable, blend_place));
         const u32 kind = R<u32>(e);
         if (kind == 2) {
             t->floats.push_back({record, value});
-            t->by_channel.emplace_back(R<s32>(R<u64>(e + 0x30)), static_cast<u16>(i));
-            t->end = std::max({t->end, static_cast<u32>(record) + 0x30, static_cast<u32>(value) + 4});
+            t->by_channel.emplace_back(R<s32>(R<u64>(e + offsetof(Binding::ClipVariable, channel_name))), static_cast<u16>(i));
+            t->end = std::max({t->end, static_cast<u32>(record) + u32{sizeof(Binding::ClipBlend)}, static_cast<u32>(value) + 4});
         } else if (kind == 3 || kind == 4) {
             t->end = std::max(t->end, static_cast<u32>(value) + 4);
         }
@@ -326,28 +322,28 @@ bool SameBytes(const std::vector<u8>& kept, u64 at, u64 bytes) {
 }
 /// 0x01ca16f0 for every entry of the table at once (the caller has the clip's lock and has seen that it has data)
 void FindAll(ClipPlan& plan, u64 clip, const BindTable& table) {
-    const u64 data = R<u64>(clip + 0xa0), groups = R<u64>(clip + 0xa8), ranges = data + R<u32>(data + 8), channels = R<u64>(clip + 0xc0);
-    const u32 n = R<u32>(clip + 0xb0);
+    const u64 data = R<u64>(clip + offsetof(Binding::MotionClip, data)), groups = R<u64>(clip + offsetof(Binding::MotionClip, group_names)), ranges = data + R<u32>(data + offsetof(Binding::MotionData, ranges_place)), channels = R<u64>(clip + offsetof(Binding::MotionClip, channel_names));
+    const u32 n = R<u32>(clip + offsetof(Binding::MotionClip, group_count));
     u32 last = 0;
     for (u32 g = 0; g < n; ++g) {
-        if (const u32 many = R<u16>(ranges + 8ull * g + 6); many != 0) {
-            last = std::max(last, u32{R<u16>(ranges + 8ull * g + 4)} + many);
+        if (const u32 many = R<u16>(ranges + sizeof(Binding::ChannelRange) * g + offsetof(Binding::ChannelRange, count)); many != 0) {
+            last = std::max(last, u32{R<u16>(ranges + sizeof(Binding::ChannelRange) * g + offsetof(Binding::ChannelRange, first))} + many);
         }
     }
     const auto keep = [](std::vector<u8>& to, u64 at, u64 bytes) { to.assign(reinterpret_cast<const u8*>(at), reinterpret_cast<const u8*>(at) + bytes); };
-    keep(plan.groups, groups, 4ull * n), keep(plan.ranges, ranges, 8ull * n), keep(plan.channels, channels, 4ull * last);
+    keep(plan.groups, groups, 4ull * n), keep(plan.ranges, ranges, sizeof(Binding::ChannelRange) * n), keep(plan.channels, channels, 4ull * last);
     plan.names = table.names, plan.table = table.at, plan.found.clear();
     for (u32 i = 0; i < table.count; ++i) {
-        const u64 e = table.at + 0x58ull * i;
-        if (const u32 kind = R<u32>(e); R<u32>(e + 0x50) != 0 || kind < 2 || kind > 4) {
+        const u64 e = table.at + sizeof(Binding::ClipVariable) * i;
+        if (const u32 kind = R<u32>(e); R<u32>(e + offsetof(Binding::ClipVariable, out_of_use)) != 0 || kind < 2 || kind > 4) {
             continue;
         }
-        const s32 group = R<s32>(R<u64>(e + 0x20)), channel = R<s32>(R<u64>(e + 0x30));
+        const s32 group = R<s32>(R<u64>(e + offsetof(Binding::ClipVariable, group_name))), channel = R<s32>(R<u64>(e + offsetof(Binding::ClipVariable, channel_name)));
         for (u32 g = 0; g < n; ++g) {
             if (R<s32>(groups + 4ull * g) != group) {
                 continue;
             }
-            const u32 first = R<u16>(ranges + 8ull * g + 4), many = R<u16>(ranges + 8ull * g + 6);
+            const u32 first = R<u16>(ranges + sizeof(Binding::ChannelRange) * g + offsetof(Binding::ChannelRange, first)), many = R<u16>(ranges + sizeof(Binding::ChannelRange) * g + offsetof(Binding::ChannelRange, count));
             for (u32 k = 0; k < many; ++k) {
                 if (R<s32>(channels + 4ull * (first + k)) == channel) {
                     plan.found.push_back({static_cast<u16>(i), static_cast<s32>(first + k)});
@@ -361,10 +357,10 @@ void FindAll(ClipPlan& plan, u64 clip, const BindTable& table) {
 }
 /// The clip's plan (nullptr: the clip has no data and so no channel). The clip's lock is held only for the comparison, as in the game
 const ClipPlan* PlanOf(u64 clip, const BindTable& table) {
-    if (R<u64>(clip + 0xa0) == 0) {
+    if (R<u64>(clip + offsetof(Binding::MotionClip, data)) == 0) {
         return nullptr;
     }
-    std::atomic_ref<u32> lock(*reinterpret_cast<u32*>(clip + 0x48));
+    std::atomic_ref<u32> lock(*reinterpret_cast<u32*>(clip + offsetof(Binding::MotionClip, lock)));
     u32 tries = 0;
     for (u32 open = 0; !lock.compare_exchange_strong(open, 1); open = 0) {
         Backoff(tries);
@@ -373,15 +369,15 @@ const ClipPlan* PlanOf(u64 clip, const BindTable& table) {
         bind_clips.clear();
     }
     auto& kept = bind_clips[clip];
-    const u64 data = R<u64>(clip + 0xa0);
-    const u32 n = R<u32>(clip + 0xb0);
+    const u64 data = R<u64>(clip + offsetof(Binding::MotionClip, data));
+    const u32 n = R<u32>(clip + offsetof(Binding::MotionClip, group_count));
     const ClipPlan* plan = nullptr;
     if (data != 0) {
         if (kept == nullptr) {
             kept = std::make_unique<ClipPlan>();
         }
-        if (kept->names != table.names || kept->table != table.at || !SameBytes(kept->groups, R<u64>(clip + 0xa8), 4ull * n) || !SameBytes(kept->ranges, data + R<u32>(data + 8), 8ull * n) ||
-            std::memcmp(kept->channels.data(), reinterpret_cast<const void*>(R<u64>(clip + 0xc0)), kept->channels.size()) != 0) {
+        if (kept->names != table.names || kept->table != table.at || !SameBytes(kept->groups, R<u64>(clip + offsetof(Binding::MotionClip, group_names)), 4ull * n) || !SameBytes(kept->ranges, data + R<u32>(data + offsetof(Binding::MotionData, ranges_place)), sizeof(Binding::ChannelRange) * n) ||
+            std::memcmp(kept->channels.data(), reinterpret_cast<const void*>(R<u64>(clip + offsetof(Binding::MotionClip, channel_names))), kept->channels.size()) != 0) {
             FindAll(*kept, clip, table);
         }
         plan = kept.get();
@@ -390,61 +386,61 @@ const ClipPlan* PlanOf(u64 clip, const BindTable& table) {
     lock.compare_exchange_strong(held, 0);
     return plan;
 }
-/// 0x02129ec0: one float's blend from its last value when the stamp has changed
+/// One float's blend from its last value when the stamp has changed
 void Blend(u64 record, u64 value_at, float step) {
-    W<u32>(record + 0x20, 0);
-    const u64 stamp = R<u64>(record + 8), last_stamp = R<u64>(record + 0x10), none = ~0ull;
-    W<u32>(record + 0x28, stamp == none && last_stamp != none);
-    const bool always = R<u32>(record + 0x24) != 0;
+    W<u32>(record + offsetof(Binding::ClipBlend, changed_now), 0);
+    const u64 stamp = R<u64>(record + offsetof(Binding::ClipBlend, stamp)), last_stamp = R<u64>(record + offsetof(Binding::ClipBlend, last_stamp)), none = ~0ull;
+    W<u32>(record + offsetof(Binding::ClipBlend, source_just_gone), stamp == none && last_stamp != none);
+    const bool always = R<u32>(record + offsetof(Binding::ClipBlend, always_blend)) != 0;
     if (stamp == none && !always) {
-        W<u32>(record, 0), W<u32>(record + 4, 0), W<u64>(record + 8, none), W<u64>(record + 0x10, none), W<u32>(record + 0x18, 0), W<u32>(record + 0x20, 0);
-        const float time = R<float>(record + 0x2c);
-        W<float>(record + 0x1c, time < 0.f || time > 0.f ? 1.f / time : 0.f);
+        W<u32>(record, 0), W<u32>(record + offsetof(Binding::ClipBlend, last_value), 0), W<u64>(record + offsetof(Binding::ClipBlend, stamp), none), W<u64>(record + offsetof(Binding::ClipBlend, last_stamp), none), W<u32>(record + offsetof(Binding::ClipBlend, share), 0), W<u32>(record + offsetof(Binding::ClipBlend, changed_now), 0);
+        const float time = R<float>(record + offsetof(Binding::ClipBlend, blend_time));
+        W<float>(record + offsetof(Binding::ClipBlend, speed), time < 0.f || time > 0.f ? 1.f / time : 0.f);
         return;
     }
     if (last_stamp == none && !always) {
-        W<float>(record + 0x18, 1.f);
+        W<float>(record + offsetof(Binding::ClipBlend, share), 1.f);
     } else {
-        float share = R<float>(record + 0x18);
+        float share = R<float>(record + offsetof(Binding::ClipBlend, share));
         const bool changed = last_stamp != stamp;
         if (changed) {
             share = 0.f;
-            W<float>(record + 0x18, 0.f), W<u32>(record + 0x20, 1);
+            W<float>(record + offsetof(Binding::ClipBlend, share), 0.f), W<u32>(record + offsetof(Binding::ClipBlend, changed_now), 1);
         }
         if (changed || share < 1.f) {
-            const float speed = R<float>(record + 0x1c);
+            const float speed = R<float>(record + offsetof(Binding::ClipBlend, speed));
             if (!(speed < 0.f || speed > 0.f)) {
                 share = 1.f;
-                W<float>(record + 0x18, 1.f);
+                W<float>(record + offsetof(Binding::ClipBlend, share), 1.f);
             } else if (!changed) {
                 const float more = speed * step;
                 share = more + share;
                 share = share >= 0.f ? (share >= 1.f ? 1.f : share) : 0.f;
-                W<float>(record + 0x18, share);
+                W<float>(record + offsetof(Binding::ClipBlend, share), share);
             }
-            const float before = (1.f - share) * R<float>(record + 4), now = share * R<float>(record);
+            const float before = (1.f - share) * R<float>(record + offsetof(Binding::ClipBlend, last_value)), now = share * R<float>(record);
             W<float>(record, before + now);
         }
     }
-    W<u32>(value_at, R<u32>(record)), W<u32>(record + 4, R<u32>(record)), W<u64>(record + 0x10, R<u64>(record + 8));
+    W<u32>(value_at, R<u32>(record)), W<u32>(record + offsetof(Binding::ClipBlend, last_value), R<u32>(record)), W<u64>(record + offsetof(Binding::ClipBlend, last_stamp), R<u64>(record + offsetof(Binding::ClipBlend, stamp)));
 }
 /// Mode 1: what the clip (and the curves that go before it) says, into the block at `to` (the character's own is at `block`)
 void FromClip(const BindTable& table, u64 to, u64 block, u64 stamp, u64 source) {
-    const u64 clip = R<u64>(source);
+    const u64 clip = R<u64>(source + offsetof(Binding::ClipSource, clip));
     if (clip == 0) {
         return;
     }
     const ClipPlan* const plan = PlanOf(clip, table);
     static thread_local std::vector<std::pair<u16, u64>> curves; ///< entry, curve
     curves.clear();
-    if (const u64 list = R<u64>(source + 8); list != 0) {
-        for (u32 i = 0, n = R<u32>(list + 8); i < n; ++i) {
+    if (const u64 list = R<u64>(source + offsetof(Binding::ClipSource, curves)); list != 0) {
+        for (u32 i = 0, n = R<u32>(list + offsetof(Binding::GameArray, count)); i < n; ++i) {
             const u64 item = R<u64>(R<u64>(list) + 8ull * i);
-            const s32 name = R<s32>(item + 0x24);
+            const s32 name = R<s32>(item + offsetof(Binding::ClipCurve, name));
             for (auto it = std::lower_bound(table.by_channel.begin(), table.by_channel.end(), name, [](const auto& a, s32 b) { return a.first < b; });
                  it != table.by_channel.end() && it->first == name; ++it) {
                 if (std::none_of(curves.begin(), curves.end(), [&](const auto& c) { return c.first == it->second; })) { // (the first one of that name counts)
-                    curves.emplace_back(it->second, R<u64>(item + 0x28));
+                    curves.emplace_back(it->second, R<u64>(item + offsetof(Binding::ClipCurve, curve)));
                 }
             }
         }
@@ -453,46 +449,46 @@ void FromClip(const BindTable& table, u64 to, u64 block, u64 stamp, u64 source) 
     float last;
     const u32 low = static_cast<u32>(block); // (what the game's variable holds before the first value: half a pointer)
     std::memcpy(&last, &low, 4);
-    const float time = R<float>(source + 0x10);
+    const float time = R<float>(source + offsetof(Binding::ClipSource, time));
     std::size_t c = 0, f = 0;
     const std::size_t many = plan != nullptr ? plan->found.size() : 0;
     while (c < curves.size() || f < many) {
         const bool curve = c < curves.size() && (f >= many || curves[c].first <= plan->found[f].entry);
         const u32 entry = curve ? curves[c].first : plan->found[f].entry;
-        const u64 e = table.at + 0x58ull * entry;
+        const u64 e = table.at + sizeof(Binding::ClipVariable) * entry;
         if (curve) {
-            last = reinterpret_cast<float(PS4_SYSV_ABI*)(float, u64)>(Global(0x0120ce20))(time * 30.f, curves[c].second);
+            last = reinterpret_cast<float(PS4_SYSV_ABI*)(float, u64)>(Global(Binding::At::ClipFloatAt))(time * 30.f, curves[c].second);
             f += f < many && plan->found[f].entry == entry;
             ++c;
         } else {
-            const u64 info = R<u64>(clip + 0x98), data = R<u64>(clip + 0xa0);
+            const u64 info = R<u64>(clip + offsetof(Binding::MotionClip, timing)), data = R<u64>(clip + offsetof(Binding::MotionClip, data));
             const u32 channel = static_cast<u32>(plan->found[f++].channel), kind = R<u32>(e);
-            const s32 frames = R<s32>(info + 0xc);
-            const bool filled = frames > 0 && R<u32>(data + 4) != 0;
+            const s32 frames = R<s32>(info + offsetof(Binding::MotionTiming, frames));
+            const bool filled = frames > 0 && R<u32>(data + offsetof(Binding::MotionData, has_lines)) != 0;
             if (!filled && kind != 2) {
                 continue;
             }
             if (filled) {
-                const float at = static_cast<float>(R<s32>(info)) * time;
+                const float at = static_cast<float>(R<s32>(info + offsetof(Binding::MotionTiming, frames_a_second))) * time;
                 const u32 frame = static_cast<u32>(static_cast<u64>(_mm_cvttss_si64(_mm_set_ss(at)))), end = static_cast<u32>(frames) - 1;
-                const u64 head = data + R<u32>(data + 0xc) + 0x10ull * channel;
-                const s64 offset = R<s16>(head + 6); // (below 0: one value for the whole clip, at + 8)
-                const u64 lines = data + static_cast<u64>(offset) + R<u32>(data + 0x10);
-                const u32 line = R<u32>(data + 0x14);
+                const u64 head = data + R<u32>(data + offsetof(Binding::MotionData, channels_place)) + sizeof(Binding::MotionChannel) * channel;
+                const s64 offset = R<s16>(head + offsetof(Binding::MotionChannel, place_in_line)); // (below 0: one value for the whole clip, the channel's constant)
+                const u64 lines = data + static_cast<u64>(offset) + R<u32>(data + offsetof(Binding::MotionData, lines_place));
+                const u32 line = R<u32>(data + offsetof(Binding::MotionData, line_bytes));
                 if (kind != 2) {
-                    const s8 number = offset < 0 ? R<s8>(head + 8) : R<s8>(lines + std::min(frame, end) * line);
-                    W<s32>(to + static_cast<s64>(R<s32>(e + 0x18)), number);
+                    const s8 number = offset < 0 ? R<s8>(head + offsetof(Binding::MotionChannel, constant)) : R<s8>(lines + std::min(frame, end) * line);
+                    W<s32>(to + static_cast<s64>(R<s32>(e + offsetof(Binding::ClipVariable, value_place))), number);
                     continue;
                 }
-                const float a = offset < 0 ? R<float>(head + 8) : R<float>(lines + std::min(frame, end) * line);
+                const float a = offset < 0 ? R<float>(head + offsetof(Binding::MotionChannel, constant)) : R<float>(lines + std::min(frame, end) * line);
                 const float b = offset < 0 ? a : R<float>(lines + std::min(frame + 1, end) * line);
                 const float part = at - static_cast<float>(static_cast<s64>(u64{frame}));
                 const float way = (b - a) * part;
                 last = way + a;
             }
         }
-        const u64 record = to + static_cast<s64>(R<s32>(e + 0x54));
-        W<float>(record, last), W<u64>(record + 8, stamp);
+        const u64 record = to + static_cast<s64>(R<s32>(e + offsetof(Binding::ClipVariable, blend_place)));
+        W<float>(record, last), W<u64>(record + offsetof(Binding::ClipBlend, stamp), stamp);
         Count(BindFound);
     }
 }
@@ -501,18 +497,18 @@ void PS4_SYSV_ABI Bind(float step, u64 owner, u64 mode_at, u64 stamp, u64 source
     if (!Has(Bindings)) {
         return game(step, owner, mode_at, stamp, source);
     }
-    const u64 variables = R<u64>(owner + 0x28);
-    const u32 count = R<u32>(variables + 0x70), mode = R<u32>(mode_at);
+    const u64 variables = R<u64>(owner + offsetof(Binding::ClipVariableOwner, variables));
+    const u32 count = R<u32>(variables + offsetof(Binding::ClipVariables, count)), mode = R<u32>(mode_at);
     if (count == 0) {
         return;
     }
-    const u64 block = R<u64>(variables + 0x188);
+    const u64 block = R<u64>(variables + offsetof(Binding::ClipVariables, block));
     std::unique_ptr<u8[]> copy; // (check: ours into a copy of the block, the game's into the block itself)
     u64 to = block;
     u32 bytes = 0;
     {
         const SpinGuard guard{bind_lock};
-        const BindTable& table = TableOf(R<u64>(variables + 0x68), count, names_made.load());
+        const BindTable& table = TableOf(R<u64>(variables + offsetof(Binding::ClipVariables, table)), count, names_made.load());
         if (table.ours && mode <= 2) {
             Count(BindCalls);
             if (switches.check.load(std::memory_order_relaxed)) {
@@ -527,7 +523,7 @@ void PS4_SYSV_ABI Bind(float step, u64 owner, u64 mode_at, u64 stamp, u64 source
                 for (const BindTable::Float& f : table.floats) {
                     const u64 record = to + static_cast<s64>(f.record), value = to + static_cast<s64>(f.value);
                     if (mode == 0) {
-                        W<u32>(record, R<u32>(value)), W<u64>(record + 8, ~0ull);
+                        W<u32>(record, R<u32>(value)), W<u64>(record + offsetof(Binding::ClipBlend, stamp), ~0ull);
                     } else {
                         Blend(record, value, step);
                     }
@@ -554,23 +550,23 @@ void PS4_SYSV_ABI Bind(float step, u64 owner, u64 mode_at, u64 stamp, u64 source
 
 // ---- bit 4: the logarithm of a rotation ----
 using LogFn = void(PS4_SYSV_ABI*)(u64, u64);
-/// 0x0201bac0(out, rotation): the vector part times (angle / length), the angle = atan2f(length, w), after the sign that makes w positive (each lane by its own zero in the image)
+/// (out, rotation): the vector part times (angle / length), the angle = atan2f(length, w), after the sign that makes w positive (each lane by its own zero in the image)
 void Log(u64 out, u64 in) {
     const __m128 q = _mm_loadu_ps(reinterpret_cast<const float*>(in)), w = _mm_shuffle_ps(q, q, 0xff);
-    const __m128 keep = _mm_cmpge_ps(w, _mm_loadu_ps(reinterpret_cast<const float*>(Global(0x06af7610))));
+    const __m128 keep = _mm_cmpge_ps(w, _mm_loadu_ps(reinterpret_cast<const float*>(Global(Binding::At::QuatSignZero))));
     const __m128 v = _mm_xor_ps(q, _mm_andnot_ps(keep, _mm_set1_ps(-0.f)));
-    const float x = R<float>(in), y = R<float>(in + 4), z = R<float>(in + 8), xx = x * x, yy = y * y, zz = z * z, xy = yy + xx, square = xy + zz;
+    const float x = R<float>(in), y = R<float>(Binding::ItemAt<float>(in, 1)), z = R<float>(Binding::ItemAt<float>(in, 2)), xx = x * x, yy = y * y, zz = z * z, xy = yy + xx, square = xy + zz;
     __m128 result = v;
-    if (square > R<float>(Global(0x024f29e0))) {
+    if (square > R<float>(Global(Binding::At::LeastTurnSquared))) {
         const __m128 s = _mm_max_ps(_mm_set1_ps(square), _mm_setzero_ps()), root = _mm_rsqrt_ps(s); // (one step of Newton behind the processor's approximation)
         const __m128 one = _mm_mul_ps(_mm_add_ps(_mm_mul_ps(_mm_mul_ps(root, root), s), _mm_set1_ps(-3.f)), _mm_mul_ps(root, _mm_set1_ps(-.5f)));
-        const float angle = reinterpret_cast<float(PS4_SYSV_ABI*)(float, float)>(R<u64>(Global(0x02700860)))(_mm_cvtss_f32(one) * square, _mm_cvtss_f32(_mm_shuffle_ps(v, v, 0xff)));
+        const float angle = reinterpret_cast<float(PS4_SYSV_ABI*)(float, float)>(R<u64>(Global(Binding::At::AtanFunctionSlot)))(_mm_cvtss_f32(one) * square, _mm_cvtss_f32(_mm_shuffle_ps(v, v, 0xff)));
         result = _mm_mul_ps(_mm_set1_ps(angle), _mm_mul_ps(v, one));
     }
     alignas(16) float r[4];
     _mm_store_ps(r, result);
-    std::memcpy(reinterpret_cast<void*>(out), r, 12);
-    W<u32>(out + 12, 0);
+    std::memcpy(reinterpret_cast<void*>(out), r, 3 * sizeof(float));
+    W<u32>(Binding::ItemAt<u32>(out, 3), 0);
 }
 void PS4_SYSV_ABI RotationLog(u64 out, u64 in) {
     static const LogFn game = Original<LogFn>("QuatLog");
@@ -594,11 +590,10 @@ void PS4_SYSV_ABI RotationLog(u64 out, u64 in) {
 }
 
 // ---- bit 16: the paws ----
-// The module's block: paw p + 0x1370 + p * 0x960, its three toes + 0x10 behind the paw's start, 0x2d0 each. A toe: + 0 its skeleton, + 0x10 its four joints' numbers, + 0xc0 the four joints
-// (0x20 bytes each), + 0x1b8 three planes
+// The module's block (arico/binding/trico_paws.h): four paws of three toes each
 using ContactFn = void(PS4_SYSV_ABI*)(u64, u64, u64, u64);
 using PoseFn = void(PS4_SYSV_ABI*)(u64);
-constexpr u64 FirstPaw = 0x1370, PawSize = 0x960, FirstToe = 0x10, ToeSize = 0x2d0;
+constexpr u64 FirstPaw = offsetof(Binding::PawBlock, paws), PawSize = sizeof(Binding::TricoPaw), FirstToe = offsetof(Binding::TricoPaw, toes), ToeSize = sizeof(Binding::TricoToe);
 struct PawsLater {
     struct Contact {
         u64 toe;
@@ -625,9 +620,9 @@ void OnePaw(const PawsLater& p, u64 paw) {
 void FourPaws(const PawsLater& p, u64 block) {
     const u64 mine = GuestTcb();
     const auto paw = [&](u32 i) {
-        const u64 tcb = GuestTcb(), heap_at = tcb - 0x40, before = R<u64>(heap_at);
+        const u64 tcb = GuestTcb(), heap_at = ThreadAllocatorPlace(tcb), before = R<u64>(heap_at);
         if (tcb != mine) {
-            W<u64>(heap_at, R<u64>(Global(Heaps))); // (a contact makes room for its cuts and gives it back: the engine's first allocator, as on every other thread)
+            W<u64>(heap_at, R<u64>(Global(Binding::At::Allocators))); // (a contact makes room for its cuts and gives it back: the engine's first allocator, as on every other thread)
         }
         OnePaw(p, block + FirstPaw + i * PawSize);
         W<u64>(heap_at, before);
@@ -641,7 +636,7 @@ bool Apart(u64 block) {
     for (u32 p = 0; p < 4; ++p) {
         for (u32 t = 0; t < 3; ++t) {
             const u64 toe = block + FirstPaw + p * PawSize + FirstToe + t * ToeSize;
-            for (const u64 at : {toe + 0xc0, toe + 0x1b8}) {
+            for (const u64 at : {toe + offsetof(Binding::TricoToe, joints), toe + offsetof(Binding::TricoToe, planes)}) {
                 const u64 v = R<u64>(at);
                 if (v == 0 || std::find(seen.begin(), seen.begin() + n, v) != seen.begin() + n) {
                     return false;
@@ -657,10 +652,10 @@ std::vector<std::pair<u64, u32>> PawMemory(u64 block) {
     std::vector<std::pair<u64, u32>> m{{block + FirstPaw, static_cast<u32>(4 * PawSize)}};
     for (u32 p = 0; p < 4; ++p) {
         for (u32 t = 0; t < 3; ++t) {
-            const u64 toe = block + FirstPaw + p * PawSize + FirstToe + t * ToeSize, pose = R<u64>(R<u64>(R<u64>(toe) + 8) + 0x140);
-            m.emplace_back(R<u64>(toe + 0xc0), 0x80), m.emplace_back(R<u64>(toe + 0x1b8), 0x30);
+            const u64 toe = block + FirstPaw + p * PawSize + FirstToe + t * ToeSize, pose = R<u64>(R<u64>(R<u64>(toe + offsetof(Binding::TricoToe, rig)) + offsetof(Binding::ToeRig, pose)) + offsetof(Binding::ToePose, joint_matrices));
+            m.emplace_back(R<u64>(toe + offsetof(Binding::TricoToe, joints)), int{4 * sizeof(Binding::ToeJoint)}), m.emplace_back(R<u64>(toe + offsetof(Binding::TricoToe, planes)), int{3 * sizeof(float[4])});
             for (u32 j = 0; j < 4; ++j) {
-                m.emplace_back(pose + s64{R<s32>(R<u64>(toe + 0x10) + 4ull * j)} * 0x40, 0x40);
+                m.emplace_back(pose + s64{R<s32>(R<u64>(toe + offsetof(Binding::TricoToe, joint_numbers)) + 4ull * j)} * 0x40, 0x40);
             }
         }
     }
@@ -714,7 +709,7 @@ void PS4_SYSV_ABI ToeContact(u64 toe, u64 paw, u64 point, u64 surfaces) {
     }
     auto& c = p.contacts[p.count++];
     c.toe = toe, c.surfaces = surfaces;
-    std::memcpy(c.paw.data(), reinterpret_cast<const void*>(paw), 32), std::memcpy(c.point.data(), reinterpret_cast<const void*>(point), 16);
+    std::memcpy(c.paw.data(), reinterpret_cast<const void*>(paw), sizeof(c.paw)), std::memcpy(c.point.data(), reinterpret_cast<const void*>(point), sizeof(c.point));
 }
 void PS4_SYSV_ABI PawPose(u64 paw) {
     static const PoseFn game = Original<PoseFn>("PawPose");
@@ -731,7 +726,7 @@ void PS4_SYSV_ABI PawPose(u64 paw) {
         }
         return game(paw);
     }
-    const u64 block = paw - FirstPaw; // (right behind the loop with the 12 contacts, 0x0219cb41: the first of the four)
+    const u64 block = paw - FirstPaw; // (right behind the loop with the 12 contacts: the first of the four)
     p.posed = block;
     if (!Apart(block)) {
         Count(PawsLeft);
@@ -794,7 +789,7 @@ nlohmann::json Report() {
             continue;
         }
         char name[24];
-        std::snprintf(name, sizeof(name), "%08llx", static_cast<unsigned long long>(function - Global(0x1000000) + 0x1000000)); // (the address as in the game's image)
+        std::snprintf(name, sizeof(name), "%08llx", static_cast<unsigned long long>(Binding::GameAddressOf(function))); // (the address as in the game's image)
         who[name] = {{"sent", count},
                      {"work_us_each", static_cast<double>(k.work_ns.load()) / 1000. / static_cast<double>(count)},
                      {"waited_for", late},

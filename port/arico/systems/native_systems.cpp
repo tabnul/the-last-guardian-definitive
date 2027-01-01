@@ -20,6 +20,7 @@
 #include "arico/binding/shader_vector.h"
 #include "arico/binding/sound_manager.h"
 #include "arico/binding/overlay.h"
+#include "arico/binding/ai.h"
 #include "arico/binding/allocator.h"
 #include "arico/binding/area_effects.h"
 #include "arico/binding/bird_sight.h"
@@ -3127,7 +3128,7 @@ u64 FurBody() {
                 W<u8>(f + offsetof(FurControl, fur_bits[1]), R<u8>(f + offsetof(FurControl, fur_bits[1])) & 0x7f);
             }
         }
-        if (R<u32>(f + 0x40) == 0) {
+        if (R<u32>(f + offsetof(FurControl, parts) + offsetof(GameArray, count)) == 0) {
             continue; // no parts yet: the engine leaves this control alone (015afe16), its one-time commands stay set
         }
         // 5. every fur part's material: flags, colours (powf 1/2.2), fur shape, wind, weights (+ 0x78, 24 of them), damping
@@ -5891,17 +5892,17 @@ namespace {
 // pose (B_stand_emergency). One "lost" that does not arrive leaves him like that until the next soldiers have come and gone. While the manager's flags are off the two "off"
 // messages are said again once a second: the handler only sets the same words to the same values. Not while he is out of the world: his handler keeps 64 messages then, no more.
 std::atomic<u64> c_boy_said_again{0};
-bool InTheWorld(u64 entity) { // as the manager itself asks: up from the entity's link to the root of the world
-    const u64 root = R<u64>(Global(At::NamedClass));
-    if (root == 0 || !IsHeapPointer(entity)) {
+bool HasAName(u64 entity) { // as the manager itself asks before it talks to him: is its class, or one above it, the class of things with a name?
+    const u64 named = R<u64>(Global(At::NamedClass));
+    if (named == 0 || !IsHeapPointer(entity)) {
         return false;
     }
-    u64 link = R<u64>(entity + 0x18);
-    for (u32 i = 0; link != 0 && i < 64; ++i) {
-        if (link == root) {
+    u64 kind = R<u64>(entity + offsetof(SceneNode, class_record));
+    for (u32 i = 0; kind != 0 && i < 64; ++i) {
+        if (kind == named) {
             return true;
         }
-        link = R<u64>(link);
+        kind = R<u64>(kind + offsetof(ClassRecord, parent));
     }
     return false;
 }
@@ -5910,23 +5911,23 @@ u64 PS4_SYSV_ABI SoldierGroupState(u64 manager, u64 spell, u64 other, u64 out_hi
     const u64 result = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64)>(original)(manager, spell, other, out_hit, out_exit);
     static const bool on = [] { const char* e = Core::Diag::Raw("TLG_BOY_LOST_AGAIN"); return e == nullptr || e[0] != '0'; }();
     static float said = 0.0f; // (one thread: the scripts' tick)
-    const float now = R<float>(manager + 0x44);
+    const float now = R<float>(manager + offsetof(SoldierManager, clock));
     if (!on || (now >= said && now - said < 1.0f)) {
         return result;
     }
     said = now;
-    const u64 boy = R<u64>(manager + 8);
-    if (!IsHeapPointer(boy) || !InTheWorld(R<u64>(boy + 0x28))) {
+    const u64 boy = R<u64>(manager + offsetof(SoldierManager, boy));
+    if (!IsHeapPointer(boy) || !HasAName(R<u64>(boy + offsetof(ObjectComponent, object)))) {
         return result;
     }
     const auto say = [](u64 what) { // (to the boy, from the soldiers, what)
         reinterpret_cast<void(PS4_SYSV_ABI*)(u32, u64, u64)>(Global(At::PostNamedMessage))(R<u32>(Global(At::BoyMessageTarget)), Global(At::SoldiersMessageSender), Global(what));
         c_boy_said_again.fetch_add(1, std::memory_order_relaxed);
     };
-    if (R<u8>(manager + 0x138) == 0) {
+    if (R<u8>(manager + offsetof(SoldierManager, boy_found)) == 0) {
         say(At::BoyLostMessage);
     }
-    if (R<u8>(manager + 0x139) == 0) {
+    if (R<u8>(manager + offsetof(SoldierManager, boy_found_by_any)) == 0) {
         say(At::BoyLostByAllMessage);
     }
     return result;

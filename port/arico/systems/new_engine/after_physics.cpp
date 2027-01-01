@@ -5,7 +5,7 @@
 // Bit 1 (/new_engine?after=bits, live): the skins. At the end of the step every skinned mesh of the character has a callback (0x01729750): walk the character's whole tree and place
 //   what moved (0x01d1c3b0), then make the mesh's bone matrices (0x01e2c040). Every mesh walks the same tree again, and only the first finds something to do. Here: one walk, then the
 //   meshes on several threads (each writes its own matrices only; the game's jobs for different characters do the same at once).
-//   A node that hangs on another one by name (+ 0x214) marks itself again each time it is placed: those are placed a second time, as the second mesh's walk would. When nothing
+//   A node that hangs on another one by name marks itself again each time it is placed: those are placed a second time, as the second mesh's walk would. When nothing
 //   changes there any more, no later walk changes anything (same input), and the rest goes to the threads. Else mesh after mesh, as the game does.
 //
 // Bit 2: the ragdoll's answer mixed into the pose (0x01622420), only the joints that are asked for: ragdoll_blend.cpp.
@@ -21,8 +21,17 @@
 
 #include <nlohmann/json.hpp>
 
+#include "arico/binding/animation.h"
+#include "arico/binding/game_addresses.h"
+#include "arico/binding/game_app.h"
+#include "arico/binding/gpu_buffers.h"
 #include "arico/binding/native_guest.h"
 #include "arico/binding/native_hooks.h"
+#include "arico/binding/resource_loading.h"
+#include "arico/binding/scene_node.h"
+#include "arico/binding/skeleton.h"
+#include "arico/binding/system_functions.h"
+#include "arico/binding/world.h"
 #include "arico/systems/new_engine/engine.h"
 #include "arico/systems/new_engine/positions.h"
 #include "arico/systems/new_engine/ragdoll_blend.h"
@@ -31,6 +40,7 @@
 namespace Core::NewEngine::AfterPhysics {
 namespace {
 using namespace Core::NativeGuest;
+using namespace Core::Binding;
 
 enum Bit : u32 { SkinsBit = 1, RagdollBit = 2, AllBits = 3 };
 struct alignas(64) Switches {
@@ -68,8 +78,10 @@ u64 Sum(Counter what) {
 std::array<std::atomic<u64>, 4> first_different{}; ///< what (1: the second walk (theirs: nodes it placed, ours: nodes left out), 2: a matrix, 3: the place of the root bone, 4: a joint of the blended pose), object, theirs, ours
 
 // ---- the walk ----
-constexpr u64 PlacePlain = 0x01d1a360, PlaceBone = 0x01e23df0, Refresh = 0x01d1c3b0, MarkSkin = 0x01e2c040, ReadLock = 0x0120d030;
-constexpr u32 NodeFlags = 0x20, NodeLock = 0x2c, NodeChildren = 0x40, NodeCount = 0x48, NodePlace = 0x70, PlaceBytes = 0xe0;
+constexpr u64 PlacePlain = At::RefreshDirtyTransforms, PlaceBone = At::RefreshBoneNode, Refresh = At::Refresh, MarkSkin = At::MarkSkin;
+constexpr u32 NodeFlags = u32{offsetof(SceneNode, dirty_bits)}, NodeLock = u32{offsetof(SceneNode, place_lock)}, NodeChildren = u32{offsetof(SceneNode, children.data)},
+              NodeCount = u32{offsetof(SceneNode, children.count)}, NodePlace = u32{offsetof(SceneNode, local_to_world)},
+              PlaceBytes = u32{offsetof(SceneNode, rotation) + sizeof(SceneNode::rotation) - offsetof(SceneNode, local_to_world)};
 
 struct Walk {
     std::vector<u64> marked; ///< the uppermost nodes that are marked again right after they were placed
@@ -82,7 +94,7 @@ struct Walk {
 void Place(u64 node, Walk& walk, bool below_marked) {
     static const u64 plain = Global(PlacePlain), bone = Global(PlaceBone);
     ++walk.nodes;
-    const u64 place = R<u64>(R<u64>(node) + 0x38);
+    const u64 place = R<u64>(R<u64>(node) + offsetof(SceneNodeFunctions, placement_changed));
     const bool known = place == plain || place == bone;
     // (both take the node's lock, look at the mark and leave when it is not there: see node_walks.cpp)
     const auto marked = [node] { return (std::atomic_ref<u32>(*reinterpret_cast<u32*>(node + NodeFlags)).load(std::memory_order_acquire) & 1) != 0; };
@@ -109,14 +121,14 @@ void Place(u64 node, Walk& walk, bool below_marked) {
 /// The world's reader count around f, unless this thread is the one that writes
 template <class F>
 void Reading(F&& f) {
-    const u64 world = R<u64>(R<u64>(Global(Binding::At::App)) + 0x108);
-    const bool writer = CallA(Binding::At::ThreadSelf) == R<u64>(world + 0x248);
+    const u64 world = R<u64>(R<u64>(Global(At::App)) + offsetof(GameApp, world));
+    const bool writer = CallA(At::ThreadSelf) == R<u64>(world + offsetof(World, writer_thread));
     if (!writer) {
-        CallA(ReadLock, world + 0x23c);
+        CallA(At::ReaderLock, world + offsetof(World, readers));
     }
     f();
     if (!writer) {
-        std::atomic_ref<s32>(*reinterpret_cast<s32*>(world + 0x23c)).fetch_sub(1);
+        std::atomic_ref<s32>(*reinterpret_cast<s32*>(world + offsetof(World, readers))).fetch_sub(1);
     }
 }
 struct Before {
@@ -157,35 +169,37 @@ bool PlaceAgain(const Walk& first) {
 }
 
 // ---- the meshes ----
-constexpr u64 HolderTable = 0x026d7060, RefreshAndMark = 0x026d7010; ///< a callback object (+ 0x10 what it is called with, + 0x40 its function), and the function 0x01729750
+constexpr u64 HolderTable = At::NodeCallbackFunctions, RefreshAndMark = At::BoundCallFunctions; ///< a NodeCallback, and what its target is when it calls 0x01729750
 constexpr u32 MostMeshes = 64, MeshHelpers = 4;
 
 void Mark(u64 mesh) {
-    if (R<u64>(mesh + 0xf8) != 0) {
-        W<u32>(mesh + 0x194, 0);
+    if (R<u64>(mesh + offsetof(SkinnedObject, skin)) != 0) {
+        W<u32>(mesh + offsetof(SkinnedObject, skin_word), 0);
         CallA(MarkSkin, mesh, u64{1});
     }
 }
 /// Slot `n` of a mesh's list of further buffers holds something of its own
 bool HasStream(u64 primitive, u32 n) {
-    if (R<u32>(primitive + 0x68) <= n) {
+    if (R<u32>(primitive + offsetof(MeshBuffer, entry_count)) <= n) {
         return false;
     }
-    const u64 buffer = R<u64>(R<u64>(primitive + 0x60) + 8ull * n);
-    return buffer != 0 && buffer != R<u64>(R<u64>(R<u64>(Global(Binding::At::App)) + 0x38) + 0x20);
+    const u64 buffer = R<u64>(R<u64>(primitive + offsetof(MeshBuffer, entry_list)) + 8ull * n);
+    return buffer != 0 && buffer != R<u64>(R<u64>(R<u64>(Global(At::App)) + offsetof(GameApp, resource_manager)) + offsetof(ResourceManager, default_object));
 }
 /// Nothing to be made for this mesh, only matrices to be written: what 0x01e2c040 asks before it makes a buffer, its bones' bounds or takes a place at the device
 bool OnlyMatrices(u64 mesh) {
-    const u64 skin = R<u64>(mesh + 0xf8);
+    const u64 skin = R<u64>(mesh + offsetof(SkinnedObject, skin));
     if (skin == 0) {
         return true;
     }
-    if (R<u32>(mesh + 0x208) == 0 || R<u32>(mesh + 0x170) < R<u32>(skin + 0x48) || (R<u64>(mesh + 0x80) == 0 && R<u32>(mesh + 0x18c) == 0) ||
-        ((R<u32>(mesh + 0x188) & 4) != 0 && R<s32>(mesh + 0x160) < 0)) {
+    if (R<u32>(mesh + offsetof(SkinnedObject, bounds_ready)) == 0 || R<u32>(mesh + offsetof(SkinnedObject, matrix_count)) < R<u32>(skin + offsetof(MeshSkin, bone_count)) ||
+        (R<u64>(mesh + offsetof(SkinnedObject, skin_buffers)) == 0 && R<u32>(mesh + offsetof(SkinnedObject, skin_ready)) == 0) ||
+        ((R<u32>(mesh + offsetof(SkinnedObject, skin_bits)) & 4) != 0 && R<s32>(mesh + offsetof(SkinnedObject, device_slot)) < 0)) {
         return false;
     }
-    if (const u64 p = R<u64>(mesh + 0x1f8); p != 0) {
-        return HasStream(p, 2) == (R<u32>(mesh + 0x198) != 0) && HasStream(p, 8) == (R<u32>(mesh + 0x1a4) != 0 && R<u32>(mesh + 0x1a0) != 0);
+    if (const u64 p = R<u64>(mesh + offsetof(SkinnedObject, primitive)); p != 0) {
+        return HasStream(p, 2) == (R<u32>(mesh + offsetof(SkinnedObject, blur_wanted)) != 0) &&
+               HasStream(p, 8) == (R<u32>(mesh + offsetof(SkinnedObject, animated_wanted)) != 0 && R<u32>(mesh + offsetof(SkinnedObject, animated_data)) != 0);
     }
     return true;
 }
@@ -194,7 +208,7 @@ void MarkAll(const u64* meshes, u32 n) {
     u32 n_shared = 0;
     for (u32 i = 0; i < n; ++i) {
         if (OnlyMatrices(meshes[i])) {
-            if (R<u64>(meshes[i] + 0xf8) != 0) {
+            if (R<u64>(meshes[i] + offsetof(SkinnedObject, skin)) != 0) {
                 shared[n_shared++] = meshes[i];
             }
         } else {
@@ -202,18 +216,18 @@ void MarkAll(const u64* meshes, u32 n) {
             Count(MeshesAlone);
         }
     }
-    const auto bones = [](u64 mesh) { return R<u32>(R<u64>(mesh + 0xf8) + 0x48); };
+    const auto bones = [](u64 mesh) { return R<u32>(R<u64>(mesh + offsetof(SkinnedObject, skin)) + offsetof(MeshSkin, bone_count)); };
     std::stable_sort(shared.begin(), shared.begin() + n_shared, [&](u64 a, u64 b) { return bones(a) > bones(b); }); // (the longest first)
-    const u64 heap = R<u64>(GuestTcb() - 0x40), world = R<u64>(R<u64>(Global(Binding::At::App)) + 0x108);
-    const bool writer = CallA(Binding::At::ThreadSelf) == R<u64>(world + 0x248); // (a helper would wait for this very thread)
+    const u64 heap = R<u64>(ThreadAllocatorPlace()), world = R<u64>(R<u64>(Global(At::App)) + offsetof(GameApp, world));
+    const bool writer = CallA(At::ThreadSelf) == R<u64>(world + offsetof(World, writer_thread)); // (a helper would wait for this very thread)
     Count(MeshesShared, n_shared);
     Workers::Each(
         n_shared,
         [&](u32 i) {
-            const u64 tcb = GuestTcb(), own = R<u64>(tcb - 0x40);
-            W<u64>(tcb - 0x40, heap);
+            const u64 tcb = GuestTcb(), own = R<u64>(ThreadAllocatorPlace(tcb));
+            W<u64>(ThreadAllocatorPlace(tcb), heap);
             Mark(shared[i]);
-            W<u64>(tcb - 0x40, own);
+            W<u64>(ThreadAllocatorPlace(tcb), own);
         },
         writer ? 0 : MeshHelpers);
 }
@@ -236,7 +250,7 @@ void Look(u64 node, u64 parent, std::vector<Seen>& all) {
         Look(R<u64>(list + 8ull * i), node, all);
     }
 }
-/// Nodes marked right after our walk that our walk should have placed: marked before it began, or children of a node it placed (placing marks them; not those with flag 2 at + 0x24, they do not
+/// Nodes marked right after our walk that our walk should have placed: marked before it began, or children of a node it placed (placing marks them; not those with bit 1 of state_flags set, they do not
 /// hang on their parent). Every other mark came from another thread: placing a node of these two classes marks its children only (0x01d1a360, 0x01e23df0), and they are looked at after it.
 u32 Missed(u64 root, const Walk& first, const std::vector<Seen>& before) {
     thread_local std::vector<Seen> after;
@@ -249,7 +263,7 @@ u32 Missed(u64 root, const Walk& first, const std::vector<Seen>& before) {
             continue;
         }
         const auto was = std::find_if(before.begin(), before.end(), [&](const Seen& b) { return b.node == a.node; });
-        missed += was != before.end() && (was->marked || (in(first.done, a.parent) && (R<u8>(a.node + 0x24) & 2) == 0)) ? 1 : 0;
+        missed += was != before.end() && (was->marked || (in(first.done, a.parent) && (R<u8>(a.node + offsetof(SceneNode, state_flags)) & 2) == 0)) ? 1 : 0;
     }
     return missed;
 }
@@ -289,24 +303,24 @@ void CheckMeshes(const u64* meshes, u32 n) {
     thread_local std::vector<u8> ours;
     for (u32 i = 0; i < n; ++i) {
         const u64 m = meshes[i];
-        if (R<u64>(m + 0xf8) == 0 || !OnlyMatrices(m)) {
+        if (R<u64>(m + offsetof(SkinnedObject, skin)) == 0 || !OnlyMatrices(m)) {
             continue;
         }
-        const u32 bytes = R<u32>(m + 0x170) * 0x40;
-        ours.assign(reinterpret_cast<const u8*>(R<u64>(m + 0x168)), reinterpret_cast<const u8*>(R<u64>(m + 0x168)) + bytes);
-        std::array<u8, 0x10> root;
-        std::array<u8, 0x20> two;
-        std::memcpy(root.data(), reinterpret_cast<const void*>(m + 0x150), root.size()), std::memcpy(two.data(), reinterpret_cast<const void*>(m + 0x1c0), two.size());
-        const u32 which = R<u32>(m + 0x1f0);
+        const u32 bytes = R<u32>(m + offsetof(SkinnedObject, matrix_count)) * 0x40;
+        ours.assign(reinterpret_cast<const u8*>(R<u64>(m + offsetof(SkinnedObject, bone_matrices))), reinterpret_cast<const u8*>(R<u64>(m + offsetof(SkinnedObject, bone_matrices))) + bytes);
+        std::array<u8, sizeof(SkinnedObject::root_place)> root;
+        std::array<u8, sizeof(SkinnedObject::root_places)> two;
+        std::memcpy(root.data(), reinterpret_cast<const void*>(m + offsetof(SkinnedObject, root_place)), root.size()), std::memcpy(two.data(), reinterpret_cast<const void*>(m + offsetof(SkinnedObject, root_places)), two.size());
+        const u32 which = R<u32>(m + offsetof(SkinnedObject, root_place_in_use));
         Mark(m);
         Count(Checked);
-        if (std::memcmp(ours.data(), reinterpret_cast<const void*>(R<u64>(m + 0x168)), bytes) != 0) {
+        if (std::memcmp(ours.data(), reinterpret_cast<const void*>(R<u64>(m + offsetof(SkinnedObject, bone_matrices))), bytes) != 0) {
             Differs(2, m, 0, 0);
-        } else if (std::memcmp(root.data(), reinterpret_cast<const void*>(m + 0x150), root.size()) != 0) {
-            Differs(3, m, R<u64>(m + 0x150), 0);
+        } else if (std::memcmp(root.data(), reinterpret_cast<const void*>(m + offsetof(SkinnedObject, root_place)), root.size()) != 0) {
+            Differs(3, m, R<u64>(m + offsetof(SkinnedObject, root_place)), 0);
         }
-        std::memcpy(reinterpret_cast<void*>(m + 0x150), root.data(), root.size()), std::memcpy(reinterpret_cast<void*>(m + 0x1c0), two.data(), two.size());
-        W<u32>(m + 0x1f0, which);
+        std::memcpy(reinterpret_cast<void*>(m + offsetof(SkinnedObject, root_place)), root.data(), root.size()), std::memcpy(reinterpret_cast<void*>(m + offsetof(SkinnedObject, root_places)), two.data(), two.size());
+        W<u32>(m + offsetof(SkinnedObject, root_place_in_use), which);
     }
 }
 
@@ -317,10 +331,10 @@ u64 PS4_SYSV_ABI Blend(u64 record, u64 entry, u64, u64, u64, u64, u64, u64) {
         return 0;
     }
     thread_local std::vector<u8> before, ours;
-    const s32 top = R<s32>(record + 0x610);
-    const u64 pose = top < 0 ? 0 : R<u64>(record + 0x108 + 8ll * top);
+    const s32 top = R<s32>(record + offsetof(PoseStageCall, top_pose));
+    const u64 pose = top < 0 ? 0 : R<u64>(record + offsetof(PoseStageCall, poses) + 8ll * top);
     const bool check = switches.check.load(std::memory_order_relaxed) && pose != 0;
-    const u64 bytes = check ? 0x10 + 0x40ull * R<u32>(pose) : 0;
+    const u64 bytes = check ? offsetof(Binding::Pose, bones) + sizeof(PoseBone) * R<u32>(pose) : 0;
     const auto* const now = reinterpret_cast<const u8*>(pose);
     if (check) {
         before.assign(now, now + bytes);
@@ -337,9 +351,9 @@ u64 PS4_SYSV_ABI Blend(u64 record, u64 entry, u64, u64, u64, u64, u64, u64) {
         std::memcpy(reinterpret_cast<void*>(pose), before.data(), bytes);
         const u64 theirs = static_cast<u32>(reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64)>(original)(record, entry));
         Count(Checked);
-        bool same = theirs == result && R<s32>(record + 0x610) == top;
-        for (u64 at = 0x10; at < bytes && same; at += 0x40) { // (+ 0x34 of a joint is never written)
-            same = std::memcmp(ours.data() + at, now + at, 0x34) == 0;
+        bool same = theirs == result && R<s32>(record + offsetof(PoseStageCall, top_pose)) == top;
+        for (u64 at = offsetof(Binding::Pose, bones); at < bytes && same; at += sizeof(PoseBone)) { // (the name of a joint is never written)
+            same = std::memcmp(ours.data() + at, now + at, offsetof(PoseBone, name)) == 0;
         }
         if (!same) {
             Differs(4, record, theirs, result);
@@ -358,15 +372,15 @@ bool Skins(u64 list, u32 count) {
     u64 root = 0;
     bool ours = count <= MostMeshes;
     for (u32 i = 0; i < count && ours; ++i) {
-        const u64 callback = R<u64>(list + 8ull * i), f = R<u64>(callback) == holder ? R<u64>(callback + 0x40) : 0;
+        const u64 callback = R<u64>(list + 8ull * i), f = R<u64>(callback + offsetof(NodeCallback, functions)) == holder ? R<u64>(callback + offsetof(NodeCallback, target)) : 0;
         if (f == 0 || R<u64>(f) != function) {
             ours = false;
             break;
         }
-        const u64 with = R<u64>(callback + 0x10);
-        meshes[i] = R<u64>(with + 8);
-        ours = (i == 0 || R<u64>(with + 0x10) == root) && std::find(meshes.begin(), meshes.begin() + i, meshes[i]) == meshes.begin() + i;
-        root = R<u64>(with + 0x10);
+        const u64 with = R<u64>(callback + offsetof(NodeCallback, data));
+        meshes[i] = R<u64>(with + offsetof(SkinRefreshData, mesh));
+        ours = (i == 0 || R<u64>(with + offsetof(SkinRefreshData, root)) == root) && std::find(meshes.begin(), meshes.begin() + i, meshes[i]) == meshes.begin() + i;
+        root = R<u64>(with + offsetof(SkinRefreshData, root));
     }
     if (!ours) {
         Count(NotOurs);
