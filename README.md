@@ -15,7 +15,7 @@
 <p align="center"><i>A fan project, by fans, for fans.</i></p>
 
 An unofficial native PC port of The Last Guardian (PS4) for Windows and Linux. The game code runs
-directly on your CPU, and the [Arico Engine](#the-arico-engine) by @thearturord hands the game's
+directly on your CPU, and the [Arico Engine](docs/arico-engine.md) by @thearturord hands the game's
 drawing straight to your graphics card, without emulating the PS4's graphics chip. The port adds
 DLSS and FSR, frame generation, ultrawide support, an optional texture pack, an in-game graphics menu
 and a [photo mode](#photo-mode).
@@ -34,37 +34,16 @@ see [Cut and hidden content](#cut-and-hidden-content) and the [full guide](docs/
 
 No game files are included. You need your own copy, dumped from your own PS4.
 
-**Contents:** [The Arico Engine](#the-arico-engine) · [Features](#features) · [Get started](#get-started) · [Graphics](#graphics) · [Photo mode](#photo-mode) ·
+**Contents:** [Features](#features) · [Get started](#get-started) · [Graphics](#graphics) · [Photo mode](#photo-mode) ·
 [Cut and hidden content](#cut-and-hidden-content) · [Sound](#sound) · [Soundtrack](#soundtrack) ·
 [Controllers and languages](#controllers-and-languages) · [For testers](#for-testers) ·
 [Building](#building) · [Credits](#credits)
-
-## The Arico Engine
-
-<p align="center"><a href="docs/arico-engine.md"><img src="docs/screenshots/arico.jpg" alt="Trico in the armored helmet, horns glowing" width="480"></a></p>
-
-The Arico Engine draws the game. It is our own translation layer, built by @thearturord for this one
-game: it takes what the game wants to draw and hands it straight to your graphics card.
-
-- **Made for this game.** Arico knows how The Last Guardian draws. It listens in at more
-  than 500 places in the game, catches each drawing call where it is made, and passes it on in
-  Vulkan, the language your graphics card understands.
-- **Fast, on every PC.** With no emulated graphics chip in between, your processor is free for the
-  game. The 10 heaviest scenes average 32.3 FPS on a Steam Deck with FSR 4.
-- **The game as designed, at high frame rates.** Trico, the physics and the timers behave as they
-  should at 60 FPS and beyond, not only at 30. See [High frame rates](#high-frame-rates).
-- **Everything on board.** DLSS, FSR, XeSS, frame generation, HDR, ultrawide and texture packs all
-  work on it.
-- **Ready for more.** The engine draws every frame itself, so ray-traced shadows and real light
-  shafts are now within reach.
-
-> ### [Read more about the Arico Engine: how it works, the numbers and what comes next →](docs/arico-engine.md)
 
 ## Features
 
 **Made by us, not in any version of the game:**
 
-- **[Arico Engine](#the-arico-engine):** our own graphics engine, by @thearturord, made for this
+- **[Arico Engine](docs/arico-engine.md):** our own graphics engine, by @thearturord, made for this
   one game. Fast, true to the game at high frame rates, and built for the future.
 - **[Photo mode](#photo-mode):** freeze the world, fly a free camera anywhere and save lossless
   PNG screenshots at full render resolution.
