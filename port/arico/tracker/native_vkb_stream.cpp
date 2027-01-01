@@ -64,6 +64,7 @@ bool StampsForcedFull();
 namespace {
 
 const Core::Vk::Context* instance = nullptr;
+std::atomic<bool> stream_ready{false}; ///< Init is complete (`instance` is set at its start)
 std::mutex mutex; ///< the command buffer, the pool and the ring
 vk::Semaphore timeline{};
 std::atomic<u64> recording_generation{0}; ///< One per command buffer begun (a recycled handle is a new recording)
@@ -598,11 +599,12 @@ void Init(const Core::Vk::Context& instance_) {
     cmd.pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &to_general});
     t_rec->current_has_work = true;
     (void)SubmitLocked(); // R4a: these first commands go now (the recording threads never submit the shared state)
+    stream_ready.store(true, std::memory_order_release); // last: other threads use the stream without the lock from here on
     LOG_INFO(Render_Vulkan, "vkb: frame stream ready (ring {} MiB)", RingBytes >> 20);
 }
 
 bool Ready() {
-    return instance != nullptr;
+    return stream_ready.load(std::memory_order_acquire);
 }
 
 /// R5 census: why open passes end, [reason][0 all, 1 shadow: depth only, 2048x2048]
@@ -1446,7 +1448,7 @@ bool WaitEarlierRecorded() {
 }
 
 u64 CompletedValue() {
-    return instance != nullptr ? instance->GetDevice().getSemaphoreCounterValue(timeline).value : 0;
+    return Ready() ? instance->GetDevice().getSemaphoreCounterValue(timeline).value : 0;
 }
 
 bool RecorderOn() {
@@ -2513,7 +2515,7 @@ void Drain() {
 }
 
 void Wait(u64 value) {
-    if (instance == nullptr || value == 0) {
+    if (!Ready() || value == 0) {
         return;
     }
     const vk::Device device = instance->GetDevice();
