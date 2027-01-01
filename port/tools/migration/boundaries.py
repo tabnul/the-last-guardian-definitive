@@ -22,8 +22,8 @@ device header, however many files go through it.
 
 boundaries.txt holds what still breaks a rule, one line each: `date<TAB>file<TAB>rule<TAB>what<TAB>why`. The date is the day it was let in. `what` is
 the header, or for Vulkan and game addresses how many places the file has; raw offsets have their own list, raw_offsets.txt: only a file with more than that list allows shows here.
-A line may go and a number may go down, nothing may come: after a cleanup, boundaries.py --lower writes that. A new line is a decision: by hand,
-with its date and its reason.
+A line may go and a number may go down, nothing may come: after a cleanup, boundaries.py --lower writes that. On a pull request the list
+is compared with the one of the target branch (--since), so a line added by hand is refused as well.
 
 The layers, low to high. A file may include its own layer and the ones below it, never one above:
 
@@ -269,15 +269,20 @@ def write_crossings(pairs):
     return CROSSINGS_HEADER + ''.join(out)
 
 
-def allowed():
+def allowed(text=None):
     """The same from boundaries.txt, and the date and the reason of each line"""
     limits, notes = {}, {}
-    for line in ALLOWED.read_text(encoding='utf-8').splitlines():
+    for line in (ALLOWED.read_text(encoding='utf-8') if text is None else text).splitlines():
         if '\t' in line and not line.startswith('#'):
             date, name, rule, what, why = line.split('\t')
             key = (name, rule, '' if what.isdigit() else what)
             limits[key], notes[key] = int(what) if what.isdigit() else 1, (date, why)
     return limits, notes
+
+
+def exceptions(text):
+    """{exception: number} of everything in boundaries.txt: the lines with a rule and the includes that go up"""
+    return allowed(text)[0] | dict.fromkeys(read_crossings(text), 1)
 
 
 def too_many(now, limits):
@@ -293,6 +298,7 @@ def out_of_place(port=PORT):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--lower', action='store_true', help='take out the lines that are gone and write the numbers that went down')
+    ap.add_argument('--since', metavar='COMMIT', help='also refuse what was added to the list, or raised in it, since that commit')
     a = ap.parse_args()
     now, (limits, notes) = scan(), allowed()
     up, listed = scan_crossings(), read_crossings(ALLOWED.read_text(encoding='utf-8'))
@@ -313,7 +319,11 @@ def main():
         print(f'{name}{ARROW}{header}: gone, take it out of boundaries.txt (boundaries.py --lower)')
     print(f'{len(now)} breaches in {len({key[0] for key in now})} files, allowed {len(limits)}')
     print(f'{len(up)} includes go up in the order of the layers, allowed {len(listed)}')
-    return bool(wrong or loose or set(up) != listed)
+    raised = cppscan.raised(ALLOWED, a.since, exceptions) if a.since else {}
+    for key, (n, before) in sorted(raised.items()):
+        print(f'{ARROW.join(key) if len(key) == 2 else ": ".join(filter(None, key))}: boundaries.txt allows {n}, before this change {before}: '
+              'the list only gets shorter')
+    return bool(wrong or loose or set(up) != listed or raised)
 
 
 if __name__ == '__main__':

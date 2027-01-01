@@ -25,7 +25,8 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
-      # Never refuses: a new hook changes these lists for a good reason. The reviewer has to see it.
+      # Only warns: a new hook changes the committed lists for a good reason, and the reviewer has to see it.
+      # An exception that is added or raised is refused below (--since).
       - name: Changes to the rules themselves
         run: |
           changed=$(git diff --name-only --no-renames HEAD^1 HEAD -- port/tools/migration 'port/tests/data/arico_*' \
@@ -45,7 +46,11 @@ jobs:
           checks="boundaries copy_includes raw_offsets guards game_calls hook_table"
           logs=$(mktemp -d)
           for check in $checks; do
-            ( code=0; python3 "tools/migration/$check.py" > "$logs/$check.log" 2>&1 || code=$?; echo "$code" > "$logs/$check.code" ) &
+            case $check in
+              boundaries | copy_includes | raw_offsets) since="--since HEAD^1" ;;  # their exceptions may go, none may come
+              *) since= ;;
+            esac
+            ( code=0; python3 "tools/migration/$check.py" $since > "$logs/$check.log" 2>&1 || code=$?; echo "$code" > "$logs/$check.code" ) &
           done
           wait
           failed=0
