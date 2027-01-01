@@ -4,6 +4,7 @@
 #include "arico/binding/native_guest.h"
 #include "arico/binding/game_addresses.h"
 #include "platform/native_intrin.h"
+#include "arico/diag/trims.h"
 
 #include <array>
 #include <atomic>
@@ -39,6 +40,8 @@
 #include "arico/systems/native_frame_rates.h"
 #include "arico/binding/game_image.h"
 #include "arico/binding/native_hooks.h"
+#include "arico/systems/new_engine/after_physics.h"
+#include "arico/systems/new_engine/engine.h"
 
 namespace Core::NativeAnimation {
 using namespace Core::Binding;
@@ -65,7 +68,7 @@ std::atomic<u64> sortv_runs{0}, sortv_same{0}, sortv_differ{0};
 thread_local std::vector<u64> sort_expected, sort_input;
 std::atomic<bool> sort_first_taken{false};
 std::string sort_first;
-std::atomic<u64> post_ticks{0}, post_jobs{0}, idle_ticks{0}, idle_buffers{0}, idle_children{0};
+std::atomic<u64> post_ticks{0}, post_jobs{0}, bone_ticks{0}, idle_ticks{0}, idle_buffers{0}, idle_children{0};
 std::mutex class_mutex;
 std::map<std::pair<u64, u64>, u64> class_counts; // debug census: (slot + 0x48 or + 0x58 target, slot + 0x50 target) per character job
 std::atomic<u64> ticks{0}, released{0}, added{0}, removed{0}, updated{0}, jobs{0}, stages{0}, engine_ticks{0};
@@ -77,12 +80,13 @@ void Call1(u64 address, u64 a) {
 /// The engine's spin lock word: 0 -> 1, else a 100 us sleep and again.
 void SpinLock(u64 word) {
     std::atomic_ref<u32> lock(*reinterpret_cast<u32*>(word));
+    Core::Trims::LockWait wait{Core::Trims::Place::Animation};
     for (;;) {
         u32 expected = 0;
         if (lock.compare_exchange_strong(expected, 1)) {
             return;
         }
-        std::this_thread::sleep_for(std::chrono::microseconds(100));
+        wait.Step();
     }
 }
 void SpinUnlock(u64 word) {
@@ -554,6 +558,7 @@ u64 PS4_SYSV_ABI PostPhysicsBody(GuestHooks::MidContext* c) {
     if ((R<u8>(x + offsetof(CharacterAnimation, flags)) & 8) != 0) {
         step = R<float>(R<u64>(Global(At::App)) + offsetof(GameApp, real_step));
     }
+    const NewEngine::Piece piece{"after physics", x, R<u32>(x + offsetof(CharacterAnimation, stage)), R<u32>(x + offsetof(CharacterAnimation, flags))};
     CallEach(R<u64>(x + offsetof(CharacterAnimation, before_post_physics.data)), R<u32>(x + offsetof(CharacterAnimation, before_post_physics.count)), offsetof(AnimationListenerFunctions, step));
     if (std::fabs(step) >= R<float>(Global(At::PoseMinStep)) && R<u64>(x + offsetof(CharacterAnimation, new_graph)) != 0 && R<u64>(x + offsetof(CharacterAnimation, graph)) != 0 && R<u32>(x + offsetof(CharacterAnimation, enabled)) != 0 &&
         (R<u16>(x + offsetof(CharacterAnimation, flags)) & 0x1001) == 0) {
@@ -753,11 +758,13 @@ u64 PS4_SYSV_ABI PostPhysicsBody(GuestHooks::MidContext* c) {
             flags = R<u32>(x + offsetof(CharacterAnimation, flags));
         }
         if ((flags & 0x10) != 0) {
-            W<u32>(x + offsetof(CharacterAnimation, flags), (flags & ~0x12u) | 1);
+            W<u32>(x + offsetof(CharacterAnimation, flags), (flags & ~0x10u) | 1); // and 0xffffffee, or 1 (015a3ce8); bit 1 (on the query lock list) stays
         }
         W<u64>(ThreadAllocatorPlace(tcb), saved_allocator);
     }
-    CallEach(R<u64>(x + offsetof(CharacterAnimation, after_post_physics.data)), R<u32>(x + offsetof(CharacterAnimation, after_post_physics.count)), offsetof(AnimationListenerFunctions, step));
+    if (const u64 skins = R<u64>(x + offsetof(CharacterAnimation, after_post_physics.data)); !NewEngine::AfterPhysics::Skins(skins, R<u32>(x + offsetof(CharacterAnimation, after_post_physics.count)))) {
+        CallEach(skins, R<u32>(x + offsetof(CharacterAnimation, after_post_physics.count)), offsetof(AnimationListenerFunctions, step));
+    }
     body_runs.fetch_add(1, std::memory_order_relaxed);
     return Global(At::ReturnOnly); // a bare `ret`: back to the caller
 }
@@ -817,11 +824,51 @@ void SetCounted(u64 slot, u64 value) {
 }
 } // namespace
 
+u64 PS4_SYSV_ABI UpdateBonesTick(u64, u64, u64, u64, u64, u64, u64, u64) {
+    // the list, what is left of it, and the helpers that began and ended (from -1, this thread counts as one): the job (UpdateBonesJob) reads all four
+    const u64 app = R<u64>(Global(At::App));
+    const u64 list = R<u64>(app + offsetof(GameApp, animation_manager)) + offsetof(AnimationManager, sorted_characters);
+    WorldReadBegin();
+    alignas(4) s32 left = R<s32>(list + offsetof(GameArray, count)), ended = -1, began = -1;
+    std::atomic_ref<s32> left_ref(left), ended_ref(ended), began_ref(began);
+    constexpr s32 Helpers = 3;
+    for (s32 i = 0; i < Helpers; ++i) {
+        NativeGuest::Job(Global(At::UpdateBonesJob), 0, At::UpdateBonesJobFunctions, [&](u64 job) {
+            W<u64>(job + offsetof(JobRecord, payload), list);
+            W<u64>(job + offsetof(JobRecord, payload[1]), reinterpret_cast<u64>(&left));
+            W<u64>(job + offsetof(JobRecord, payload[2]), reinterpret_cast<u64>(&ended));
+            W<u64>(job + offsetof(JobRecord, payload[3]), reinterpret_cast<u64>(&began));
+        });
+    }
+    began_ref.fetch_add(1);
+    const float step = R<float>(app + offsetof(GameApp, scaled_step));
+    for (s32 i; (i = left_ref.fetch_sub(1)) > 0;) {
+        const u64 ext = R<u64>(R<u64>(list + offsetof(GameArray, data)) + 8ull * static_cast<u32>(i - 1));
+        if (ext != 0 && R<u32>(ext + offsetof(CharacterAnimation, enabled)) != 0) {
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64, float)>(Vcall(ext, offsetof(CharacterAnimationFunctions, update_bones)))(ext, step);
+        }
+    }
+    ended_ref.fetch_add(1);
+    const auto wait = [](auto done) {
+        for (u32 tries = 0; !done();) {
+            NativeGuest::Backoff(tries);
+        }
+    };
+    // Nothing is left: a helper that begins from here on touches no character. The game keeps the lock for those as well, and that can stop it for good: every other worker waits for the
+    // class lock, its holder waits for the readers of the world, and the helpers still lie in the queue. Task:WorldVolumes lets go of the lock here, and so does this
+    wait([&] { return ended_ref.load() == began_ref.load(); });
+    WorldReadEnd();
+    wait([&] { return ended_ref.load() == Helpers; }); // (they read what lies on this stack)
+    bone_ticks.fetch_add(1, std::memory_order_relaxed);
+    return 1;
+}
+
 /// A12e (the character animation extension's active tick, mid hook at its entry; xmm0 = the step). It shares its address with the K2
 /// hook K2_TaskObject (the lock-list fix): hooks on one address chain, the later installed runs first, and this one returns past the function, so
 /// its hooks.json entry must stay BEFORE K2_TaskObject (K2 runs first, returns 0, then this).
 u64 PS4_SYSV_ABI ActiveTick(GuestHooks::MidContext* c) {
     const u64 x = c->rdi;
+    const NewEngine::Piece piece{"animation", x, R<u32>(x + offsetof(CharacterAnimation, stage)), R<u32>(x + offsetof(CharacterAnimation, flags))};
     const auto t0 = std::chrono::steady_clock::now();
     struct Timer {
         std::chrono::steady_clock::time_point t;
@@ -2383,6 +2430,9 @@ u64 FindHandler(const char* name) {
     if (n == "anim_tick") {
         return reinterpret_cast<u64>(&AnimationTick);
     }
+    if (n == "anim_update_bones") {
+        return reinterpret_cast<u64>(&UpdateBonesTick);
+    }
     return 0;
 }
 
@@ -2391,6 +2441,7 @@ nlohmann::json Report() {
             {"tick", {{"ticks", ticks.load()}, {"engine_ticks", engine_ticks.load()}, {"released", released.load()}, {"added", added.load()},
                       {"removed", removed.load()}, {"updated", updated.load()}, {"jobs", jobs.load()}, {"stages", stages.load()}}},
             {"post_physics", {{"ticks", post_ticks.load()}, {"jobs", post_jobs.load()}}},
+            {"bones", {{"ticks", bone_ticks.load()}}},
             {"post_physics_body", {{"runs", body_runs.load()}, {"evaluated", body_evaluated.load()}, {"moved", body_moved.load()}, {"turned", body_turned.load()}}},
             {"active_tick", {{"runs", active_runs.load()}, {"rebuilds", active_rebuilds.load()}, {"evaluated", active_evals.load()}, {"culled", active_culled.load()},
                              {"events", active_events.load()}, {"ms", active_ns.load() / 1000000}, {"lock_ms", active_lock_ns.load() / 1000000}}},

@@ -4,10 +4,14 @@
  * Fast mode (issue #41, reported by @thearturord; on by default, TLG_SEMA_FAST=0 turns it off, read once): every semaphore has its own lock and is found by its ID in a table without a lock; a blocking wait
  * uses its thread's condition variable (made once per thread) and reads no environment variable. Without it, one lock serves every
  * semaphore and each call searches the list of all of them (about 25 ms per frame of game thread time waiting for that lock).
+ * Direct mode (TLG_DIRECT_WAIT=1, fast mode only; see runtime_word.h): a waiter sleeps on its own `done` word, without a condition variable, and does not take the semaphore's lock again
+ * when it was signalled. A signal stores `done` under the lock and wakes after the unlock, so the woken thread never runs into a lock the signaller still holds. The semaphore's own lock
+ * stays a pthread mutex: with that, nobody but callers of the same semaphore meet on it. Order of the waiters, counts, error codes and timeouts are the same code as before.
  * Measured 2026-11-14 on s14_CondorClash ch_020: +3% on an RX 9060 XT, +4.8% on a 5090 PC limited to 4 cores at half clock. A deleted semaphore's memory is kept in the fast mode (a thread that found it just before the delete still locks it). */
 #define _GNU_SOURCE
 #include "runtime.h"
 #include "platform/switches.h"
+#include "runtime_word.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,9 +33,9 @@ static inline void *tlggpu_prof_enter(void *s) { return s; }
 static inline void tlggpu_prof_leave(void *p) { (void)p; }
 typedef struct Waiter {
     int32_t need, result;
-    int done;
+    uint32_t done; /* direct mode: the word the waiter sleeps on; written last */
     pthread_cond_t event;  /* the slow path's condition variable, made for this wait */
-    pthread_cond_t *wake;  /* the condition variable a signal wakes (&event, or the waiting thread's own in the fast path) */
+    pthread_cond_t *wake;  /* the condition variable a signal wakes (&event, or the waiting thread's own in the fast path); NULL: direct mode */
     uint64_t signaled_tsc; /* K4 meters: when a signal handed this waiter its count */
     struct Waiter *next;
 } Waiter;
@@ -40,6 +44,7 @@ typedef struct Sema {
     int32_t count, maximum;
     unsigned active;
     int deleted;
+    int havok; /* one of the physics threads' own (hkSemaphore) */
     char name[32];
     Waiter *first;
     struct Sema *next;
@@ -49,9 +54,8 @@ static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
 static Sema *registry;
 static uint32_t next_id=1;
 static size_t created, deleted, acquired, signaled, timed_out;
-/* K4 hand-off test (design review 2026-12-01, fast path only): meters in TSC cycles, and a spin before a wait blocks (runtime_sema_spin_cycles, 0 = off,
- * set live by the GPU library's /test_delay?sema_spin=us). Test only. */
-static volatile uint64_t runtime_sema_spin_cycles;
+/* Hand-off test (fast path only): meters in TSC cycles, and a spin before a wait blocks (runtime.h, RUNTIME_WAIT_*). */
+volatile uint64_t runtime_wait_settings[RUNTIME_WAIT_SETTINGS];
 enum { M_SIGNALS, M_SIGNAL_CYCLES, M_WAKES, M_BLOCKS, M_BLOCK_CYCLES, M_WAKE_LATENCY_CYCLES, M_SPIN_HITS, M_SPIN_CYCLES, M_WAITS, M_COUNT };
 static uint64_t meters[M_COUNT];
 static void meter(int i,uint64_t v) { __atomic_add_fetch(&meters[i],v,__ATOMIC_RELAXED); }
@@ -137,13 +141,17 @@ static int32_t wait_count_fast(uint32_t id,int32_t need,uint32_t *timeout,int bl
     Sema *s=lookup_fast(id);
     if (!s) { tlggpu_prof_leave(p_call); return ERR(3); }
     if (block) meter(M_WAITS,1);
-    uint64_t spin=block ? __atomic_load_n(&runtime_sema_spin_cycles,__ATOMIC_RELAXED) : 0;
+    uint64_t spin=block ? __atomic_load_n(&runtime_wait_settings[RUNTIME_WAIT_SPIN],__ATOMIC_RELAXED) : 0;
     if (spin>>63) { /* K8: bit 63 = only the game's "main" thread spins (the engine's task manager) */
         static _Thread_local int is_main=-1;
         if (is_main<0) {
             is_main=!strcmp(runtime_thread_current_name(),"main"); /* the guest name (runtime_thread_attach_main) */
         }
         spin=is_main ? spin&~(UINT64_C(1)<<63) : 0;
+    }
+    if (block && s->havok) { /* Havok's threads fall asleep between two parts of a step, tens of microseconds long: awake for that long is cheaper than a sleep and a wake-up */
+        const uint64_t own=__atomic_load_n(&runtime_wait_settings[RUNTIME_WAIT_SPIN_HAVOK],__ATOMIC_RELAXED);
+        if (own>spin) spin=own;
     }
     if (spin && __atomic_load_n(&s->count,__ATOMIC_RELAXED)<need) { /* K4: spin on the count before taking the lock and maybe sleeping */
         const uint64_t t0=__rdtsc(), end=t0+spin;
@@ -158,6 +166,7 @@ static int32_t wait_count_fast(uint32_t id,int32_t need,uint32_t *timeout,int bl
     OS_PROF(p_lock,"os.sem_lock_own (the semaphore's own lock, TLG_SEMA_FAST)");
     pthread_mutex_lock(&s->mu);
     tlggpu_prof_leave(p_lock);
+    int held=1; /* direct mode: a waiter that slept comes back without s->mu */
     int32_t result=0;
     if (s->deleted) result=ERR(3);
     else if (need<=0 || need>s->maximum) result=ERR(22);
@@ -167,7 +176,8 @@ static int32_t wait_count_fast(uint32_t id,int32_t need,uint32_t *timeout,int bl
     else {
         if (trace_waits()) fprintf(stderr,"Runtime: blocking wait on semaphore %u (need %d, count %d)\n",id,need,s->count);
         Waiter w={.need=need};
-        w.wake=thread_wake();
+        const int direct=direct_wait() || __atomic_load_n(&runtime_wait_settings[RUNTIME_WAIT_DIRECT_SEMA],__ATOMIC_RELAXED);
+        w.wake=direct ? NULL : thread_wake();
         Waiter **tail=&s->first;
         while (*tail) tail=&(*tail)->next;
         *tail=&w;
@@ -176,7 +186,28 @@ static int32_t wait_count_fast(uint32_t id,int32_t need,uint32_t *timeout,int bl
         runtime_wait_begin(timeout ? "semaphore (timed)" : "semaphore",(const void *)(uintptr_t)id,s->name,NULL,frame);
         OS_PROF(p_blocked,"wait.os_sem_blocked (game thread: a kernel semaphore has no count)");
         const uint64_t blocked_at=__rdtsc();
-        while (!w.done) {
+        if (direct) {
+            held=0;
+            pthread_mutex_unlock(&s->mu);
+            while (!__atomic_load_n(&w.done,__ATOMIC_ACQUIRE)) {
+                int64_t left=-1;
+                if (timeout) {
+                    const uint64_t now=now_ns();
+                    if (now>=deadline) { /* out of the list, unless a signal was faster (both look under the lock) */
+                        pthread_mutex_lock(&s->mu);
+                        if (!w.done) {
+                            Waiter **p=&s->first;
+                            while (*p!=&w) p=&(*p)->next;
+                            *p=w.next; w.result=ERR(60); w.done=1; __atomic_add_fetch(&timed_out,1,__ATOMIC_RELAXED);
+                        }
+                        pthread_mutex_unlock(&s->mu);
+                        break;
+                    }
+                    left=(int64_t)(deadline-now);
+                }
+                word_wait(&w.done,0,left);
+            }
+        } else while (!w.done) {
             int e=timeout ? pthread_cond_timedwait(w.wake,&s->mu,&end) : pthread_cond_wait(w.wake,&s->mu);
             if (e==ETIMEDOUT && !w.done) {
                 Waiter **p=&s->first;
@@ -198,7 +229,7 @@ static int32_t wait_count_fast(uint32_t id,int32_t need,uint32_t *timeout,int bl
             *timeout=result ? 0 : (uint32_t)(now>=deadline ? 0 : (deadline-now)/1000);
         }
     }
-    pthread_mutex_unlock(&s->mu);
+    if (held) pthread_mutex_unlock(&s->mu);
     tlggpu_prof_leave(p_call);
     return result;
 }
@@ -211,6 +242,7 @@ static ABI int32_t sem_create(uint32_t *out,const char *name,uint32_t attr,
     pthread_mutex_lock(&lock);
     if (next_id==UINT32_MAX) { pthread_mutex_unlock(&lock); free(s); return ERR(28); }
     snprintf(s->name,sizeof(s->name),"%s",name);
+    s->havok=!strcmp(name,"hkSemaphore");
     s->id=next_id++; s->attr=attr; s->count=initial; s->maximum=maximum;
     host_check(pthread_mutex_init(&s->mu,NULL));
     s->next=registry; registry=s; *out=s->id; __atomic_add_fetch(&created,1,__ATOMIC_RELAXED);
@@ -286,6 +318,8 @@ static int32_t signal_fast(uint32_t id,int32_t count) {
     pthread_mutex_lock(&s->mu);
     tlggpu_prof_leave(p_lock);
     int32_t result=0;
+    uint32_t *woken[16]; /* direct mode: woken after the unlock */
+    unsigned n=0;
     if (s->deleted) result=ERR(3);
     else if (count<=0 || count>s->maximum-s->count) result=ERR(22);
     else {
@@ -294,12 +328,21 @@ static int32_t signal_fast(uint32_t id,int32_t count) {
         while (*p) {
             Waiter *w=*p;
             if (w->need>s->count) { p=&w->next; continue; }
-            s->count-=w->need; *p=w->next; w->done=1;
+            s->count-=w->need; *p=w->next;
             w->signaled_tsc=__rdtsc(); meter(M_WAKES,1);
-            host_check(pthread_cond_signal(w->wake));
+            if (w->wake) {
+                w->done=1;
+                host_check(pthread_cond_signal(w->wake));
+            } else { /* from this store on the waiter's record may be gone: only its address is used */
+                uint32_t *word=&w->done;
+                __atomic_store_n(word,1,__ATOMIC_RELEASE);
+                if (n<sizeof(woken)/sizeof(*woken)) woken[n++]=word;
+                else word_wake_one(word);
+            }
         }
     }
     pthread_mutex_unlock(&s->mu);
+    for (unsigned i=0;i<n;++i) word_wake_one(woken[i]);
     meter(M_SIGNALS,1); meter(M_SIGNAL_CYCLES,__rdtsc()-t0);
     return result;
 }
@@ -324,11 +367,19 @@ static ABI int32_t sem_signal(uint32_t id,int32_t count) {
     pthread_mutex_unlock(&lock);
     return result;
 }
+/* Cancel and delete: rare, so direct waiters are woken under the lock too (they do not take it when they wake). */
 static void wake_all(Sema *s,int32_t result) {
     while (s->first) {
         Waiter *w=s->first; s->first=w->next;
-        w->result=result; w->done=1;
-        host_check(pthread_cond_signal(w->wake));
+        w->result=result;
+        if (w->wake) {
+            w->done=1;
+            host_check(pthread_cond_signal(w->wake));
+        } else {
+            uint32_t *word=&w->done;
+            __atomic_store_n(word,1,__ATOMIC_RELEASE);
+            word_wake_one(word);
+        }
     }
 }
 static ABI int32_t sem_delete(uint32_t id) {
@@ -355,8 +406,8 @@ static ABI int32_t sem_delete(uint32_t id) {
     pthread_mutex_unlock(&lock);
     return 0;
 }
-/* K4: the meters and the spin setting for the GPU library's test endpoint (tlggpu_set_sema_test) */
-void runtime_sema_test_hooks(void (**meters_fn)(uint64_t *,int),volatile uint64_t **spin) { *meters_fn=sema_meters; *spin=&runtime_sema_spin_cycles; }
+/* K4: the meters and the settings (RUNTIME_WAIT_*) for the GPU library's test endpoint (tlggpu_set_sema_test) */
+void runtime_sema_test_hooks(void (**meters_fn)(uint64_t *,int),volatile uint64_t **spin) { *meters_fn=sema_meters; *spin=runtime_wait_settings; }
 /* Read-only test/diagnostic snapshot, not exposed to guest code. */
 unsigned runtime_sema_waiters(uint32_t id) {
     if (fast_mode()) {

@@ -37,6 +37,8 @@
     "launcher.flag_reinit_lock_hint": "Виправлення збою завантаження з issue #19. Тестовий перемикач: вимкнено — поведінка без виправлення.",
     "launcher.flag_sema_fast": "Швидші сигнали між потоками гри",
     "launcher.flag_sema_fast_hint": "Виправлення issue #41: потоки гри менше чекають одне на одного, на кілька відсотків більше FPS, найбільше на повільніших процесорах. Типово увімкнено.",
+    "launcher.flag_new_engine": "Рушій швидкості",
+    "launcher.flag_new_engine_hint": "Більше FPS: робота гри краще розподіляється між ядрами процесора. Вимикайте лише для пошуку помилки: тоді гра працює у свій початковий спосіб. Типово увімкнено.",
     "launcher.flag_vk_validation": "Перевірка Vulkan",
     "launcher.flag_vk_validation_hint": "Перевіряє кожен графічний виклик. Дуже повільно й працює лише зі встановленим Vulkan SDK. Для розробників.",
     "launcher.flags_game": "Тести",
@@ -812,6 +814,32 @@
       "name": "Легкі тіні",
       "what": "Прибирає найближчий із чотирьох шарів тіней гри, як сама гра робить у деяких місцях. На кілька % більше FPS на старих процесорах і Steam Deck; тіні біля камери стають трохи м'якшими. Вимк. — як у релізі."
     },
+    "menu:feather_count": {
+      "name": "Пір’я",
+      "what": "Малює все пір’я Трико (та інше хутро), кожне друге або кожне третє, на зображенні й у тінях. Решта й далі рухається, її просто не видно. Для графіки, вбудованої в процесор; Трико виглядає рідшим.",
+      "choices": {
+        "100": "Усе",
+        "50": "Половина",
+        "33": "Третина"
+      }
+    },
+    "menu:fog_detail": {
+      "name": "Деталізація туману",
+      "what": "Діє після перезапуску. Наскільки дрібно обчислюються світло й туман на зображенні: 128 x 72, як у грі, або половина за обома сторонами. Половина — для графіки, вбудованої в процесор; промені світла стають м’якшими.",
+      "choices": {
+        "100": "Повна",
+        "50": "Половина"
+      }
+    },
+    "menu:engine_preset": {
+      "name": "Режим рушія",
+      "what": "Діє після перезапуску. Як рушій розподіляє роботу, але не те, який вигляд має гра. «Автоматично» залежить від використовуваної відеокарти. «Дискретна відеокарта» робить більше одночасно й не дає потокам засинати; «Вбудована графіка» заощаджує енергію, спільну для процесора та графічного чипа.",
+      "choices": {
+        "auto": "Автоматично",
+        "dedicated": "Дискретна відеокарта",
+        "integrated": "Вбудована графіка"
+      }
+    },
     "menu:leaf_ao": {
       "name": "Реалістична тінь дерев",
       "what": "Крони дерев виглядають пласкими й надто світлими: світло всередині не має тіні між шарами листя. Це затемнює світло всередині крон.",
@@ -1271,6 +1299,19 @@
     "%s could not start. Updating the graphics driver may help. Anti-aliasing is now set to FSR 3.1.": "Не вдалося запустити %s. Оновлення графічного драйвера може допомогти. Згладжування тепер встановлено на FSR 3.1.",
     "%s stopped working. FSR 3.1 is used until the game is restarted.": "%s перестав працювати. До перезапуску гри використовується FSR 3.1.",
     "Shadow timing": "Таймінг тіней",
+    "Feathers": "Пір’я",
+    "All (default)": "Усе (типово)",
+    "Half": "Половина",
+    "A third": "Третина",
+    "Draws every feather of Trico (and other fur), every second or every third, in the picture and in the shadows. The others still move, they are only not seen. For graphics inside the processor; Trico looks thinner.": "Малює все пір’я Трико (та інше хутро), кожне друге або кожне третє, на зображенні й у тінях. Решта й далі рухається, її просто не видно. Для графіки, вбудованої в процесор; Трико виглядає рідшим.",
+    "Fog detail": "Деталізація туману",
+    "Full (default)": "Повна (типово)",
+    "Applies after a restart. How finely light and fog are worked out across the picture: the game's 128 x 72 or half of both. Half is for graphics inside the processor; light shafts get softer.": "Діє після перезапуску. Наскільки дрібно обчислюються світло й туман на зображенні: 128 x 72, як у грі, або половина за обома сторонами. Половина — для графіки, вбудованої в процесор; промені світла стають м’якшими.",
+    "Engine mode": "Режим рушія",
+    "Automatic (default)": "Автоматично (типово)",
+    "Dedicated card": "Дискретна відеокарта",
+    "Integrated graphics": "Вбудована графіка",
+    "Applies after a restart. How the engine spreads its work, never how the game looks. Automatic goes by the graphics card in use. Dedicated card does more at the same time and keeps threads awake; Integrated graphics saves power that the processor and the graphics chip share.": "Діє після перезапуску. Як рушій розподіляє роботу, але не те, який вигляд має гра. «Автоматично» залежить від використовуваної відеокарти. «Дискретна відеокарта» робить більше одночасно й не дає потокам засинати; «Вбудована графіка» заощаджує енергію, спільну для процесора та графічного чипа.",
     "Staggered (faster)": "Почергово (швидше)",
     "Redraws the far shadow maps less often: the nearest every frame, the next every 2nd frame, the far ones every 3rd. A few FPS more on the Steam Deck; far shadows can trail moving objects by a frame. Every frame is as shipped.": "Рідше перемальовує далекі карти тіней: найближчу щокадру, наступну кожен 2-й кадр, далекі кожен 3-й. Трохи більше FPS на Steam Deck; далекі тіні можуть відставати від рухомих об'єктів на кадр. Щокадру — як в оригіналі.",
     "It works on top of an anti-aliasing (DLAA, FSR or TAA) or an upscaler: it uses their depth and motion.": "Працює поверх згладжування (DLAA, FSR або TAA) чи апскейлера: використовує їхню глибину й рух.",

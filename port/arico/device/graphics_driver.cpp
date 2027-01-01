@@ -252,6 +252,9 @@ struct ComputeQueue {
     bool used{};
 };
 std::array<ComputeQueue, 7 * 8> g_compute_queues{};
+/// One for each queue: a doorbell is a register write on the console and waits for nobody. It must not take g_submit_mutex: the flip holds that while the picture's last work goes
+/// to the card, that work waits for the physics question in front of it, and the question goes with this very doorbell.
+std::array<std::mutex, 7 * 8> g_queue_mutexes{};
 
 s32 PS4_SYSV_ABI MapComputeQueue(u32 pipe, u32 queue, u64 ring_address, u32 ring_words, u32* read_pointer) {
     if (const s32 checked = Rules::ComputeQueue(pipe, queue, ring_address, ring_words, reinterpret_cast<u64>(read_pointer)); checked != Rules::Ok) {
@@ -262,6 +265,7 @@ s32 PS4_SYSV_ABI MapComputeQueue(u32 pipe, u32 queue, u64 ring_address, u32 ring
     if (free == g_compute_queues.end()) {
         return Rules::WrongQueue;
     }
+    const std::scoped_lock queue_lock{g_queue_mutexes[free - g_compute_queues.begin()]};
     *free = {read_pointer, ring_words, 0, pipe, true};
     *read_pointer = 0;
     const s32 number = static_cast<s32>(free - g_compute_queues.begin()) + 1; // the game's queue numbers start at 1
@@ -274,6 +278,7 @@ s32 PS4_SYSV_ABI MapComputeQueueWithPriority(u32 pipe, u32 queue, u64 ring_addre
 s32 PS4_SYSV_ABI UnmapComputeQueue(u32 number) {
     const std::scoped_lock lock{g_submit_mutex};
     if (number >= 1 && number <= g_compute_queues.size()) {
+        const std::scoped_lock queue_lock{g_queue_mutexes[number - 1]};
         g_compute_queues[number - 1] = {};
     }
     return ORBIS_OK;
@@ -285,7 +290,7 @@ void PS4_SYSV_ABI DingDong(u32 number, u32 next_word) {
         return;
     }
     const u64 start = FrameTimeline::Now();
-    const std::scoped_lock lock{g_submit_mutex};
+    const std::scoped_lock lock{g_queue_mutexes[number - 1]};
     if (FrameTimeline::capture_active.load(std::memory_order_relaxed)) {
         const u64 now = FrameTimeline::Now();
         FrameTimeline::Record(FrameTimeline::AscKick, number, now, now - start);

@@ -22,6 +22,7 @@
 #include "arico/binding/task_graph.h"
 #include "arico/diag/switch_reader.h"
 #include "platform/native_intrin.h"
+#include "platform/core/libraries/kernel/lock_retry.h"
 
 #include <atomic>
 #include <cstring>
@@ -43,6 +44,9 @@
 #include "arico/binding/object_functions.h"
 #include "arico/binding/system_functions.h"
 #include "arico/device/frame_features.h"
+#include "platform/settings/engine_preset.h"
+#include "arico/systems/new_engine/engine.h"
+#include "arico/systems/new_engine/workers.h"
 
 namespace Core::NativeFrame {
 using namespace Core::Binding;
@@ -81,9 +85,9 @@ std::unordered_map<u64, std::string> job_task_names; ///< task run function -> n
 std::atomic<bool> g_blocked_watch{false};
 std::atomic<s32> g_blocked_sleepers{0};
 std::atomic<u64> c_watch_takes{0}, c_blocked_sleeps{0}, c_watch_wakes{0};
-bool JobSpinLegacy() { // true = the engine's re-picking (the default)
-    static const bool on = !Core::Diag::On("TLG_JOB_BLOCKED_SLEEP", false, Core::Diag::Off::NotOne);
-    return on;
+/// With the integrated engine preset it is on: there the processor and the graphics chip share their power (engine_preset.h).
+bool JobSpinLegacy() { // true = the engine's re-picking
+    return !Core::EnginePreset::WorkersSleep();
 }
 std::atomic<u64> jt_loop_ns{0}, jt_sleep_ns{0}, jt_job_ns{0}, jt_nap_ns{0}, jt_naps{0};
 thread_local bool t_jt_worker = false;
@@ -220,6 +224,14 @@ u64 PS4_SYSV_ABI TaskGraphRun(u64 manager, u64 flag_a, u64 flag_b, u64, u64, u64
     return (1ull << 63) | all_ok;
 }
 
+bool PostJob(u64 system, u64 job) {
+    if (!NewEngine::On() || system != R<u64>(Global(At::JobSystem))) {
+        return false;
+    }
+    NewEngine::Workers::Post(job);
+    return true;
+}
+
 u64 PS4_SYSV_ABI WorkerMain(u64 start, u64, u64, u64, u64, u64, u64, u64) {
     const u64 tcb = GuestTcb();
     CallA(At::CreateEqueue, NativeGuest::ThreadSleepQueuePlace(tcb), Global(At::SleepQueueName));
@@ -227,7 +239,13 @@ u64 PS4_SYSV_ABI WorkerMain(u64 start, u64, u64, u64, u64, u64, u64, u64) {
     while ((system = R<u64>(Global(At::JobSystem))) == 0) { // the job system not made yet
         Nap(tcb, 1000000, 1000);
     }
-    CallA(At::WaitSema, R<u64>(system + offsetof(JobPoolRecord, work_semaphore)), u64{1}, u64{0});
+    if (NewEngine::On()) { // the game lets a worker in with the signal every posted job gives; our queues give none: in with the first job
+        while (!NewEngine::Workers::Begun() && R<u32>(system + offsetof(JobPoolRecord, quit_wanted)) == 0) {
+            Nap(tcb, 1000000, 1000);
+        }
+    } else {
+        CallA(At::WaitSema, R<u64>(system + offsetof(JobPoolRecord, work_semaphore)), u64{1}, u64{0});
+    }
     W<u64>(NativeGuest::ThreadAllocatorPlace(tcb), R<u64>(Global(At::Allocators)));
     const s32 kind = R<s32>(start + offsetof(WorkerStart, kind));
     W<s32>(NativeGuest::ThreadKindPlace(tcb), kind);
@@ -238,6 +256,17 @@ u64 PS4_SYSV_ABI WorkerMain(u64 start, u64, u64, u64, u64, u64, u64, u64) {
     std::atomic_ref<s32> awake(*reinterpret_cast<s32*>(system + offsetof(JobPoolRecord, awake_workers)));
     awake.fetch_add(1);
     worker_threads.fetch_add(1, std::memory_order_relaxed);
+    if (NewEngine::On()) { // the new engine's loop in place of this one
+        NewEngine::Workers::Loop(system, tcb, kind);
+        awake.fetch_sub(1);
+        if (const u64 on_exit = R<u64>(system + offsetof(JobPoolRecord, on_worker_exit)); on_exit != 0) {
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(on_exit)(CallA(At::ThreadSelf));
+        }
+        std::atomic_ref<s32>(*reinterpret_cast<s32*>(system + offsetof(JobPoolRecord, running_workers))).fetch_sub(1);
+        CallA(At::DeleteEqueue, R<u64>(NativeGuest::ThreadSleepQueuePlace(tcb)));
+        worker_exits.fetch_add(1, std::memory_order_relaxed);
+        return 1ull << 63;
+    }
     const Ring main_ring{system + offsetof(JobPoolRecord, main_ring)}, second{system + offsetof(JobPoolRecord, second_ring)}, third{system + offsetof(JobPoolRecord, third_ring)}, blocked{system + offsetof(JobPoolRecord, blocked_ring)};
     bool take_blocked = true;
     bool watching = false; // this worker is the blocked-job watcher
@@ -532,6 +561,7 @@ u64 PopPool(u64 tcb, u64 ring) {
     while (!pool.Pop(tcb, item) || item == 0) {
         item = 0;
         job_pool_waits.fetch_add(1, std::memory_order_relaxed);
+        const Libraries::Kernel::LockRetry::FullSleep not_a_lock;
         Nap(tcb, 100000, 1);
     }
     return item;
@@ -688,7 +718,14 @@ u64 PS4_SYSV_ABI JobSubmit(u64 handle, u64 job_slot, u64, u64, u64, u64, u64, u6
 namespace {
 /// A job's callback (+ 8) on its body, then the note the engine's job run gets from the hooks behind that call (NativeDraw::JobCallbackDone).
 void RunJobCallback(u64 job) {
-    reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(R<u64>(job + offsetof(JobRecord, callback)))(job + offsetof(JobRecord, payload_functions));
+    if (const u64 function = R<u64>(job + offsetof(JobRecord, callback)); TestDelay::TaskProfiling()) {
+        const u64 at = function - NativeDraw::ImageBase() + 0x1000000;
+        TestDelay::ProfileJob(at < 0x10000000 ? static_cast<u32>(at) : 0x0fffffffu); // (0x0fffffff: one of our own functions)
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(function)(job + offsetof(JobRecord, payload_functions));
+        TestDelay::ProfileJobEnd();
+    } else {
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(function)(job + offsetof(JobRecord, payload_functions));
+    }
     NativeDraw::JobCallbackDone(job);
 }
 } // namespace
@@ -705,6 +742,7 @@ u64 PS4_SYSV_ABI JobRun(u64 system, u64 job, u64, u64, u64, u64, u64, u64) {
         return (1ull << 63) | result;
     }
     const u64 owner = R<u64>(job);
+    const bool keeps = NewEngine::Workers::TakeKeepRight(); // (new engine: false in every other case)
     const u64 previous = R<u64>(NativeGuest::ThreadJobOwnerPlace(tcb));
     W<u64>(NativeGuest::ThreadJobOwnerPlace(tcb), owner);
     using Body = void(PS4_SYSV_ABI*)(u64);
@@ -722,7 +760,13 @@ u64 PS4_SYSV_ABI JobRun(u64 system, u64 job, u64, u64, u64, u64, u64, u64) {
     }
     W<u64>(NativeGuest::ThreadJobOwnerPlace(tcb), previous);
     if (const u64 signal = R<u64>(job + offsetof(JobRecord, group)); signal != 0) {
+        if (keeps) {
+            NewEngine::Workers::Keep(true);
+        }
         CallA(At::ReleaseGroup, system, signal);
+        if (keeps) {
+            NewEngine::Workers::Keep(false);
+        }
     }
     SpinLock(tcb, system + offsetof(JobPoolRecord, free_jobs.lock));
     const u32 write = R<u32>(system + offsetof(JobPoolRecord, free_jobs.write_index)), size = R<u32>(system + offsetof(JobPoolRecord, free_jobs.size));

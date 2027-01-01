@@ -5,6 +5,7 @@
 #include "arico/vk/feature_calls.h"
 #include "arico/diag/frame_costs.h"
 #include "arico/diag/switch_reader.h"
+#include "arico/diag/trims.h"
 #include "arico/diag/native_vkb_shader_dump.h"
 #include "arico/diag/native_framewalk.h"
 #include "arico/diag/native_debug_server.h"
@@ -22,6 +23,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <filesystem>
 #include <mutex>
@@ -29,6 +31,7 @@
 #include <set>
 #include <unordered_set>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 #include <boost/container/small_vector.hpp>
 #include <nlohmann/json.hpp>
@@ -39,6 +42,7 @@
 #include "arico/device/shader_inputs.h"
 #include "arico/device/native_desc.h"
 #include "arico/tracker/native_vkb.h"
+#include "arico/tracker/particle_records.h"
 #include "arico/device/stage_rate_rules.h"
 #include "arico/device/stage_settings.h"
 #include "arico/vk/vk_convert.h"
@@ -84,6 +88,9 @@ struct Variant {
     bool ok{};
     const Core::Program::RateRules::Program* rate{}; ///< set for a feather or grass program whose module has the corrections for frame rates above 30
     std::vector<Core::Program::WriteWindow::Window> windows; ///< per buffer binding, the range one dispatch can write
+    std::vector<u32> plain;                  ///< the culling loop's module as it was translated, for FewerFeathers
+    std::array<vk::Pipeline, 2> every{};     ///< the same program for every 2nd and every 3rd item (made when first asked for)
+    std::array<bool, 2> every_tried{};
     std::unique_ptr<Core::Device::Dispatches::Program> handed; ///< the same for the draw path (ProgramOf; none until it first asks)
 };
 
@@ -93,6 +100,140 @@ bool WriteWindowsOn() {
     return on;
 }
 std::atomic<u64> c_window_narrowed{0}, c_window_whole{0}, c_window_empty{0};
+
+/// The program that picks which feathers and plants are drawn: one group of 64 threads walks the list ("i = global id; i += workgroup size"). It runs as the game wrote it. Split over
+/// many groups it is a little cheaper, but the picked list comes out in another order every time, and where feathers lie at the same depth the last one drawn wins: they flickered.
+constexpr u64 ListCullShader = 0xa3c4525b;
+
+/// The SPIR-V patch of the setting feather_count: exactly one loop counter `phi = OpIAdd(phi, local size x)` that starts at `workgroup id x * local size x + ...` (our recompiler's
+/// global thread id): start and step become `every` times as large, so the loop visits only every second, third ... item, always the same ones. Anything else leaves the module as it is (false).
+bool VisitEvery(std::vector<u32>& spv, u32 every) {
+    constexpr u32 OpEntryPoint = 15, OpExecutionMode = 16, OpConstant = 43, OpFunction = 54, OpLoad = 61, OpDecorate = 71, OpCompositeExtract = 81, OpIAdd = 128, OpIMul = 132,
+                  OpPhi = 245;
+    constexpr u32 DecorationBuiltIn = 11, WorkgroupId = 26;
+    if (spv.size() < 5 || spv[0] != 0x07230203u) {
+        return false;
+    }
+    struct Ins {
+        size_t at;
+        u32 op, wc;
+    };
+    std::vector<Ins> ins;
+    for (size_t i = 5; i < spv.size();) {
+        const u32 wc = spv[i] >> 16;
+        if (wc == 0 || i + wc > spv.size()) {
+            return false;
+        }
+        ins.push_back({i, spv[i] & 0xffffu, wc});
+        i += wc;
+    }
+    std::unordered_map<u32, size_t> def;
+    u32 wg_var = 0, entries = 0, local_x = 0;
+    for (size_t k = 0; k < ins.size(); ++k) {
+        const u32* w = &spv[ins[k].at];
+        const u32 op = ins[k].op, wc = ins[k].wc;
+        if (op == OpDecorate && wc >= 4 && w[2] == DecorationBuiltIn && w[3] == WorkgroupId) {
+            wg_var = w[1];
+        } else if (op == OpEntryPoint) {
+            ++entries;
+        } else if (op == OpExecutionMode && wc >= 6 && w[2] == 17) { // LocalSize
+            local_x = (w[4] == 1 && w[5] == 1) ? w[3] : 0;
+        } else if ((op == OpConstant || op == OpLoad || op == OpIAdd || op == OpIMul || op == OpCompositeExtract || op == OpPhi) && wc >= 3) {
+            def[w[2]] = k;
+        }
+    }
+    if (wg_var == 0 || entries != 1 || local_x == 0) {
+        return false;
+    }
+    const auto op_of = [&](u32 id) -> const u32* {
+        const auto it = def.find(id);
+        return it == def.end() ? nullptr : &spv[ins[it->second].at];
+    };
+    const auto is_op = [&](const u32* w, u32 op) { return w != nullptr && (w[0] & 0xffffu) == op; };
+    const auto is_local_x = [&](u32 id) {
+        const u32* c = op_of(id);
+        return is_op(c, OpConstant) && (c[0] >> 16) == 4 && c[3] == local_x;
+    };
+    // the start: workgroup id x * local size x + (something): the group's own items
+    const auto starts_at_group = [&](u32 id) {
+        const u32* a = op_of(id);
+        if (!is_op(a, OpIAdd)) {
+            return false;
+        }
+        for (const u32 term : {a[3], a[4]}) {
+            const u32* m = op_of(term);
+            if (!is_op(m, OpIMul)) {
+                continue;
+            }
+            for (int s = 0; s < 2; ++s) {
+                const u32 x = s == 0 ? m[3] : m[4], c = s == 0 ? m[4] : m[3];
+                const u32* e = op_of(x);
+                if (!is_local_x(c) || !is_op(e, OpCompositeExtract) || (e[0] >> 16) != 5 || e[4] != 0) {
+                    continue;
+                }
+                const u32* l = op_of(e[3]);
+                if (is_op(l, OpLoad) && l[3] == wg_var) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+    size_t add_k = ~size_t{0}, start_k = ~size_t{0}, function_k = ~size_t{0};
+    u32 add_slot = 0;
+    for (size_t k = 0; k < ins.size() && function_k == ~size_t{0}; ++k) {
+        function_k = ins[k].op == OpFunction ? k : function_k;
+    }
+    for (size_t k = 0; k < ins.size(); ++k) {
+        if (ins[k].op != OpPhi || ins[k].wc != 7) { // a counter: one start value, one step value
+            continue;
+        }
+        const u32* w = &spv[ins[k].at];
+        for (int j = 0; j < 2; ++j) {
+            const u32 step_id = w[3 + 2 * j], start_id = w[3 + 2 * (1 - j)];
+            const u32* a = op_of(step_id);
+            if (!is_op(a, OpIAdd) || (a[0] >> 16) != 5) {
+                continue;
+            }
+            const u32 slot = a[3] == w[2] ? 4 : a[4] == w[2] ? 3 : 0;
+            if (slot == 0 || !is_local_x(a[slot])) {
+                continue;
+            }
+            if (!starts_at_group(start_id)) {
+                return false; // a loop by the local size that does not start at the group's items: not the shape this patch knows
+            }
+            if (add_k != ~size_t{0}) {
+                return false; // two such loops: not the shape this patch knows
+            }
+            add_k = def[step_id], add_slot = slot, start_k = def[start_id];
+        }
+    }
+    if (add_k == ~size_t{0} || function_k == ~size_t{0} || spv[ins[start_k].at + 1] != spv[ins[add_k].at + 1]) {
+        return false;
+    }
+    const u32 uint_type = spv[ins[add_k].at + 1];
+    const u32 bound = spv[3];
+    const u32 times = bound, stride = bound + 1, first = bound + 2;
+    std::vector<u32> out(spv.begin(), spv.begin() + 5);
+    out[3] = bound + 3;
+    out.reserve(spv.size() + 16);
+    for (size_t k = 0; k < ins.size(); ++k) {
+        const u32* w = &spv[ins[k].at];
+        if (k == function_k) {
+            out.insert(out.end(), {(4u << 16) | OpConstant, uint_type, times, every, (4u << 16) | OpConstant, uint_type, stride, local_x * every});
+        }
+        const size_t at = out.size();
+        out.insert(out.end(), w, w + ins[k].wc);
+        if (k == start_k) { // the start gets a new name, its old one is the start times `every`: whoever reads it (a test before the loop too) sees the same item
+            out[at + 2] = first;
+            out.insert(out.end(), {(5u << 16) | OpIMul, uint_type, w[2], first, times});
+        } else if (k == add_k) {
+            out[at + add_slot] = stride;
+        }
+    }
+    spv = std::move(out);
+    return true;
+}
 
 std::mutex mutex;
 std::unordered_map<u64, std::unique_ptr<Variant>> variants; ///< by variant key
@@ -273,6 +414,9 @@ void Compile(u64 ctx, u64 shader, Variant& v) {
     binding = stored.end;
     std::vector<u32> spv = std::move(stored.spv);
     v.windows = std::move(stored.windows);
+    if ((v.info->pgm_hash & 0xffffffffull) == ListCullShader) {
+        v.plain = spv; // the setting feather_count
+    }
     Core::Vkb::ShaderDump::Keep(v.async ? Core::Vkb::ShaderDump::Stage::AsyncCompute : Core::Vkb::ShaderDump::Stage::Compute, v.info->pgm_hash, spv, params.code);
     for (const auto& image : v.info->images) {
         v.multi_binding |= Core::Device::PictureCount(image, *v.info) != 1;
@@ -474,7 +618,7 @@ Variant* Find(std::unique_lock<std::mutex>& lock, u64 ctx, u32 x, u32 y, u32 z, 
         }
         return out;
     }();
-    if (!skip_device.empty() && it->second->info && std::find(skip_device.begin(), skip_device.end(), it->second->info->pgm_hash) != skip_device.end()) {
+    if (!skip_device.empty() && Core::TestDelay::SkipList() && it->second->info && std::find(skip_device.begin(), skip_device.end(), it->second->info->pgm_hash) != skip_device.end()) {
         return nullptr;
     }
     if (Core::TestDelay::SkipDispatch(u64{x} * y * z, indirect, it->second->info ? it->second->info->pgm_hash : 0)) { // K3 kill experiment only (off unless set)
@@ -483,8 +627,8 @@ Variant* Find(std::unique_lock<std::mutex>& lock, u64 ctx, u32 x, u32 y, u32 z, 
     return no_record ? nullptr : it->second.get();
 }
 
-/// The same for the async compute context
-Variant* FindAsync(std::unique_lock<std::mutex>& lock, u64 jcc, u32 x, u32 y, u32 z) {
+/// The same for the async compute context. `not_built`: it is left out because its shader is not there (its counters start all the same)
+Variant* FindAsync(std::unique_lock<std::mutex>& lock, u64 jcc, u32 x, u32 y, u32 z, bool& not_built) {
     c_async_dispatches.fetch_add(1, std::memory_order_relaxed);
     static const bool no_async = Core::Diag::On("TLG_VKB_NO_ASYNC_DISPATCH", false, Core::Diag::Off::NotOne); // Test only: what overlap could hide
     if (no_async) {
@@ -517,6 +661,7 @@ Variant* FindAsync(std::unique_lock<std::mutex>& lock, u64 jcc, u32 x, u32 y, u3
     }
     if (!it->second->ok) {
         c_skip_not_compiled.fetch_add(1, std::memory_order_relaxed);
+        not_built = true;
         return nullptr;
     }
     if (Core::FrameWalk::DebuggerMode() && it->second->info) [[unlikely]] { // The shaders of the scene for the freeze
@@ -556,8 +701,10 @@ bool Warm(const Core::Program::StageInfo& info, std::vector<u32> spv) {
 bool Choose(u64 context, bool async, u32 x, u32 y, u32 z, bool indirect, std::vector<u32>& user_words, Choice& out) {
     user_words.clear();
     std::unique_lock lock{mutex, std::defer_lock};
-    Variant* v = async ? FindAsync(lock, context, x, y, z) : Find(lock, context, x, y, z, indirect);
+    bool not_built = false;
+    Variant* v = async ? FindAsync(lock, context, x, y, z, not_built) : Find(lock, context, x, y, z, indirect);
     if (v == nullptr) {
+        out = {.counters = not_built ? Bound::WriteViewsUsed(Bound::ComputeShader(context, async)) : 0};
         return false;
     }
     if (v->uses.empty()) {
@@ -639,6 +786,49 @@ const Core::Device::Dispatches::Program* ProgramOf(Core::Device::ProgramId id) {
     return it->second->handed.get(); // a variant stays for the whole run
 }
 
+namespace {
+std::atomic<u64> c_fewer_dispatches{0}, c_fewer_failed{0};
+} // namespace
+
+vk::Pipeline FewerFeathers(u64 program) {
+    const int percent = TlgSettings::Get().feather_count.load(std::memory_order_relaxed);
+    if (percent >= 100) {
+        return {};
+    }
+    const u32 every = percent >= 50 ? 2 : 3;
+    std::scoped_lock lock{mutex};
+    const auto it = variants.find(program);
+    if (it == variants.end() || !it->second->ok || it->second->plain.empty()) {
+        return {};
+    }
+    Variant& v = *it->second;
+    vk::Pipeline& made = v.every[every - 2];
+    if (!made && !std::exchange(v.every_tried[every - 2], true)) {
+        std::vector<u32> spv = v.plain;
+        if (VisitEvery(spv, every)) {
+            made = Make(*instance, *v.info, spv).pipeline; // (its layout is made of the same bindings as the program's own: they fit each other)
+        }
+        if (!made) {
+            c_fewer_failed.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+    if (made) {
+        c_fewer_dispatches.fetch_add(1, std::memory_order_relaxed);
+    }
+    return made;
+}
+
+Core::Device::ParticleConstants::Given NotedFor(const Core::Device::Dispatches::Program& program, const Core::Device::StageBindings& stage) {
+    if (!Stream::IsLanternShader(program.hash) || program.buffers.empty() || program.buffers[0].slot.kind != Core::Device::SlotKind::Constant) {
+        return {};
+    }
+    const auto* const block = Core::Device::At(stage.constants, program.buffers[0].slot.slot);
+    return block != nullptr ? Core::Device::ParticleConstants::Noted(block->buffer.value, block->memory.address) : Core::Device::ParticleConstants::Given{};
+}
+bool FrameDumpArmed() {
+    return frame_dump.armed.load(std::memory_order_relaxed);
+}
+
 std::vector<std::pair<u64, std::string>> FrameDumpViews(const Core::Device::DispatchState& state) {
     std::vector<std::pair<u64, std::string>> views;
     if (frame_dump.armed.load(std::memory_order_relaxed)) [[unlikely]] {
@@ -710,7 +900,8 @@ void FrameDone() {
                 st.max_ns = ns, st.max_x = t.x, st.max_y = t.y, st.max_z = t.z;
             }
         }
-        std::erase_if(frame_timed, [&](const Timed& t) { return t.generation <= f.generation; });
+        // a submission begun earlier may finish later (several recorders, work sent in the order of the calls): its jobs stay until its own stamps come (64: one without stamps)
+        std::erase_if(frame_timed, [&](const Timed& t) { return t.generation == f.generation || t.generation + 64 < f.generation; });
         timed_ns += ns_total;
         timed_submit_max_ns = std::max(timed_submit_max_ns, ns_total);
         ++timed_submits;
@@ -750,6 +941,7 @@ nlohmann::json Report() {
             {"shaders", shaders},
             {"most_variants_of_one_shader", most},
             {"compiled", compiled},
+            {"feathers", {{"fewer", c_fewer_dispatches.load()}, {"fewer_failed", c_fewer_failed.load()}}},
             {"failed", c_failed.load()},
             {"failed_unsupported_input_type", c_failed_unsupported_input.load()},
             {"failed_translation", c_failed_translation.load()},

@@ -37,6 +37,8 @@
     "launcher.flag_reinit_lock_hint": "Poprawka awarii wczytywania ze zgłoszenia #19. Przełącznik testowy: wyłączony = zachowanie bez poprawki.",
     "launcher.flag_sema_fast": "Szybsze sygnały między wątkami gry",
     "launcher.flag_sema_fast_hint": "Poprawka dla issue #41: wątki gry mniej na siebie czekają, kilka procent więcej FPS, najwięcej na wolniejszych procesorach. Domyślnie włączone.",
+    "launcher.flag_new_engine": "Silnik szybkości",
+    "launcher.flag_new_engine_hint": "Więcej FPS: praca gry jest lepiej rozdzielana między rdzenie procesora. Wyłączaj tylko po to, by znaleźć błąd: gra działa wtedy na swój pierwotny sposób. Domyślnie włączone.",
     "launcher.flag_vk_validation": "Walidacja Vulkan",
     "launcher.flag_vk_validation_hint": "Sprawdza każde wywołanie grafiki. Bardzo wolne i działa tylko z zainstalowanym Vulkan SDK. Dla programistów.",
     "launcher.flags_game": "Testy",
@@ -812,6 +814,32 @@
       "name": "Lekkie cienie",
       "what": "Pomija najbliższą z czterech warstw cieni gry, tak jak gra sama robi w niektórych miejscach. Kilka % więcej FPS na starszych procesorach i Steam Decku; cienie blisko kamery są trochę bardziej miękkie. Wył. to gra jak w dniu premiery."
     },
+    "menu:feather_count": {
+      "name": "Pióra",
+      "what": "Rysuje wszystkie pióra Trico (i inne futro), co drugie lub co trzecie, na obrazie i w cieniach. Pozostałe nadal się poruszają, tylko ich nie widać. Dla grafiki w procesorze; Trico wygląda na rzadziej upierzonego.",
+      "choices": {
+        "100": "Wszystkie",
+        "50": "Połowa",
+        "33": "Jedna trzecia"
+      }
+    },
+    "menu:fog_detail": {
+      "name": "Szczegółowość mgły",
+      "what": "Działa po ponownym uruchomieniu. Jak dokładnie liczone są światło i mgła na obrazie: 128 x 72 jak w grze albo połowa obu. Połowa jest dla grafiki w procesorze; snopy światła stają się łagodniejsze.",
+      "choices": {
+        "100": "Pełna",
+        "50": "Połowa"
+      }
+    },
+    "menu:engine_preset": {
+      "name": "Tryb silnika",
+      "what": "Działa po ponownym uruchomieniu. Jak silnik rozkłada swoją pracę, nigdy jak wygląda gra. Tryb automatyczny zależy od używanej karty graficznej. Osobna karta robi więcej naraz i nie usypia wątków; Grafika zintegrowana oszczędza energię, którą dzielą procesor i układ graficzny.",
+      "choices": {
+        "auto": "Automatyczny",
+        "dedicated": "Osobna karta",
+        "integrated": "Grafika zintegrowana"
+      }
+    },
     "menu:leaf_ao": {
       "name": "Realistyczny cień drzew",
       "what": "Korony drzew wyglądają płasko i są zbyt jasne: światło w ich wnętrzu nie ma cienia między warstwami liści. To ustawienie przyciemnia światło wewnątrz koron.",
@@ -1271,6 +1299,19 @@
     "%s could not start. Updating the graphics driver may help. Anti-aliasing is now set to FSR 3.1.": "Nie udało się uruchomić %s. Aktualizacja sterownika grafiki może pomóc. Wygładzanie krawędzi ustawiono teraz na FSR 3.1.",
     "%s stopped working. FSR 3.1 is used until the game is restarted.": "%s przestał działać. Do ponownego uruchomienia gry używany jest FSR 3.1.",
     "Shadow timing": "Taktowanie cieni",
+    "Feathers": "Pióra",
+    "All (default)": "Wszystkie (domyślnie)",
+    "Half": "Połowa",
+    "A third": "Jedna trzecia",
+    "Draws every feather of Trico (and other fur), every second or every third, in the picture and in the shadows. The others still move, they are only not seen. For graphics inside the processor; Trico looks thinner.": "Rysuje wszystkie pióra Trico (i inne futro), co drugie lub co trzecie, na obrazie i w cieniach. Pozostałe nadal się poruszają, tylko ich nie widać. Dla grafiki w procesorze; Trico wygląda na rzadziej upierzonego.",
+    "Fog detail": "Szczegółowość mgły",
+    "Full (default)": "Pełna (domyślnie)",
+    "Applies after a restart. How finely light and fog are worked out across the picture: the game's 128 x 72 or half of both. Half is for graphics inside the processor; light shafts get softer.": "Działa po ponownym uruchomieniu. Jak dokładnie liczone są światło i mgła na obrazie: 128 x 72 jak w grze albo połowa obu. Połowa jest dla grafiki w procesorze; snopy światła stają się łagodniejsze.",
+    "Engine mode": "Tryb silnika",
+    "Automatic (default)": "Automatyczny (domyślnie)",
+    "Dedicated card": "Osobna karta",
+    "Integrated graphics": "Grafika zintegrowana",
+    "Applies after a restart. How the engine spreads its work, never how the game looks. Automatic goes by the graphics card in use. Dedicated card does more at the same time and keeps threads awake; Integrated graphics saves power that the processor and the graphics chip share.": "Działa po ponownym uruchomieniu. Jak silnik rozkłada swoją pracę, nigdy jak wygląda gra. Tryb automatyczny zależy od używanej karty graficznej. Osobna karta robi więcej naraz i nie usypia wątków; Grafika zintegrowana oszczędza energię, którą dzielą procesor i układ graficzny.",
     "Staggered (faster)": "Naprzemiennie (szybciej)",
     "Redraws the far shadow maps less often: the nearest every frame, the next every 2nd frame, the far ones every 3rd. A few FPS more on the Steam Deck; far shadows can trail moving objects by a frame. Every frame is as shipped.": "Rzadziej przerysowuje dalekie mapy cieni: najbliższą co klatkę, następną co 2. klatkę, dalekie co 3. Kilka FPS więcej na Steam Decku; dalekie cienie mogą o klatkę spóźniać się za ruchomymi obiektami. Co klatkę to stan fabryczny.",
     "It works on top of an anti-aliasing (DLAA, FSR or TAA) or an upscaler: it uses their depth and motion.": "Działa na wygładzaniu krawędzi (DLAA, FSR lub TAA) albo upscalerze: korzysta z ich głębi i ruchu.",

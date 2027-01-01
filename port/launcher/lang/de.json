@@ -37,6 +37,8 @@
     "launcher.flag_reinit_lock_hint": "Fix für den Ladeabsturz aus Issue #19. Testschalter: aus ist das Verhalten ohne den Fix.",
     "launcher.flag_sema_fast": "Schnellere Signale zwischen Spiel-Threads",
     "launcher.flag_sema_fast_hint": "Fix für Issue #41: Die Threads des Spiels warten weniger aufeinander, ein paar Prozent mehr FPS, am meisten auf langsameren CPUs. Standardmäßig an.",
+    "launcher.flag_new_engine": "Speed-Engine",
+    "launcher.flag_new_engine_hint": "Mehr FPS: Die Arbeit des Spiels wird besser auf die Prozessorkerne verteilt. Nur zur Fehlersuche ausschalten: aus läuft das Spiel auf seine eigene Weise. Standardmäßig an.",
     "launcher.flag_vk_validation": "Vulkan-Validierung",
     "launcher.flag_vk_validation_hint": "Prüft jeden Grafikaufruf. Sehr langsam und funktioniert nur mit installiertem Vulkan SDK. Für Entwickler.",
     "launcher.flags_game": "Tests",
@@ -807,6 +809,32 @@
       "name": "Leichte Schatten",
       "what": "Lässt die nächste der vier Schattenebenen des Spiels weg, wie es das Spiel in manchen Gebieten selbst tut. Ein paar % mehr FPS auf älteren CPUs und dem Steam Deck; Schatten nah an der Kamera werden etwas weicher. Aus ist wie ausgeliefert."
     },
+    "menu:feather_count": {
+      "name": "Federn",
+      "what": "Zeichnet jede Feder von Trico (und anderes Fell), jede zweite oder jede dritte, im Bild und in den Schatten. Die übrigen bewegen sich weiter, man sieht sie nur nicht. Für Grafik im Prozessor; Trico wirkt dünner.",
+      "choices": {
+        "100": "Alle",
+        "50": "Halb",
+        "33": "Ein Drittel"
+      }
+    },
+    "menu:fog_detail": {
+      "name": "Nebeldetails",
+      "what": "Gilt nach einem Neustart. Wie fein Licht und Nebel über das Bild berechnet werden: die 128 x 72 des Spiels oder die Hälfte von beidem. Halb ist für Grafik im Prozessor; Lichtstrahlen werden weicher.",
+      "choices": {
+        "100": "Voll",
+        "50": "Halb"
+      }
+    },
+    "menu:engine_preset": {
+      "name": "Engine-Modus",
+      "what": "Gilt nach einem Neustart. Wie die Engine ihre Arbeit verteilt, nie wie das Spiel aussieht. Automatisch richtet sich nach der verwendeten Grafikkarte. Eigene Grafikkarte macht mehr gleichzeitig und hält Threads wach; Integrierte Grafik spart Strom, den sich Prozessor und Grafikchip teilen.",
+      "choices": {
+        "auto": "Automatisch",
+        "dedicated": "Eigene Grafikkarte",
+        "integrated": "Integrierte Grafik"
+      }
+    },
     "menu:leaf_ao": {
       "name": "Realistischer Baumschatten",
       "what": "Baumkronen wirken flach und zu hell: Das Licht in ihnen hat keinen Schatten zwischen den Blattschichten. Dies dunkelt das Licht in den Kronen ab.",
@@ -1260,6 +1288,19 @@
     "%s could not start. Updating the graphics driver may help. Anti-aliasing is now set to FSR 3.1.": "%s konnte nicht starten. Ein Update des Grafiktreibers kann helfen. Kantenglättung ist jetzt auf FSR 3.1 gestellt.",
     "%s stopped working. FSR 3.1 is used until the game is restarted.": "%s funktioniert nicht mehr. Bis zum Neustart des Spiels wird FSR 3.1 verwendet.",
     "Shadow timing": "Schattentiming",
+    "Feathers": "Federn",
+    "All (default)": "Alle (Standard)",
+    "Half": "Halb",
+    "A third": "Ein Drittel",
+    "Draws every feather of Trico (and other fur), every second or every third, in the picture and in the shadows. The others still move, they are only not seen. For graphics inside the processor; Trico looks thinner.": "Zeichnet jede Feder von Trico (und anderes Fell), jede zweite oder jede dritte, im Bild und in den Schatten. Die übrigen bewegen sich weiter, man sieht sie nur nicht. Für Grafik im Prozessor; Trico wirkt dünner.",
+    "Fog detail": "Nebeldetails",
+    "Full (default)": "Voll (Standard)",
+    "Applies after a restart. How finely light and fog are worked out across the picture: the game's 128 x 72 or half of both. Half is for graphics inside the processor; light shafts get softer.": "Gilt nach einem Neustart. Wie fein Licht und Nebel über das Bild berechnet werden: die 128 x 72 des Spiels oder die Hälfte von beidem. Halb ist für Grafik im Prozessor; Lichtstrahlen werden weicher.",
+    "Engine mode": "Engine-Modus",
+    "Automatic (default)": "Automatisch (Standard)",
+    "Dedicated card": "Eigene Grafikkarte",
+    "Integrated graphics": "Integrierte Grafik",
+    "Applies after a restart. How the engine spreads its work, never how the game looks. Automatic goes by the graphics card in use. Dedicated card does more at the same time and keeps threads awake; Integrated graphics saves power that the processor and the graphics chip share.": "Gilt nach einem Neustart. Wie die Engine ihre Arbeit verteilt, nie wie das Spiel aussieht. Automatisch richtet sich nach der verwendeten Grafikkarte. Eigene Grafikkarte macht mehr gleichzeitig und hält Threads wach; Integrierte Grafik spart Strom, den sich Prozessor und Grafikchip teilen.",
     "Staggered (faster)": "Gestaffelt (schneller)",
     "Redraws the far shadow maps less often: the nearest every frame, the next every 2nd frame, the far ones every 3rd. A few FPS more on the Steam Deck; far shadows can trail moving objects by a frame. Every frame is as shipped.": "Zeichnet die fernen Schattenkarten seltener neu: die nächste jedes Bild, die nächste jedes 2. Bild, die fernen jedes 3. Bild. Ein paar FPS mehr auf dem Steam Deck; ferne Schatten können bewegten Objekten ein Bild hinterherhängen. Jedes Bild ist wie ausgeliefert.",
     "It works on top of an anti-aliasing (DLAA, FSR or TAA) or an upscaler: it uses their depth and motion.": "Es arbeitet auf einer Kantenglättung (DLAA, FSR oder TAA) oder einem Upscaler auf: es nutzt deren Tiefe und Bewegung.",

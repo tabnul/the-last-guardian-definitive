@@ -146,7 +146,9 @@ struct JobPoolRecord {
     u64 on_worker_start; ///< function each worker calls first, 0 = none
     u64 on_worker_exit; ///< function each worker calls last, 0 = none
     u8 run_at_once; ///< bit 0 = a job that is ready is run right here instead of handed to the pool
-    u8 unused_101[0xf];
+    u8 unused_101[0x3];
+    u32 start_up_phase; ///< not 0: the task graph runs every task on the calling thread
+    u8 unused_108[0x8];
     s32 awake_workers;
     s32 running_workers;
     u32 quit_wanted;
@@ -164,6 +166,7 @@ static_assert(offsetof(JobPoolRecord, free_groups) == 0xd0);
 static_assert(offsetof(JobPoolRecord, on_worker_start) == 0xf0);
 static_assert(offsetof(JobPoolRecord, on_worker_exit) == 0xf8);
 static_assert(offsetof(JobPoolRecord, run_at_once) == 0x100);
+static_assert(offsetof(JobPoolRecord, start_up_phase) == 0x104);
 static_assert(offsetof(JobPoolRecord, awake_workers) == 0x110);
 static_assert(offsetof(JobPoolRecord, running_workers) == 0x114);
 static_assert(offsetof(JobPoolRecord, quit_wanted) == 0x118);

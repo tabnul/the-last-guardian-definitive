@@ -110,7 +110,10 @@ public:
 private:
     bool Buffer(const BufferPlace& place, const StageBindings& bound) {
         switch (place.from) {
-        case From::Counters: words[at++] = Global::BufferSlot(Stream::GdsBuffer()); return true;
+        case From::Counters:
+            words[at++] = Global::BufferSlot(Stream::GdsBuffer());
+            uses.push_back(Stream::BufferUse(Stream::GdsBuffer(), 0, VK_WHOLE_SIZE, place.written));
+            return true;
         case From::Empty: words[at++] = Global::BufferSlot(Stream::NullBuffer()); return true;
         case From::Shader: {
             Storage::Memory found;

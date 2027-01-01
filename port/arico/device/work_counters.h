@@ -7,6 +7,7 @@
 #include <atomic>
 #include <utility>
 #include <nlohmann/json_fwd.hpp>
+#include "arico/diag/trims.h"
 #include "base/types.h"
 
 /// What is counted about the game's calls on their way to the device: the work taken, the calls that asked for nothing and the ones that could not be done.
@@ -30,7 +31,7 @@ u64 EmptyCall();
 u64 NothingToDo(const char* call, u64 ret);
 
 namespace Vkb {
-extern std::atomic<u64> draws, inline_draws, dispatches, indirect_dispatches; ///< the work taken from the game's calls
+extern Core::Trims::Tally draws, inline_draws, dispatches, indirect_dispatches; ///< the work taken from the game's calls
 } // namespace Vkb
 
 } // namespace Core::NativeDraw

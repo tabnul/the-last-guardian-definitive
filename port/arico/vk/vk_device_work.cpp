@@ -8,6 +8,7 @@
 #include "arico/tracker/native_vkb.h"
 #include "arico/vk/native_vkb_compute.h"
 #include "arico/vk/vk_dispatch.h"
+#include "arico/vk/vk_dispatch_thread.h"
 #include "arico/vk/vk_draw.h"
 #include "arico/vk/vk_programs.h"
 #include "arico/vk/vk_transfer.h"
@@ -67,7 +68,17 @@ Result VulkanDevice::Draw(QueueId queue, const DrawState& state, const DrawArgum
 Result VulkanDevice::Dispatch(QueueId queue, const DispatchState& state, const DispatchArguments& arguments) {
     const Vkb::QueueScope scope{queue.value};
     const Dispatches::Program* program = Programs::Dispatch(state.program, &Vkb::Compute::ProgramOf); // the translated shaders are kept by the translator's side
-    return program != nullptr ? Dispatches::Run(*program, state, arguments) : Result::Failed;
+    if (program == nullptr) {
+        if (queue != GraphicsQueue) {
+            Dispatches::OnlyCounters(state); // its shader is not there
+        }
+        return Result::Failed;
+    }
+    const Dispatches::Turn turn = Dispatches::TurnOf(*program, state.compute);
+    if (DispatchThread::Take(queue, *program, state, arguments, turn)) {
+        return Result::Done;
+    }
+    return Dispatches::Run(*program, state, arguments, turn);
 }
 
 // The two query functions name the graphics queue themselves

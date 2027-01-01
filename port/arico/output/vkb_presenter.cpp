@@ -6,6 +6,8 @@
 #include "arico/output/native_vkb_dlss_glue.h"
 #include "arico/output/native_vkb_aa.h"
 #include "arico/output/vkb_presenter.h"
+#include "arico/diag/trims.h"
+#include "arico/vk/frame_work.h"
 #include <array>
 
 #include <cmath>
@@ -657,10 +659,17 @@ bool Presenter::PresentImage(Frame* frame, vk::Image source, bool real, bool is_
         },
     };
     cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands, vk::PipelineStageFlagBits::eTransfer, vk::DependencyFlagBits::eByRegion, {}, {}, pre_barriers);
-    cmdbuf.clearColorImage(swapchain_image, vk::ImageLayout::eTransferDstOptimal, vk::ClearColorValue{std::array<float, 4>{0.0f, 0.0f, 0.0f, 1.0f}}, ColorRange);
-    const vk::MemoryBarrier clear_done{.srcAccessMask = vk::AccessFlagBits::eTransferWrite, .dstAccessMask = vk::AccessFlagBits::eTransferWrite};
-    cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eTransfer, vk::DependencyFlagBits::eByRegion, clear_done, {}, {});
     const vk::ImageBlit fit = BlitFit(frame->width, frame->height, extent.width, extent.height);
+    // the bars beside the picture are black; a picture that covers the window needs no clear before it
+    const bool covers = fit.dstOffsets[0].x <= 0 && fit.dstOffsets[0].y <= 0 && fit.dstOffsets[1].x >= s32(extent.width) && fit.dstOffsets[1].y >= s32(extent.height);
+    if (!covers || !Core::Trims::On(Core::Trims::Clear)) {
+        Core::Trims::clears.fetch_add(1, std::memory_order_relaxed);
+        cmdbuf.clearColorImage(swapchain_image, vk::ImageLayout::eTransferDstOptimal, vk::ClearColorValue{std::array<float, 4>{0.0f, 0.0f, 0.0f, 1.0f}}, ColorRange);
+        const vk::MemoryBarrier clear_done{.srcAccessMask = vk::AccessFlagBits::eTransferWrite, .dstAccessMask = vk::AccessFlagBits::eTransferWrite};
+        cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eTransfer, vk::DependencyFlagBits::eByRegion, clear_done, {}, {});
+    } else {
+        Core::Trims::clears_left_out.fetch_add(1, std::memory_order_relaxed);
+    }
     cmdbuf.blitImage(source, vk::ImageLayout::eTransferSrcOptimal, swapchain_image, vk::ImageLayout::eTransferDstOptimal, fit, vk::Filter::eLinear);
     // where the picture lands in the window (letterbox bars): the overlay lines its pieces up with the game's interface there (issue 346)
     Core::Output::Menu().SetPicture(fit.dstOffsets[0].x, fit.dstOffsets[0].y, u32(fit.dstOffsets[1].x - fit.dstOffsets[0].x),
@@ -722,6 +731,7 @@ bool Presenter::PresentImage(Frame* frame, vk::Image source, bool real, bool is_
     const u64 present_id = real && !is_reusing_frame ? std::exchange(frame->present_id, 0) : 0;
     Reflex::PresentStart(present_id);
     present_scheduler.Flush(info);
+    Core::Vk::FrameWork::LetQuestionGo();
     {
         std::scoped_lock submit_lock{Scheduler::submit_mutex};
         const u64 call_from = Core::FrameTimeline::capture_active.load(std::memory_order_relaxed) ? Core::FrameTimeline::Now() : 0;

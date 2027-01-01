@@ -17,7 +17,6 @@
 #include "arico/vk/vk_context.h"
 #include "arico/vk/vk_decisions.h"
 #include "arico/vk/vk_images.h"
-#include "arico/vk/vk_queue_lock.h"
 #include "arico/vk/vk_retire.h"
 #include "tools/replay/replay_crash.h"
 #include "tools/replay/replay_formats.h"
@@ -173,7 +172,7 @@ bool Frame::Settle(std::string& error) {
         }
         std::this_thread::sleep_for(std::chrono::microseconds{200});
     }
-    if (const std::scoped_lock lock{Vk::queue_mutex}; Vkb::Device::Instance().GetGraphicsQueue().waitIdle() == vk::Result::eErrorDeviceLost) {
+    if (Stream::WaitForCard(Vkb::Device::Instance().GetDevice()) == vk::Result::eErrorDeviceLost) {
         error = "the graphics card gave up on the work it was handed since the last wait (device lost): a shader that does not end, or that got wrong contents";
         return false;
     }

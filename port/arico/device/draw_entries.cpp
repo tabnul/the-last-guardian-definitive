@@ -35,6 +35,7 @@
 #include "arico/binding/game_image.h"
 #include "arico/device/draw_entries.h"
 #include "arico/device/draw_side_effects.h"
+#include "arico/device/map_copies.h"
 #include "arico/device/map_entries.h"
 #include "arico/device/work_counters.h"
 
@@ -44,8 +45,8 @@ thread_local bool generator_issuing = false;
 
 namespace Vkb {
 
-std::atomic<u64> async_dispatches{0};
-std::atomic<u64> instance_resets{0}; ///< draws whose instance count the engine's entry write set back to 1
+Core::Trims::Tally async_dispatches{0};
+Core::Trims::Tally instance_resets{0}; ///< draws whose instance count the engine's entry write set back to 1
 void Publish() {
     // At most once a second (every 4,096th call was about 70 times a second, each building this whole report on the render thread)
     thread_local u64 calls = 0; // per thread: one shared counter bounced between the render and the async threads
@@ -109,7 +110,7 @@ u64 TakeDraw(u64 ctx, u64 a1, u64 a2, u64 a3, u32 kind, bool inline_draw) {
 /// P1 (parallel passes, TLG_VKB_PAR_ZPASS): an indexed draw of a pass made on another thread from a private copy of the device context (`ctx`). What TakeDraw does for an
 /// indexed draw, without what belongs to the engine's thread: the target side effects (the engine's thread made them when it handed the pass over), the per-context state
 /// table, the census.
-std::atomic<u64> worker_draws{0};
+Core::Trims::Tally worker_draws{0};
 void TakeDrawWorker(u64 ctx, u32 kind, u64 a1, u64 a2, u64 a3) {
     Device::EnsureFetchObject(ctx);
     if (kind != 2 && Rd<u32>(ctx, offsetof(Binding::GraphicsContext, instance_count)) != 1) {
@@ -117,7 +118,7 @@ void TakeDrawWorker(u64 ctx, u32 kind, u64 a1, u64 a2, u64 a3) {
     }
     draws.fetch_add(1, std::memory_order_relaxed);
     worker_draws.fetch_add(1, std::memory_order_relaxed);
-    const Core::Vkb::QueueScope queue_scope{Core::Vkb::GraphicsQueue}; // issue 74: a pass of the device context, made on another thread
+    const Core::Vkb::QueueScope queue_scope{Core::Vkb::GraphicsQueue}; // a pass of the device context, made on another thread
     (void)Device::Route(Device::Call::Draw, [&] { return Device::Hooks::Draw(ctx, ResolveDevice().device, kind, a1, a2, a3); });
     ExecSideEffects(ctx, kind, a1, a2, a3);
 }
@@ -209,8 +210,11 @@ u64 TagCsCopy(u64 writer, u64 destination, u64 source, u64 bytes, u64 ret) {
     if (writer == 0) {
         return NothingToDo("a buffer copy", ret);
     }
-    TakePendingDynamicMap(); // before a buffer copy that may read this thread's mapped buffer
     Core::Vkb::WorkCensus::Note("cs_copy", ret, bytes); // D2 census (debug)
+    if (KeepMapCopy(destination, source, bytes, ret)) { // (first: a second Map does not end the filling of the first one's block)
+        return 1;
+    }
+    TakePendingDynamicMap(); // before a buffer copy that may read this thread's mapped buffer
     const Core::Vkb::QueueScope queue_scope{Core::Vkb::GraphicsQueue}; // issue 74: the device context's work
     (void)Device::Route(
         Device::Call::CopyRange,
@@ -224,6 +228,7 @@ u64 PS4_SYSV_ABI TagAscCsCopy(u64 jcc, u64 destination, u64 source, u64 bytes_ar
         bytes > (1ull << 30) || destination == 0 || source == 0) {
         return NothingToDo("an async buffer copy", ret);
     }
+    TakePendingMapCopies(); // the Map copies still waiting are made first
     Core::Vkb::WorkCensus::Note("async_cs_copy", ret, bytes); // D2 census (debug)
     const Core::Vkb::QueueScope queue_scope{AsyncQueueOf(jcc)}; // issue 74: the async compute context's work
     // the game's move of a buffer to another place: its holder points at the new buffer as soon as this returns
@@ -315,6 +320,7 @@ u64 TagAsc(u64 jcc, u64 x, u64 y, u64 z, u64 ret) {
     Vkb::async_dispatches.fetch_add(1, std::memory_order_relaxed);
     Vkb::Publish();
     if (Rd<u8>(jcc, offsetof(Binding::AsyncContext, active)) != 0) {
+        TakePendingMapCopies(); // the Map copies still waiting are made first
         const Core::Vkb::QueueScope queue_scope{AsyncQueueOf(jcc)}; // issue 74: the async compute context's work
         (void)Device::Route(
             Device::Call::Dispatch,

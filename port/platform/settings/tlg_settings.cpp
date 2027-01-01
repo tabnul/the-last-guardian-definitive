@@ -37,12 +37,16 @@ constexpr std::pair<const char*, Effect> EffectKeys[] = {
     {"game_sharpen", &Values::game_sharpen},
     {"fog_distance", &Values::fog_distance}, {"haze_fringe", &Values::haze_fringe},
     {"shadow_lite", &Values::shadow_lite},
-    {"shadow_stagger", &Values::shadow_stagger}};
+    {"shadow_stagger", &Values::shadow_stagger}, {"feather_count", &Values::feather_count}, {"fog_detail", &Values::fog_detail}};
 
 std::atomic<int>* EffectSetting(Values& v, const std::string& key) {
     for (const auto& [name, member] : EffectKeys)
         if (key == name) return &(v.*member);
     return nullptr;
+}
+
+const char* EnginePresetText(int mode) {
+    return mode == 1 ? "dedicated" : mode == 2 ? "integrated" : "auto";
 }
 
 float Clamp(float v, float lo, float hi) {
@@ -233,6 +237,8 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         // 0 = half the game's size (1024, issue 373); only the plain text "0", so an unreadable value stays at the game's size
         // 4 (8192) was removed: no visible gain over 4096 for four times the memory; an old file's 4 becomes 2
         v.shadow_scale = i >= 2 ? 2 : value == "0" ? 0 : 1;
+    } else if (key == "engine_preset") {
+        v.engine_preset = value == "dedicated" ? 1 : value == "integrated" ? 2 : 0;
     } else if (std::atomic<int>* effect = EffectSetting(v, key)) {
         *effect = std::clamp(i, 0, 400);
     } else if (key == "fov") {
@@ -545,7 +551,8 @@ void Load() {
         {switch_raw(TLG_REFLEX), "nvidia_reflex"},
         {switch_raw(TLG_SHADOW_LITE), "shadow_lite"}, {switch_raw(TLG_SHADOW_STAGGER), "shadow_stagger"},
         {switch_raw(TLG_SHADOW_SCALE), "shadow_scale"},       {switch_raw(TLG_ANISO), "aniso"},
-        {switch_raw(TLG_SHADER_PREBUILD), "shader_prebuild"},
+        {switch_raw(TLG_SHADER_PREBUILD), "shader_prebuild"}, {switch_raw(TLG_ENGINE_PRESET), "engine_preset"},
+        {switch_raw(TLG_FEATHER_COUNT), "feather_count"},     {switch_raw(TLG_FOG_DETAIL), "fog_detail"},
     };
     for (const auto& [value, key] : env_keys) {
         if (value && value[0]) {
@@ -1003,6 +1010,7 @@ void Save() {
     std::fprintf(file, "mod_mischief=%d\ntrust_meter=%d\n", int(v.mod_mischief.load()),
                  v.trust_meter.load());
     std::fprintf(file, "leaf_ao=%d\n", v.leaf_ao.load());
+    std::fprintf(file, "engine_preset=%s\n", EnginePresetText(v.engine_preset));
     for (const auto& [name, member] : EffectKeys)
         std::fprintf(file, "%s=%d\n", name, (v.*member).load());
     std::fprintf(file, "fov=%d\n", v.fov.load());

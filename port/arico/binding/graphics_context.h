@@ -321,7 +321,10 @@ struct AsyncContext {
     u64 constant_buffer_versions[0x10];
     u32 counter_base; ///< as in GraphicsContext
     u32 frame_stamp; ///< a resource takes it over when it is used
+    u8 unused_2300[0x10];
+    u8 constants_in_frame_memory; ///< not 0: a constant buffer's new block comes from the FrameMemory
 };
+static_assert(offsetof(AsyncContext, constants_in_frame_memory) == 0x2310);
 static_assert(offsetof(AsyncContext, dispatches) == 0x34);
 static_assert(offsetof(AsyncContext, dispatched_groups) == 0x3c);
 static_assert(offsetof(AsyncContext, global_table) == 0x118);

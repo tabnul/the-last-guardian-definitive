@@ -12,6 +12,7 @@ Shared by the command line (run_tlg.sh -> `tlg_run.py [seconds]`) and the launch
   2. the TLG defaults below become TLG_* environment variables (each one validated in play);
   3. tlg-probe runs with its output in out/logs/run-<date>.log (last_run.log points to it).
 """
+import csv
 import datetime
 import json
 import os
@@ -207,6 +208,7 @@ DEBUG_FLAGS = (
     ('flag_bind_guard', 'TLG_BIND_GUARD', None, '0', True),            # load crash family (10-28)
     ('flag_reinit_lock', 'TLG_REINIT_LOCK', None, '0', True),          # #19
     ('flag_sema_fast', 'TLG_SEMA_FAST', None, '0', True),            # #41 (@thearturord)
+    ('flag_new_engine', 'TLG_NEW_ENGINE', None, '0', True),          # @thearturord: arico/systems/new_engine
     ('flag_vk_validation', 'TLG_VK_VALIDATION', '1', None, False),     # needs the Vulkan SDK layer
     ('game_trophy_test', 'TLG_TROPHY_TEST', 'next', None, False),     # #60: unlock one trophy after 20 s
     # Steam Deck pair (from @thearturord's Bazzite iGPU work): the Steam Deck entries tick both
@@ -1528,16 +1530,32 @@ def raise_open_file_limit():
         pass
 
 
-def game_running():
-    """True while a tlg-probe (the game) runs, started by any launcher. False when that cannot be told."""
+def game_pids():
+    """The process ids of every tlg-probe (the game), started by any launcher; empty when that cannot be told. The launcher reads a
+    .zar game with the same program: Linux leaves those readers out by their command line. Windows' list has no command line, so there
+    a caller that waits for the game keeps to the ids it saw before anything read the game folder."""
     try:
         if os.name == 'nt':
-            out = subprocess.run(['tasklist', '/FI', f'IMAGENAME eq {PROBE.name}', '/NH'], capture_output=True,
+            out = subprocess.run(['tasklist', '/FI', f'IMAGENAME eq {PROBE.name}', '/FO', 'CSV', '/NH'], capture_output=True,
                                  text=True, timeout=10, creationflags=NO_WINDOW).stdout
-            return PROBE.name.lower() in out.lower()
-        return subprocess.run(['pgrep', '-x', PROBE.name], capture_output=True, timeout=10).returncode == 0
+            return {row[1] for row in csv.reader(out.splitlines()) if len(row) > 1 and row[0].lower() == PROBE.name.lower()}
+        found = subprocess.run(['pgrep', '-x', PROBE.name], capture_output=True, text=True, timeout=10).stdout.split()
     except (OSError, subprocess.SubprocessError):
-        return False
+        return set()
+    import savemanager
+    game = set()
+    for pid in found:
+        try:
+            if not savemanager.is_zar_helper(Path(f'/proc/{pid}/cmdline').read_bytes()):
+                game.add(pid)
+        except OSError:     # gone already
+            pass
+    return game
+
+
+def game_running():
+    """True while a tlg-probe (the game) runs, started by any launcher. False when that cannot be told."""
+    return bool(game_pids())
 
 
 def build_info():

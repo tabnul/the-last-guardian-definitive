@@ -78,7 +78,11 @@ void SetSwitch(const char* name, const char* value) {
 
 /// Starts the tool without a shell. What it says goes to tool.txt, which is shown when it fails.
 int RunTool(std::vector<const char*> args) {
+#ifdef _WIN32
+    args.insert(args.begin(), "\"" TLG_REPLAY_TOOL "\""); // (Windows joins the arguments: a folder name may have a space)
+#else
     args.insert(args.begin(), TLG_REPLAY_TOOL);
+#endif
     args.push_back(nullptr);
     std::fflush(nullptr);
 #ifdef _WIN32
@@ -296,6 +300,12 @@ int main() {
     if (std::getenv("TLG_TEST_NO_GPU") != nullptr) {
         std::puts("skipped: TLG_TEST_NO_GPU is set");
         return 77;
+    }
+    // The frame below writes a copy's source after the call and expects the card to read it at the queue's submit. The default (2) sends work in the order of the calls and holds only what the
+    // game is known to change afterwards (its Map copies, the physics' queue). The setting is read before main: CMakeLists.txt gives it to the test.
+    if (const char* release = std::getenv("TLG_VKB_RELEASE_AT_SUBMIT"); release == nullptr || std::strcmp(release, "1") != 0) {
+        std::puts("replay-test: run it with TLG_VKB_RELEASE_AT_SUBMIT=1, as ctest does");
+        return 1;
     }
     for (const auto& [name, value] : {std::pair{"TLG_VKB_AA", "off"}, {"TLG_TRACE_FRAME", "2"}}) {
         SetSwitch(name, value);

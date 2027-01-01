@@ -6,6 +6,7 @@
 
 #include "arico/binding/game_addresses.h"
 #include "platform/native_intrin.h"
+#include "arico/diag/picks.h"
 
 #include <atomic>
 #include <bit>

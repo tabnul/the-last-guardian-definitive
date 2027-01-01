@@ -179,4 +179,26 @@ struct AiWorld {
 static_assert(offsetof(AiWorld, player) == 0x8c8);
 static_assert(offsetof(AiWorld, trico_tail) == 0x8f8);
 
+/// the manager of the soldiers, which tells the boy whether they see him
+struct SoldierManager {
+    u8 unused_000[0x8];
+    u64 boy; ///< address of the boy's component
+    u8 unused_010[0x34];
+    float clock; ///< seconds
+    u8 unused_048[0xf0];
+    u8 boy_found; ///< 0: BoyLostMessage holds
+    u8 boy_found_by_any; ///< 0: BoyLostByAllMessage holds
+};
+static_assert(offsetof(SoldierManager, boy) == 0x8);
+static_assert(offsetof(SoldierManager, clock) == 0x44);
+static_assert(offsetof(SoldierManager, boy_found) == 0x138);
+static_assert(offsetof(SoldierManager, boy_found_by_any) == 0x139);
+
+/// what a soldier keeps for its behaviour
+struct SoldierData {
+    u8 unused_000[0x360];
+    s32 turn_updates_left; ///< updates until a turn to a new direction is over
+};
+static_assert(offsetof(SoldierData, turn_updates_left) == 0x360);
+
 } // namespace Core::Binding

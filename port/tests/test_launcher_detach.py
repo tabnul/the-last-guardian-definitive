@@ -14,6 +14,16 @@ import tlg_run  # noqa: E402
 import logtail  # noqa: E402
 import userdata  # noqa: E402
 
+class GameProcessTests(unittest.TestCase):
+    def test_windows_process_ids(self):
+        name = tlg_run.PROBE.name
+        out = f'"{name}","412","Console","1","10 K"\n"{name}","977","Console","1","10 K"\n'
+        for text, want in ((out, {'412', '977'}), ('INFO: No tasks are running which match the specified criteria.\n', set())):
+            with mock.patch.object(tlg_run.os, 'name', 'nt'), \
+                    mock.patch.object(tlg_run.subprocess, 'run', return_value=mock.Mock(stdout=text)):
+                self.assertEqual(want, tlg_run.game_pids())
+
+
 class LogTailTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

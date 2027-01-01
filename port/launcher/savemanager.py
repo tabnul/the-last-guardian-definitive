@@ -121,10 +121,19 @@ def _process_names():
         return names
     for comm in Path('/proc').glob('[0-9]*/comm'):
         try:
-            names.append(comm.read_text().strip())
+            name = comm.read_text().strip()
+            if name in PROBE_NAMES and is_zar_helper((comm.parent / 'cmdline').read_bytes()):
+                continue
+            names.append(name)
         except OSError:
             pass
     return names
+
+
+def is_zar_helper(cmdline):
+    """A tlg-probe that only reads or packs a .zar for the launcher (game_image.py: --zar-serve, --zar-pack ...), not the game."""
+    args = cmdline.split(b'\0')
+    return len(args) > 1 and args[1].startswith(b'--zar-')
 
 
 # ------------------------------------------------------------------------------------- prefs

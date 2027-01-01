@@ -59,6 +59,9 @@ struct SceneRules {
     virtual u64 MotionImage() { return 0; }
     virtual void OnMotionImageWritten() {}
 
+    /// The game's draw that enlarges its picture, while an upscaler of ours may take it over or frame generation copies from it: it then also uses memory it does not have in its own list
+    virtual bool EnlargesInDraw([[maybe_unused]] u64 ps_hash) { return false; }
+
     /// The game's own antialiasing leaves nothing behind in this frame (noted for a recorded frame; the pass listener does it)
     virtual bool LeavesOutGameSmaa() { return false; }
     /// The draws of the game's own antialiasing are never made with a row, also not alone

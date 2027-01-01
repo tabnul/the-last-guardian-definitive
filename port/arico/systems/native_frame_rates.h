@@ -18,6 +18,8 @@ float FurBristleShare(float share);
 float WetFadeShare(float share);
 /// Tells once in the log whether the game's data ever blends a property animation by a part (a per-frame blend; not corrected)
 void LookAtPropertyWeight(float weight);
+/// Wind on plants and grass, all wind groups at once (TLG_WIND_STEP, default on). Live: /test_delay?wind_step=.
+void SetWindStep(bool on);
 /// Publishes the counters to the debug server (/stats key "frame_rates").
 void Report();
 

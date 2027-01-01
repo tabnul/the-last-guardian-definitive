@@ -86,6 +86,7 @@ const Core::Vk::Context* instance = nullptr;
 vk::CommandPool pool{};
 vk::Semaphore timeline{};
 u64 next_value = 0;
+std::atomic<bool> settled{false}; ///< nothing is in the batch or on its way since Done() last said so (Cmd takes it back, under the lock)
 Batch current;
 std::deque<Batch> in_flight;
 vk::DescriptorSetLayout set_layout{};
@@ -113,7 +114,7 @@ bool MakeBuffer(u64 size, vk::BufferUsageFlags usage, bool host, OwnedBuffer& ou
         .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
         .size = size,
         .usage = static_cast<VkBufferUsageFlags>(usage),
-        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+        .sharingMode = instance->BufferSharing(), .queueFamilyIndexCount = instance->BufferFamilyCount(), .pQueueFamilyIndices = instance->BufferFamilies(),
     };
     VmaAllocationCreateInfo alloc{};
     alloc.usage = host ? VMA_MEMORY_USAGE_AUTO_PREFER_HOST : VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
@@ -196,6 +197,7 @@ vk::Pipeline DetilePipeline(const Core::Device::TextureLayout& info) {
 }
 
 vk::CommandBuffer Cmd() {
+    settled.store(false, std::memory_order_release);
     if (!current.cmd) {
         const vk::CommandBufferAllocateInfo ai{.commandPool = pool, .level = vk::CommandBufferLevel::ePrimary, .commandBufferCount = 1};
         current.cmd = instance->GetDevice().allocateCommandBuffers(ai).value[0];
@@ -532,7 +534,14 @@ bool TextureContentsInStream(u64 texture_id, vk::Image image, vk::Format format,
     }
     const vk::PipelineLayout layout = pipeline_layout;
     Stream::NoteBytes(Stream::Work::UploadCpuWritten, guest_size);
-    Stream::Defer(Stream::Work::UploadCpuWritten, [window, game = contents.game, guest_size, image, detile, layout, groups, linear = linear.buffer, params = params.buffer,
+    std::vector<Stream::Use> uses{Stream::ImageUse(image, true)};
+    if (contents.game == nullptr) { // (else the processor copies it: no buffer of the card)
+        uses.push_back(Stream::BufferUse(window.buffer, window.offset, guest_size, false));
+    }
+    if (detile) {
+        uses.push_back(Stream::BufferUse(vk::Buffer{linear.buffer}, 0, guest_size, true));
+    }
+    Stream::DeferCopy(Stream::Work::UploadCpuWritten, Stream::ImageUse(image, true).handle, std::move(uses), [window, game = contents.game, guest_size, image, detile, layout, groups, linear = linear.buffer, params = params.buffer,
                                                    staging, payload_linear = from_payload ? linear : OwnedBuffer{},
                                                    payload_params = from_payload ? params : OwnedBuffer{},
                                                    copies = std::move(copies)](vk::CommandBuffer cmd) mutable {
@@ -597,7 +606,7 @@ bool BufferBytesInStream(vk::Buffer destination, u64 destination_offset, std::sp
     }
     const u64 bytes = data.size();
     Stream::NoteBytes(Stream::Work::UploadCpuWritten, bytes);
-    Stream::Defer(Stream::Work::UploadCpuWritten, [staging, destination, destination_offset, bytes](vk::CommandBuffer cmd) {
+    Stream::DeferCopy(Stream::Work::UploadCpuWritten, Stream::BufferUse(destination, 0, 0, true).handle, {Stream::BufferUse(destination, destination_offset, bytes, true)}, [staging, destination, destination_offset, bytes](vk::CommandBuffer cmd) {
         const vk::Buffer source{staging.buffer};
         Stream::Hazard(cmd, {Stream::BufferUse(source, 0, bytes, false), Stream::BufferUse(destination, destination_offset, bytes, true)});
         cmd.copyBuffer(source, destination, vk::BufferCopy{0, destination_offset, bytes});
@@ -685,6 +694,7 @@ void Submit() {
     const vk::SubmitInfo2 submit{.commandBufferInfoCount = 1, .pCommandBufferInfos = &cmd_info, .signalSemaphoreInfoCount = 1, .pSignalSemaphoreInfos = &signal};
     {
         std::scoped_lock queue_lock{Core::Vk::queue_mutex};
+        Stream::SendHeld();
         Core::Flight::Add(Core::Flight::Kind::QueueSubmit, 0, current.value, 2); // flight recorder: an upload batch (b = 2: the upload stream)
         const vk::Result result = instance->GetGraphicsQueue().submit2(submit);
         if (result != vk::Result::eSuccess) {
@@ -694,6 +704,16 @@ void Submit() {
     c_batches.fetch_add(1, std::memory_order_relaxed);
     in_flight.push_back(std::move(current));
     current = {};
+}
+
+bool Done() {
+    if (settled.load(std::memory_order_acquire)) { // (asked for each light task of a picture)
+        return true;
+    }
+    std::scoped_lock lock{mutex};
+    const bool done = instance == nullptr || (!current.cmd && (next_value == 0 || instance->GetDevice().getSemaphoreCounterValue(timeline).value >= next_value));
+    settled.store(done, std::memory_order_release);
+    return done;
 }
 
 nlohmann::json Report() {

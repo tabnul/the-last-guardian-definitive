@@ -31,6 +31,10 @@ READ_ONLY = {
     ('install_bind_guard', '0x01ee5130', 'InstanceLoop'): 'the target of the call it wraps, not the place it writes to',
     ('install_bind_guard', '0x01ee7814', 'InstRefreshClaim'): 'compares the bytes to know the game version',
     ('install_bind_guard', '0x01ee83f3', 'InstRefreshLateClear'): 'compares the bytes to know the game version',
+    # these three call the game's NameIntern; code_differs in src/probe.c allows the jump of its hook there
+    ('install_pause_quit', '0x01e45240', 'NameIntern'): 'calls the function, writes nothing there',
+    ('install_title_quit', '0x01e45240', 'NameIntern'): 'calls the function, writes nothing there',
+    ('install_pc_door', '0x01e45240', 'NameIntern'): 'calls the function, writes nothing there',
     ('install_lua_hook', '0x01e7e430', 'LuaDumpLoadBuffer'): 'the target of the calls it wraps',
     ('install_reinit_lock', '0x01c45170', 'RenderDataCreate'): 'the target of the calls it wraps',
 }

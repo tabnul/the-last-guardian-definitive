@@ -9,6 +9,13 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "JobEnqueue",
+      "game_address": "0x1e4ac30",
+      "mode": "mid",
+      "handler": "job_enqueue",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "DrawAuto",
       "game_address": "0x2488220",
       "mode": "call",
@@ -294,6 +301,13 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "AnimUpdateBones",
+      "game_address": "0x124e100",
+      "mode": "call",
+      "handler": "anim_update_bones",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "AnimJobDone",
       "game_address": "0x1e4bb59",
       "mode": "mid",
@@ -457,6 +471,162 @@
       "game_address": "0x1e4a6f0",
       "mode": "call",
       "handler": "sched_dispatch",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "GraphRunNew",
+      "game_address": "0x1e4a040",
+      "mode": "call",
+      "handler": "new_engine_graph",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "HksStringFindOrAdd",
+      "game_address": "0x1e72ae0",
+      "mode": "replace",
+      "handler": "new_engine_ai_find_string",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "HksTableFindNode",
+      "game_address": "0x1e75b50",
+      "mode": "replace",
+      "handler": "new_engine_ai_find_node",
+      "expect": "8b4f1c31c0baffff"
+    },
+    {
+      "name": "NameIntern",
+      "game_address": "0x1e45240",
+      "mode": "replace",
+      "handler": "new_engine_ai_name_intern",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "NavNearestPoly",
+      "game_address": "0x19a1e20",
+      "mode": "replace",
+      "handler": "new_engine_ai_nearest_poly",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "AnimNameTableClear",
+      "game_address": "0x1361120",
+      "mode": "replace",
+      "handler": "new_engine_anim_name_table_clear",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "AnimAdditiveBlend",
+      "game_address": "0x1caba40",
+      "mode": "replace",
+      "handler": "new_engine_anim_additive",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "AnimDifferenceLoop",
+      "game_address": "0x160e893",
+      "mode": "mid",
+      "handler": "new_engine_anim_difference",
+      "dead_vectors": true,
+      "expect": "c5fa1055a8"
+    },
+    {
+      "name": "AnimDifferenceDone",
+      "game_address": "0x160eb76",
+      "mode": "mid",
+      "handler": "new_engine_anim_difference_done",
+      "dead_vectors": true,
+      "expect": "4c8bb578ffffff"
+    },
+    {
+      "name": "ScriptReadField",
+      "game_address": "0x1e9cd90",
+      "mode": "replace",
+      "handler": "new_engine_script_read",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "HksExecute",
+      "game_address": "0x24a8e80",
+      "mode": "replace",
+      "handler": "new_engine_script_machine",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "ScriptWriteField",
+      "game_address": "0x1f5fff0",
+      "mode": "replace",
+      "handler": "new_engine_script_write",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "JobLocksOpened",
+      "game_address": "0x1254248",
+      "mode": "mid",
+      "handler": "new_engine_locks_opened",
+      "expect": "418b842420010000"
+    },
+    {
+      "name": "RagdollBlendPose",
+      "game_address": "0x1622420",
+      "mode": "call",
+      "handler": "new_engine_ragdoll_blend",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "NodeTransforms",
+      "game_address": "0x1d1c3b0",
+      "mode": "call",
+      "handler": "new_engine_node_places",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "NodeBounds",
+      "game_address": "0x1d1c410",
+      "mode": "call",
+      "handler": "new_engine_node_boxes",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "WorldNodeSetParent",
+      "game_address": "0x1d1b720",
+      "mode": "call",
+      "handler": "new_engine_set_parent",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "WorldNodeUnparent",
+      "game_address": "0x1d1d0b0",
+      "mode": "call",
+      "handler": "new_engine_unparent",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PhysicsRounds",
+      "game_address": "0x1f84c83",
+      "mode": "mid",
+      "handler": "physics_rounds",
+      "expect": "498bb66002000049"
+    },
+    {
+      "name": "PhysicsSecondRound",
+      "game_address": "0x1f84d8e",
+      "mode": "mid",
+      "handler": "physics_second_round",
+      "expect": "4101df488d758049"
+    },
+    {
+      "name": "PhysicsStepTail",
+      "game_address": "0x1f84ee0",
+      "mode": "mid",
+      "handler": "new_engine_step_tail",
+      "expect": "4c89eb488b43284c"
+    },
+    {
+      "name": "WorldNodeFixLinks",
+      "game_address": "0x1d19650",
+      "mode": "call",
+      "handler": "new_engine_fix_links",
       "expect": "554889e541574156"
     },
     {
@@ -1142,13 +1312,6 @@
       "mode": "call",
       "expect": "554889e541574156",
       "handler": "native_delay_delete"
-    },
-    {
-      "name": "SceneGroupAdvance",
-      "game_address": "0x1d18266",
-      "mode": "mid",
-      "expect": "480fafca48c1e921",
-      "handler": "native_scene_group_advance"
     },
     {
       "name": "GomallocAlloc",
@@ -2339,10 +2502,7 @@
       "mode": "mid",
       "handler": "inst_late_clear",
       "expect": "25ffffffbf418946"
-    }
-
-
-,
+    },
     {
       "name": "RenderFrameDynamicTextures",
       "game_address": "0x1c55a87",
@@ -3597,6 +3757,13 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "SoldierGroupState",
+      "game_address": "0x150a920",
+      "mode": "replace",
+      "handler": "systems_soldier_group",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "BreakableMarker",
       "game_address": "0x1953380",
       "mode": "call",
@@ -3616,6 +3783,13 @@
       "mode": "call",
       "handler": "scene_cull_body",
       "expect": "554889e541574156"
+    },
+    {
+      "name": "FramePost",
+      "game_address": "0x1d0afa0",
+      "mode": "call",
+      "handler": "frame_post",
+      "expect": "554889e541565348"
     },
     {
       "name": "SceneDrawTask",
@@ -3665,6 +3839,253 @@
       "mode": "mid",
       "handler": "extra_frames",
       "expect": "803d20abcc040075"
+    },
+    {
+      "name": "AnimMixBlend",
+      "game_address": "0x1cab836",
+      "mode": "mid",
+      "handler": "new_engine_anim_mix",
+      "expect": "4883c730c4c17ac2c401"
+    },
+    {
+      "name": "AnimMixJointsLoop",
+      "game_address": "0x1cc85e5",
+      "mode": "mid",
+      "handler": "new_engine_anim_mix_joints",
+      "dead_vectors": true,
+      "expect": "488b45c0488b75a0"
+    },
+    {
+      "name": "AnimMixJointsDone",
+      "game_address": "0x1cc888c",
+      "mode": "mid",
+      "handler": "new_engine_anim_mix_joints_done",
+      "dead_vectors": true,
+      "expect": "4c8b75b84c8b6da0"
+    },
+    {
+      "name": "LateRays0",
+      "game_address": "0x1fe2ff0",
+      "mode": "replace",
+      "handler": "new_engine_late_rays_0",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "LateRays1",
+      "game_address": "0x208e960",
+      "mode": "replace",
+      "handler": "new_engine_late_rays_1",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "LateRays2",
+      "game_address": "0x20d16f0",
+      "mode": "replace",
+      "handler": "new_engine_late_rays_2",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "LateRays3",
+      "game_address": "0x20fdef0",
+      "mode": "replace",
+      "handler": "new_engine_late_rays_3",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "LateRays4",
+      "game_address": "0x211fd90",
+      "mode": "replace",
+      "handler": "new_engine_late_rays_4",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "LateRays5",
+      "game_address": "0x21a2130",
+      "mode": "replace",
+      "handler": "new_engine_late_rays_5",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "LateRays6",
+      "game_address": "0x21c3a10",
+      "mode": "replace",
+      "handler": "new_engine_late_rays_6",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "LateRays7",
+      "game_address": "0x22d2260",
+      "mode": "replace",
+      "handler": "new_engine_late_rays_7",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "LateRays8",
+      "game_address": "0x2327d20",
+      "mode": "replace",
+      "handler": "new_engine_late_rays_8",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "LateRays9",
+      "game_address": "0x23e8320",
+      "mode": "replace",
+      "handler": "new_engine_late_rays_9",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "LateRays10",
+      "game_address": "0x2405560",
+      "mode": "replace",
+      "handler": "new_engine_late_rays_10",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "LateRays11",
+      "game_address": "0x2440130",
+      "mode": "replace",
+      "handler": "new_engine_late_rays_11",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "LateFirstCast",
+      "game_address": "0x1780b28",
+      "mode": "mid",
+      "handler": "new_engine_late_first_cast",
+      "expect": "488d8c2400020000"
+    },
+    {
+      "name": "NavSetUp",
+      "game_address": "0x1bdcd40",
+      "mode": "replace",
+      "handler": "new_engine_ai_nav_set_up",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "LateSecondCast",
+      "game_address": "0x1780c85",
+      "mode": "mid",
+      "handler": "new_engine_late_second_cast",
+      "expect": "4489ac24fc010000"
+    },
+    {
+      "name": "AnimRayBatch",
+      "game_address": "0x216b120",
+      "mode": "replace",
+      "handler": "new_engine_anim_ray_batch",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "AnimBoneRay",
+      "game_address": "0x1df606b",
+      "mode": "mid",
+      "handler": "new_engine_anim_bone_ray",
+      "expect": "488b85c0feffff"
+    },
+    {
+      "name": "AnimBoneRaysCast",
+      "game_address": "0x1df6268",
+      "mode": "mid",
+      "handler": "new_engine_anim_bone_rays_cast",
+      "expect": "488b0529a49000"
+    },
+    {
+      "name": "ScriptSearchObject",
+      "game_address": "0x1978e40",
+      "mode": "replace",
+      "handler": "new_engine_ai_search_object",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "ScriptSearchEntry",
+      "game_address": "0x19793b6",
+      "mode": "mid",
+      "handler": "new_engine_ai_search_entry",
+      "expect": "41895628498b0748"
+    },
+    {
+      "name": "ScriptSearchRan",
+      "game_address": "0x19795af",
+      "mode": "mid",
+      "handler": "new_engine_ai_search_ran",
+      "expect": "498b7d008bb580fd"
+    },
+    {
+      "name": "ScriptSearchName",
+      "game_address": "0x1979840",
+      "mode": "call",
+      "handler": "new_engine_ai_search_name",
+      "expect": "554889e541565348"
+    },
+    {
+      "name": "AnimPinHandOver",
+      "game_address": "0x161f116",
+      "mode": "mid",
+      "handler": "new_engine_anim_pin_hand_over",
+      "expect": "c5f81045c0"
+    },
+    {
+      "name": "TricoBindings",
+      "game_address": "0x2336710",
+      "mode": "replace",
+      "handler": "new_engine_modules_bind",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "TricoBindingNames",
+      "game_address": "0x15e84d0",
+      "mode": "call",
+      "handler": "new_engine_modules_names",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "QuatLog",
+      "game_address": "0x201bac0",
+      "mode": "replace",
+      "handler": "new_engine_modules_log",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "SurfaceRecords",
+      "game_address": "0x1a1c9b0",
+      "mode": "replace",
+      "handler": "new_engine_surfaces_records",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "SurfaceBoxes",
+      "game_address": "0x1a1d090",
+      "mode": "replace",
+      "handler": "new_engine_surfaces_boxes",
+      "expect": "554889e541565349"
+    },
+    {
+      "name": "SurfacesAround",
+      "game_address": "0x2335c20",
+      "mode": "replace",
+      "handler": "new_engine_surfaces_around",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PawToeContact",
+      "game_address": "0x21a2d10",
+      "mode": "replace",
+      "handler": "new_engine_modules_contact",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PawPose",
+      "game_address": "0x21a5080",
+      "mode": "replace",
+      "handler": "new_engine_modules_paw",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "FrameCountSoldierTurn",
+      "game_address": "0x1540050",
+      "mode": "mid",
+      "handler": "soldier_turn",
+      "expect": "4489a75c030000"
     }
   ]
 }

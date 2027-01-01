@@ -37,6 +37,8 @@
     "launcher.flag_reinit_lock_hint": "修复 issue #19 的加载崩溃。测试开关:关闭即为没有该修复时的行为。",
     "launcher.flag_sema_fast": "更快的游戏线程信号",
     "launcher.flag_sema_fast_hint": "issue #41 修复：游戏线程之间的等待减少，FPS 提高几个百分点，CPU 越慢效果越明显。默认开启。",
+    "launcher.flag_new_engine": "速度引擎",
+    "launcher.flag_new_engine_hint": "提高 FPS：将游戏的工作更好地分配到各个处理器核心。仅在排查问题时关闭：关闭后游戏按其原本的方式运行。默认开启。",
     "launcher.flag_vk_validation": "Vulkan 验证",
     "launcher.flag_vk_validation_hint": "检查每个图形调用。非常慢,且仅在安装了 Vulkan SDK 时可用。供开发者使用。",
     "launcher.flags_game": "测试",
@@ -807,6 +809,32 @@
       "name": "轻量阴影",
       "what": "去掉游戏四层阴影中离镜头最近的一层,游戏自己在某些区域也这样做。在较旧的 CPU 和 Steam Deck 上 FPS 高几个百分点;镜头附近的阴影会稍微柔和一些。关闭为发售时的原样。"
     },
+    "menu:feather_count": {
+      "name": "羽毛",
+      "what": "在画面和阴影中绘制 Trico 的每一根羽毛（及其他毛发）、每两根中的一根或每三根中的一根。其余的照常运动，只是看不见。适用于处理器内置显卡；Trico 会显得稀疏一些。",
+      "choices": {
+        "100": "全部",
+        "50": "一半",
+        "33": "三分之一"
+      }
+    },
+    "menu:fog_detail": {
+      "name": "雾效细节",
+      "what": "重启后生效。画面中光与雾的计算精细度：游戏原本的 128 x 72，或两者各减半。减半适用于处理器内置显卡；光束会更柔和。",
+      "choices": {
+        "100": "完整",
+        "50": "一半"
+      }
+    },
+    "menu:engine_preset": {
+      "name": "引擎模式",
+      "what": "重启后生效。只改变引擎分配工作的方式，绝不改变游戏画面。“自动”根据正在使用的显卡决定。“独立显卡”同时处理更多工作并让线程保持唤醒；“集成显卡”节省处理器与图形芯片共用的电力。",
+      "choices": {
+        "auto": "自动",
+        "dedicated": "独立显卡",
+        "integrated": "集成显卡"
+      }
+    },
     "menu:leaf_ao": {
       "name": "真实树荫",
       "what": "树冠看起来扁平且过亮：内部的光线在层层树叶之间没有阴影。此选项会让树冠内部的光线变暗。",
@@ -1260,6 +1288,19 @@
     "%s could not start. Updating the graphics driver may help. Anti-aliasing is now set to FSR 3.1.": "%s 无法启动。更新显卡驱动程序可能会有帮助。抗锯齿现已设为 FSR 3.1。",
     "%s stopped working. FSR 3.1 is used until the game is restarted.": "%s 已停止工作。在重新启动游戏前将使用 FSR 3.1。",
     "Shadow timing": "阴影时序",
+    "Feathers": "羽毛",
+    "All (default)": "全部（默认）",
+    "Half": "一半",
+    "A third": "三分之一",
+    "Draws every feather of Trico (and other fur), every second or every third, in the picture and in the shadows. The others still move, they are only not seen. For graphics inside the processor; Trico looks thinner.": "在画面和阴影中绘制 Trico 的每一根羽毛（及其他毛发）、每两根中的一根或每三根中的一根。其余的照常运动，只是看不见。适用于处理器内置显卡；Trico 会显得稀疏一些。",
+    "Fog detail": "雾效细节",
+    "Full (default)": "完整（默认）",
+    "Applies after a restart. How finely light and fog are worked out across the picture: the game's 128 x 72 or half of both. Half is for graphics inside the processor; light shafts get softer.": "重启后生效。画面中光与雾的计算精细度：游戏原本的 128 x 72，或两者各减半。减半适用于处理器内置显卡；光束会更柔和。",
+    "Engine mode": "引擎模式",
+    "Automatic (default)": "自动（默认）",
+    "Dedicated card": "独立显卡",
+    "Integrated graphics": "集成显卡",
+    "Applies after a restart. How the engine spreads its work, never how the game looks. Automatic goes by the graphics card in use. Dedicated card does more at the same time and keeps threads awake; Integrated graphics saves power that the processor and the graphics chip share.": "重启后生效。只改变引擎分配工作的方式，绝不改变游戏画面。“自动”根据正在使用的显卡决定。“独立显卡”同时处理更多工作并让线程保持唤醒；“集成显卡”节省处理器与图形芯片共用的电力。",
     "Staggered (faster)": "错开（更快）",
     "Redraws the far shadow maps less often: the nearest every frame, the next every 2nd frame, the far ones every 3rd. A few FPS more on the Steam Deck; far shadows can trail moving objects by a frame. Every frame is as shipped.": "减少远处阴影贴图的重绘：最近的每帧重绘，下一级每 2 帧，远处的每 3 帧。在 Steam Deck 上多几 FPS；远处阴影可能比移动物体慢一帧。每帧即为原版效果。",
     "It works on top of an anti-aliasing (DLAA, FSR or TAA) or an upscaler: it uses their depth and motion.": "它在抗锯齿（DLAA、FSR 或 TAA）或超分辨率之上工作：使用它们的深度和运动信息。",

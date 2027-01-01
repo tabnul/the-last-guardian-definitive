@@ -88,6 +88,13 @@ struct Values {
     /// Shadow timing: 0 = every shadow map every frame (default, as shipped), 1 = the far
     /// maps redrawn less often (nearest every frame, next every 2nd, far ones every 3rd); native_render_scene.cpp.
     std::atomic<int> shadow_stagger{0};
+    /// Feathers and other fur drawn (Arico Engine only, live): 100 = all (default), 50 = every second, 33 = every third; the rest moves on unseen (native_vkb_compute.cpp FeatherPipeline).
+    std::atomic<int> feather_count{100};
+    /// The fog's cells across the picture (Arico Engine only, from the next start): 100 = 128 x 72 as shipped, below = half of both; native_post_effects.cpp.
+    std::atomic<int> fog_detail{100};
+    /// Engine mode: 0 = by the graphics card in use (default), 1 = for a card of its own, 2 = for graphics inside the processor. How the engine works, never the look;
+    /// from the next start (platform/settings/engine_preset.h).
+    std::atomic<int> engine_preset{0};
     /// Lab tab (menu, live; tuning tests): texture LOD bias under DLAA in quarter steps (-4 =
     /// -1.0, the DLSS guide value) and anisotropic filtering forced on mipmapped textures (0 = the
     /// game's own).

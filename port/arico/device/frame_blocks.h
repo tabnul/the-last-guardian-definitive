@@ -9,9 +9,8 @@
 /// Blocks of the game's own frame memory for new contents of a buffer the card may still read, and pointing the game's buffer at them.
 namespace Core::NativeDraw {
 
-/// `original`: the game's own per-frame allocator, called under a lock because our threads use it too. `host_memory`: the block has to be in the computer's own memory
-/// (the game reads its copies of the scene constants back).
-u64 LockedFrameAlloc(u64 original, u64 allocator, u64 size, u64 alignment, bool host_memory = false);
+/// `original`: the game's own per-frame allocator, called under a lock because our threads use it too.
+u64 LockedFrameAlloc(u64 original, u64 allocator, u64 size, u64 alignment);
 /// Where a block of the game's own frame memory comes from. `memory` 0: not there yet.
 struct FrameBlocks {
     u64 device{};
@@ -25,10 +24,11 @@ void PointDescriptor(u64 object, u64 first_word, u64 address);
 void PointConstantBuffer(const FrameBlocks& blocks, u64 buffer, u64 block, u32 size);
 /// The buffer counts as a new one for everything that remembers versions.
 void NewBufferVersion(const FrameBlocks& blocks, u64 buffer);
+/// Memory the card reads like the frame memory, but that the game never gives out: whoever takes a place in it keeps it. False: the frame memory is not ours (yet).
+[[nodiscard]] bool SteadyConstants(u64& base, u64& bytes);
+/// The frame memory has moved to ours (vk/vk_card_memory.cpp), with `bytes` at `base` behind it for SteadyConstants.
+void KeepSteadyConstants(u64 base, u64 bytes);
 /// A write into a buffer's memory that no map announces.
 void DirectWrite(u64 buffer, u64 memory, u64 bytes, Core::Device::Writer writer);
-
-/// The frame ring has moved to our own memory (vk/vk_card_memory.cpp): its old place, `bytes` at `address`, serves the blocks that must be in the computer's memory.
-void KeepOldRing(u64 address, u64 bytes);
 
 } // namespace Core::NativeDraw

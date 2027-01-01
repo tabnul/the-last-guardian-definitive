@@ -3,6 +3,8 @@
 
 #include "arico/binding/game_addresses.h"
 #include "platform/native_intrin.h"
+#include "arico/systems/new_engine/ai_work.h"
+#include "arico/diag/trims.h"
 #include <xmmintrin.h>
 
 #include <algorithm>
@@ -170,6 +172,11 @@ u64 PS4_SYSV_ABI ScriptGc(u64, u64, u64, u64, u64, u64, u64, u64) {
     ScriptLock lock{R<u64>(R<u64>(Global(At::App)) + offsetof(GameApp, script_manager))};
     const s32 heap_kb = Gc(lock.State(), GcCount, 0);
     W<s32>(Global(At::GcHeapKb), heap_kb);
+    if (NewEngine::AiWork::GcRests(heap_kb)) {
+        gc_last_run_ns.store(0, std::memory_order_relaxed); // (the first run after a rest has the time of one frame at 30, not of the whole rest)
+        gc_heap_kb.store(heap_kb, std::memory_order_relaxed);
+        return 1;
+    }
     Gc(lock.State(), GcRestart, 1);
     const u64 start = Call0(At::ReadTsc);
     // The budget by frame time (since 2026-12-02): the engine sizes the budget for 30 frames a
@@ -204,6 +211,7 @@ u64 PS4_SYSV_ABI ScriptGc(u64, u64, u64, u64, u64, u64, u64, u64) {
         }
     }
     Gc(lock.State(), GcStop, 1);
+    NewEngine::AiWork::GcRan(finished, finished ? Gc(lock.State(), GcCount, 0) : 0);
     gc_runs.fetch_add(1, std::memory_order_relaxed);
     (finished ? gc_cycles : gc_timeouts).fetch_add(1, std::memory_order_relaxed);
     return 1;
@@ -235,12 +243,13 @@ void ReleaseRef32(u64 object) {
 }
 void SpinLock(u64 word) {
     std::atomic_ref<u32> lock(*reinterpret_cast<u32*>(word));
+    Core::Trims::LockWait wait{Core::Trims::Place::Scripts};
     for (;;) {
         u32 expected = 0;
         if (lock.compare_exchange_strong(expected, 1)) {
             return;
         }
-        std::this_thread::sleep_for(std::chrono::microseconds(100));
+        wait.Step();
     }
 }
 void SpinUnlock(u64 word) {

@@ -13,6 +13,7 @@
 #include "arico/diag/native_timeline.h"
 #include "arico/diag/native_test_delay.h"
 #include "arico/systems/native_physics_trico.h"
+#include "arico/frame/native_frame.h"
 #include "arico/frame/native_zpass_gen.h"
 #include "arico/binding/game_image.h"
 #include "arico/systems/job_entries.h"
@@ -230,6 +231,10 @@ u64 PS4_SYSV_ABI WaitRenderChain(Core::GuestHooks::MidContext* c) {
     // (ps4render pinned to core 0, workers 0-3 share cores 0-3); no data is guarded. The wait returns at once (continues at the lone `ret` at RenderWaitReturn).
     return Binding::InGame(At::RenderWaitReturn);
 }
+/// Mid hook at the entry of the scheduler's enqueue (scheduler, job): with our own workers the job goes to them, not on the game's rings
+u64 PS4_SYSV_ABI JobEnqueue(Core::GuestHooks::MidContext* c) {
+    return NativeFrame::PostJob(c->rdi, c->rsi) ? Binding::InGame(At::JobQueuedReturn) : 0;
+}
 u64 PS4_SYSV_ABI K2RegisterB(u64, u64, u64, u64, u64, u64, u64) {
     Guarded([&]() -> u64 { LockList::Registered(); return 0; });
     return 0;
@@ -248,6 +253,9 @@ void JobCallbackDone(u64 job) {
 u64 FindJobHandler(const std::string& name) {
     if (name == "sr2_trico_anim_post") {
         return reinterpret_cast<u64>(&Sr2TricoAnimPost);
+    }
+    if (name == "job_enqueue") {
+        return reinterpret_cast<u64>(&JobEnqueue);
     }
     if (name == "k2_register_b") {
         return reinterpret_cast<u64>(&K2RegisterB);

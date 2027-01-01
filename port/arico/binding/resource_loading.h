@@ -7,6 +7,7 @@
 
 #include "base/types.h"
 #include "arico/binding/game_array.h"
+#include "arico/binding/recursive_lock.h"
 
 namespace Core::Binding {
 
@@ -53,6 +54,26 @@ static_assert(offsetof(ResourceManager, loaded_hook) == 0x118);
 static_assert(offsetof(ResourceManager, loaded_hook_value) == 0x120);
 static_assert(offsetof(ResourceManager, all_loaded_callback) == 0x128);
 static_assert(offsetof(ResourceManager, all_loaded_value) == 0x130);
+
+/// the objects of one kind of resource in chains; the materials are walked through it
+struct ResourceTable {
+    u8 unused_000[0x60];
+    u64 chain_heads; ///< address of chain_count ResourceTableLink addresses
+    u32 chain_count;
+    u8 unused_06c[0x24];
+    RecursiveLock lock; ///< held while the chains are walked
+};
+static_assert(offsetof(ResourceTable, chain_heads) == 0x60);
+static_assert(offsetof(ResourceTable, chain_count) == 0x68);
+static_assert(offsetof(ResourceTable, lock) == 0x90);
+
+struct ResourceTableLink {
+    u8 unused_000[0x8];
+    u64 object; ///< address of the CountedObject
+    u64 next; ///< address of the next ResourceTableLink
+};
+static_assert(offsetof(ResourceTableLink, object) == 0x8);
+static_assert(offsetof(ResourceTableLink, next) == 0x10);
 
 /// a ring of requests for one loader thread
 struct RequestQueue {

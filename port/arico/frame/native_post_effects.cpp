@@ -26,6 +26,7 @@
 #include "arico/binding/volume_list.h"
 #include "arico/diag/switch_reader.h"
 #include "platform/native_intrin.h"
+#include "arico/diag/trims.h"
 
 #include <algorithm>
 #include <array>
@@ -51,6 +52,7 @@
 #include "arico/binding/object_functions.h"
 #include "arico/frame/native_post_effects.h"
 #include "arico/frame/native_scene_cull.h"
+#include "platform/settings/tlg_settings.h"
 
 namespace Core::NativePostEffects {
 using namespace Core::Binding;
@@ -197,8 +199,9 @@ bool VerifyOn(const char* what) {
 /// The engine's spin lock of a pass object (32-bit word, 0 free / 1 held).
 void Lock(u64 word) {
     auto lock = std::atomic_ref<u32>(*reinterpret_cast<u32*>(word));
+    Core::Trims::LockWait wait{Core::Trims::Place::PostEffects};
     for (u32 expected = 0; !lock.compare_exchange_strong(expected, 1); expected = 0) {
-        std::this_thread::sleep_for(std::chrono::microseconds(100));
+        wait.Step();
     }
 }
 void Unlock(u64 word) {
@@ -1695,8 +1698,11 @@ void TileSetupOurs(u64 t, u32 w, u32 h, u32 flags) {
     const u64 v = CallA(At::OperatorNew, u64{sizeof(OcclusionHistory)});
     std::memset(reinterpret_cast<void*>(v + offsetof(OcclusionHistory, is_clean)), 0, offsetof(OcclusionHistory, constant_buffer) + sizeof(u64) - offsetof(OcclusionHistory, is_clean));
     W<u64>(t + offsetof(TileTargets, occlusion_history), v);
-    W<u32>(v, 0x80);
-    W<u32>(v + offsetof(OcclusionHistory, height), 0x48);
+    // The fog's cells across the view, 128 x 72 as the game has them at every resolution; the setting fog_detail below 100 halves both. The program takes the numbers from its
+    // constants (0x01eeaff0 below); the 128 steps in depth are fixed in it
+    const bool half_fog = TlgSettings::Get().fog_detail.load(std::memory_order_relaxed) < 100;
+    W<u32>(v, half_fog ? 0x40 : 0x80);
+    W<u32>(v + offsetof(OcclusionHistory, height), half_fog ? 0x24 : 0x48);
     W<u32>(v + offsetof(OcclusionHistory, depth), 0x80);
     const u32 disp = R<u32>(Global(At::DisplaySize));
     const u64 block = CallA(At::NewArray, OcclusionHistoryBytes);

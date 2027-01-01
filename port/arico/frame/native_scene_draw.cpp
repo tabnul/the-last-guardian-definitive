@@ -2,9 +2,11 @@
 // The scene-to-frame snapshot (SceneDraw) done by our code. Written from the engine's code as it stands in the game program (asm
 // and decompile side by side, float order traced from the asm; no decompiler output copied).
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -32,6 +34,7 @@
 #include "arico/binding/frame_data.h"
 #include "arico/binding/frame_functions.h"
 #include "arico/binding/frame_stack.h"
+#include "arico/binding/game_function_tables.h"
 #include "arico/binding/game_app.h"
 #include "arico/binding/game_array.h"
 #include "arico/binding/gpu_buffers.h"
@@ -63,6 +66,11 @@
 #include "arico/frame/native_render_scene.h"
 #include "arico/diag/native_test_delay.h"
 #include "arico/systems/native_frame_rates.h"
+#include "arico/diag/trims.h"
+#include "arico/systems/native_game_time.h"
+#include "arico/systems/new_engine/engine.h"
+#include "arico/systems/new_engine/workers.h"
+#include "platform/vkb_precise_wait.h"
 
 namespace Core::NativeSceneDraw {
 using namespace Core::Binding;
@@ -78,6 +86,11 @@ u64 AlignUp16(u64 x) {
 void AddLight(u64 v, u64 l);
 void BatchCall(u64 fd, u64 list, u64 obj, u64 mask, float dist);
 void BatchConstants(u64 fd, u64 obj, u64 v, u64 head, bool near);
+namespace SceneBatches {
+void Begin();
+void Flush(u64 fd);
+void End(u64 fd);
+} // namespace SceneBatches
 void AddViewChecked(u64 fd, u64 cam, u64 v, u32 flags);
 /// A view record (level 2; the engine's is AddSceneView).
 void ViewCall(u64 fd, u64 cam, u64 v, u32 flags) {
@@ -490,6 +503,7 @@ void MainView(u64 fd, u64 scene, u64 p, u64 main) {
                 BatchCall(fd, l, R<u64>(list + sizeof(DrawListEntry) * k), 0, R<float>(list + sizeof(DrawListEntry) * k + offsetof(DrawListEntry, distance)));
             }
         }
+        SceneBatches::Flush(fd); // (what follows adds to the same lists)
         if (R<u32>(scene + offsetof(Scene, lists.probe_objects.count)) != 0) {
             W<u64>(R<u64>(fd + offsetof(FrameData, current_view)) + offsetof(RenderView, extra_lighting), R<u64>(R<u64>(scene + offsetof(Scene, lists.probe_objects.data))));
         }
@@ -562,6 +576,7 @@ void MainView(u64 fd, u64 scene, u64 p, u64 main) {
                 const u64 item = R<u64>(R<u64>(scene + offsetof(Scene, lists.batch_items.data)) + 8ull * i);
                 BatchCall(fd, R<u32>(item + offsetof(DrawItem, category)), item, 0, 0.f);
             }
+            SceneBatches::Flush(fd);
         }
         const u64 t = R<u64>(fd + offsetof(FrameData, view_values));
         alignas(16) u32 probe_block[8] = {}; // the engine's slot (rsp + 0x340) has room after the count
@@ -1774,7 +1789,7 @@ void FreeLocalArray(LocalArray& a) {
     }
 }
 // ===== level 2: BuildBatches (BuildBatchesReturn) =====
-std::atomic<u64> batch_runs{0}, batch_heads{0}, batch_objects{0};
+Core::Trims::Tally batch_runs{0}, batch_heads{0}, batch_objects{0};
 /// One more element in an engine array (data + 0, count + 8, capacity + 0xc, allocator + 0x10): grown by (count / 2 + 1, at most
 /// `step_max`) when full (blocks aligned `align`, the block's allocator from its header word - 0xe). Returns the data; `index` = old count.
 u64 GrowN(u64 array_at, u32 elem, u32 align, u32 step_max, u32& index) {
@@ -1827,7 +1842,7 @@ void InsertAt(u64 array_at, u32 elem, u32 step_max, u32 pos, u64 value) {
         W<u32>(at, static_cast<u32>(value));
     }
 }
-std::atomic<u64> constants_ours{0}, constants_engine{0};
+Core::Trims::Tally constants_ours{0}, constants_engine{0};
 float rsqrt(float x) {
     return _mm_cvtss_f32(_mm_rsqrt_ss(_mm_set_ss(x)));
 }
@@ -1941,6 +1956,21 @@ void ObjectConstants(u64 s, u64 m, u64 v, bool near) {
     }
 }
 
+/// Where SceneDraw's time goes, in cycles (TLG_NE_STEP_TIME=1; the task's thread only): scene_draw.split of /stats
+enum class Part : u32 { WaitFrame, Reset, Head, PlainViews, MainViews, Tail, Batches, Body, Constants, Count };
+constexpr const char* PartNames[] = {"wait_for_the_frame_data", "reset", "head", "plain_views", "main_views", "tail", "batches", "batches_without_ring_copy", "of_it_constants"};
+std::array<std::atomic<u64>, static_cast<size_t>(Part::Count)> split{};
+struct Timed {
+    explicit Timed(Part p) : part(p), from(Core::NewEngine::TimesSteps() ? __rdtsc() : 0) {}
+    ~Timed() {
+        if (from != 0) {
+            auto& c = split[static_cast<size_t>(part)];
+            c.store(c.load(std::memory_order_relaxed) + (__rdtsc() - from), std::memory_order_relaxed);
+        }
+    }
+    Part part;
+    u64 from;
+};
 /// Extra frames: the usual-object blocks of a tick (by frame data), for RefillObjects
 struct ObjectLog {
     u64 s, v;
@@ -2242,8 +2272,8 @@ void BuildBatches(u64 fd, u32 list, u64 obj, u32 mask, float dist) {
                             if (k == 4) {
                                 sorted = 1;
                             }
-                            const u32 key = R<u32>(R<u64>(g0 + offsetof(InstanceRecord, material)) + offsetof(Material, sort_key));
                             grec = g0 + sizeof(InstanceRecord) * nth;
+                            const u32 key = R<u32>(R<u64>(g0 + offsetof(InstanceRecord, material)) + offsetof(Material, sort_key));
                             const u64 keys = v + offsetof(RenderView, sort_keys) + sizeof(GameArray) * sorted, heads = v + offsetof(RenderView, sorted_batches) + sizeof(GameArray) * sorted;
                             const u32 kn = R<u32>(keys + offsetof(GameArray, count));
                             u32 pos = 0;
@@ -2265,7 +2295,10 @@ void BuildBatches(u64 fd, u32 list, u64 obj, u32 mask, float dist) {
                             PushPtr(special ? v + offsetof(RenderView, extra_vertex_batches) : (dist >= 200.0f ? v + offsetof(RenderView, far_batches) : v + offsetof(RenderView, near_batches)), head);
                         }
                     }
-                    BatchConstants(fd, obj, R<u64>(fd + offsetof(FrameData, current_view)), head, static_cast<s32>(list) < 0xd);
+                    {
+                        const Timed timed{Part::Constants};
+                        BatchConstants(fd, obj, R<u64>(fd + offsetof(FrameData, current_view)), head, static_cast<s32>(list) < 0xd);
+                    }
                     W<u64>(head + offsetof(BatchHead, mesh_buffer), model);
                     u32 shade = 0;
                     if (R<u32>(obj + offsetof(DrawItem, draw_kind)) == 1) {
@@ -2491,14 +2524,20 @@ void BuildBatchesChecked(u64 fd, u32 list, u64 obj, u32 mask, float dist) {
 }
 void BatchBody(void* p) {
     const BatchArgs& a = *static_cast<const BatchArgs*>(p);
+    const Timed timed{Part::Body};
     if (BatchVerify()) {
         BuildBatchesChecked(a.fd, a.list, a.obj, a.mask, a.dist);
     } else {
         BuildBatches(a.fd, a.list, a.obj, a.mask, a.dist);
     }
 }
+#include "arico/systems/new_engine/scene_batches.inc"
 void BatchCall(u64 fd, u64 list, u64 obj, u64 mask, float dist) {
+    if (SceneBatches::Collect(fd, static_cast<u32>(list), obj, static_cast<u32>(mask), dist)) {
+        return;
+    }
     BatchArgs a{fd, obj, static_cast<u32>(list), static_cast<u32>(mask), dist};
+    const Timed timed{Part::Batches};
     Core::NativeDraw::SlotRingAround(fd, &BatchBody, &a);
 }
 /// The engine's angle wrap into (-pi, pi]: -2 pi when above pi, + 2 pi added back when below -pi (in that order).
@@ -3300,6 +3339,7 @@ namespace {
 /// three ticked registries, the wind receivers near the camera and their motion, the wind field, then the cascades (CollectPrimitives), the
 /// shadow setup (ShadowSetup), the frame's job list (PrepareDynamicBuffers) and the scene's added / removed lists; the scene lock is released last.
 void SceneTail(u64 fd, u64 scene, u64 main) {
+    const Timed timed{Part::Tail};
     const float dt = R<float>(R<u64>(Global(At::App)) + offsetof(GameApp, scaled_step));
     LocalArray spawners = NewLocalArray(), ticked = NewLocalArray(), gathered = NewLocalArray();
     CallA(At::WindBegin);
@@ -3479,7 +3519,9 @@ void SceneSnapshot(u64 scene, u64 fd) {
     }
     W<u32>(fd + offsetof(FrameData, frame_step), R<u32>(scene + offsetof(Scene, lists.frame_step)));
     // the plain views (+ 0x1bb38 chain)
+    SceneBatches::Begin();
     for (u64 p = R<u64>(scene + offsetof(Scene, first_light_view)); p != 0; p = R<u64>(p)) {
+        const Timed timed{Part::PlainViews};
         views.fetch_add(1, std::memory_order_relaxed);
         ViewCall(fd, R<u64>(p + offsetof(CullView, render_target)), R<u64>(p + offsetof(CullView, camera)), R<u32>(p + offsetof(CullView, view_flags)) | 4);
         W<u8>(R<u64>(fd + offsetof(FrameData, current_view)) + offsetof(RenderView, kept_shadow_slot), R<u8>(p + offsetof(CullView, kept_shadow_slot)));
@@ -3494,10 +3536,16 @@ void SceneSnapshot(u64 scene, u64 fd) {
         W<u64>(fd + offsetof(FrameData, current_view), 0);
         W<u64>(fd + offsetof(FrameData, outer_view), 0);
     }
+    {
+        const Timed timed{Part::PlainViews};
+        SceneBatches::Flush(fd);
+    }
     for (u64 p = main; p != 0; p = R<u64>(p)) {
+        const Timed timed{Part::MainViews};
         main_views.fetch_add(1, std::memory_order_relaxed);
         MainView(fd, scene, p, main);
     }
+    SceneBatches::End(fd);
     SceneTail(fd, scene, main);
 }
 } // namespace
@@ -3549,6 +3597,54 @@ void RestoreObjects(std::vector<SavedBlock>& saved) {
     saved.clear();
 }
 
+std::atomic<u64> frame_waits_napped{0}, frame_naps{0};
+/// A task's wait for the render thread's word in the frame data (TLG_WAIT_NAP). The word is written by the game's own render thread, with no hook of ours at the store, so nobody can wake
+/// a sleeper, and a nap ends up to half a millisecond late: at full speed that cost 3 % of the pictures. So it only naps while the end is not near: the
+/// shortest of the last waits at this place says when that is. At a fixed 30 FPS a wait of 27 ms sleeps nearly all of it; at full speed the waits are short and it stays awake.
+struct WaitPlace {
+    std::array<u32, 4> last_us{}; ///< (one task at a time)
+    u32 at{};
+};
+constexpr u32 AwakeBefore = 2000; ///< us before the expected end
+template <typename Ready>
+void NapUntil(WaitPlace& place, Ready&& ready, u32 setting) {
+    const auto start = std::chrono::steady_clock::now();
+    const auto waited = [&] { return static_cast<u32>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count()); };
+    const u32 expected = *std::min_element(place.last_us.begin(), place.last_us.end());
+    const u32 nap_until = expected > AwakeBefore ? expected - AwakeBefore : 0;
+    bool napped = false;
+    while (!ready()) {
+        if (setting == 1 ? waited() < nap_until : waited() >= setting) { // (another number: awake for so long, then naps to the end; for tests)
+            napped = true;
+            frame_naps.fetch_add(1, std::memory_order_relaxed);
+            VkbVulkan::Nap();
+            continue;
+        }
+        for (u32 i = 0; i < 32; ++i) {
+            _mm_pause();
+        }
+    }
+    place.last_us[place.at++ & 3] = waited();
+    frame_waits_napped.fetch_add(napped ? 1 : 0, std::memory_order_relaxed);
+}
+/// 0x01d0afa0, whole (RenderFrameTask): the frame data goes to the render thread, and this task ends when that thread has begun with it (state 2 or more)
+u64 PS4_SYSV_ABI FramePost(u64, u64, u64, u64, u64, u64, u64, u64) {
+    const u64 app = R<u64>(Global(At::App));
+    const u64 fd = R<u64>(app + offsetof(GameApp, frame_data) + 8ull * R<u32>(app + offsetof(GameApp, frame_data_index)));
+    W<u32>(fd + offsetof(FrameData, cleared_at_post), 0);
+    CallA(At::FrameDataBeforePost, fd);
+    std::atomic_ref<s32> state(*reinterpret_cast<s32*>(fd + offsetof(FrameData, state)));
+    const auto begun = [&] { return state.load(std::memory_order_acquire) > 1; };
+    if (const u32 nap = Core::TestDelay::WaitNap(); nap != 0) {
+        static WaitPlace place;
+        NapUntil(place, begun, nap);
+    } else {
+        while (!begun()) { // (the game's loop: no pause)
+        }
+    }
+    return R<u64>(R<u64>(Global(At::FinishReturnValue))); // (what the game's own leaves in the register: its stack guard)
+}
+
 u64 PS4_SYSV_ABI SceneDrawTask(u64, u64, u64, u64, u64, u64, u64, u64) {
     task_runs.fetch_add(1, std::memory_order_relaxed);
     const u64 app = R<u64>(Global(At::App));
@@ -3557,15 +3653,24 @@ u64 PS4_SYSV_ABI SceneDrawTask(u64, u64, u64, u64, u64, u64, u64, u64) {
     const u64 fd = R<u64>(app + offsetof(GameApp, frame_data) + 8ull * side);
     std::atomic_ref<u32> state(*reinterpret_cast<u32*>(fd + offsetof(FrameData, state)));
     if (state.load(std::memory_order_acquire) != 0) {
-        while (state.load(std::memory_order_acquire) != 3) {
-            _mm_pause();
+        const Timed timed{Part::WaitFrame};
+        if (const u32 nap = Core::TestDelay::WaitNap(); nap != 0) {
+            static WaitPlace place;
+            NapUntil(place, [&] { return state.load(std::memory_order_acquire) == 3; }, nap);
+        } else {
+            while (state.load(std::memory_order_acquire) != 3) {
+                _mm_pause();
+            }
         }
     }
     state.store(1, std::memory_order_release);
     ObjectLogBegin(fd); // extra frames: this frame data's object blocks are logged again
     Core::NativeRenderScene::SampleObjectListAtSceneDraw(); // decoupling stage 2 census
     Core::NativeRenderScene::PublishObjectIds(side, fd); // decoupling stage 2: this frame's object ids, before the game rebuilds the list
-    CallA(At::SceneDrawTaskBody, fd);
+    {
+        const Timed timed{Part::Reset};
+        CallA(At::SceneDrawTaskBody, fd);
+    }
     const u64 scene = R<u64>(R<u64>(Global(At::App)) + offsetof(GameApp, scene));
     SceneSnapshot(scene, fd);
     Core::TestDelay::XtickPublished(fd); // decoupling stage 2 cross-tick probe: generation fd published
@@ -3575,6 +3680,9 @@ u64 PS4_SYSV_ABI SceneDrawTask(u64, u64, u64, u64, u64, u64, u64, u64) {
 
 u64 FindHandler(const char* name) {
     const std::string_view n{name};
+    if (n == "frame_post") {
+        return reinterpret_cast<u64>(&FramePost);
+    }
     if (n == "scene_draw_task") {
         return reinterpret_cast<u64>(&SceneDrawTask);
     }
@@ -3584,6 +3692,9 @@ u64 FindHandler(const char* name) {
     return 0;
 }
 
+void SetBatchCheck(bool on) {
+    SceneBatches::check.store(on);
+}
 nlohmann::json Report() {
     nlohmann::json diff_at = nlohmann::json::array();
     for (u32 i = 0; i < 0x1f0 / 4; ++i) {
@@ -3597,7 +3708,21 @@ nlohmann::json Report() {
             view_diffs.push_back({i < u32{sizeof(RenderView)} / 4 ? fmt::format("r{:x}", i * 4) : fmt::format("b{:x}", i * 4 - u32{sizeof(RenderView)}), k});
         }
     }
-    return {{"batches", {{"runs", batch_runs.load()}, {"heads", batch_heads.load()}, {"render_objects_made", batch_objects.load()},
+    nlohmann::json split_us;
+    {
+        static const double per_us = [] { // cycles a microsecond
+            const auto t0 = std::chrono::steady_clock::now();
+            const u64 c0 = __rdtsc();
+            while (std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(2)) {
+            }
+            return static_cast<double>(__rdtsc() - c0) / (std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count());
+        }();
+        for (size_t i = 0; i < split.size(); ++i) {
+            split_us[PartNames[i]] = static_cast<double>(split[i].load()) / per_us;
+        }
+    }
+    return {{"frame_waits", {{"napped", frame_waits_napped.load()}, {"naps", frame_naps.load()}}},
+            {"shared_out", SceneBatches::Report()}, {"split_us_sum", split_us}, {"batches", {{"runs", batch_runs.load()}, {"heads", batch_heads.load()}, {"render_objects_made", batch_objects.load()},
                          {"constants_ours", constants_ours.load()}, {"constants_engine", constants_engine.load()},
                          {"verify_runs", batch_verify_runs.load()}, {"verify_diffs", batch_verify_diffs.load()},
                          {"diff_kinds", {batch_diff_kind[0].load(), batch_diff_kind[1].load(), batch_diff_kind[2].load(), batch_diff_kind[3].load(), batch_diff_kind[4].load(), batch_diff_kind[5].load()}}}},

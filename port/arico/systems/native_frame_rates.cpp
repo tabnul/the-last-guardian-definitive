@@ -36,6 +36,8 @@ using namespace Core::Binding;
 using namespace Core::NativeGuest;
 
 namespace {
+/// All the wind groups at once (TLG_WIND_STEP, default on). Live: /test_delay?wind_step=.
+std::atomic<bool> wind_on{Diag::On("TLG_WIND_STEP", true)};
 struct Group {
     const char* name;
     const char* key; ///< in the report
@@ -46,10 +48,11 @@ struct Group {
     std::atomic_flag logged = ATOMIC_FLAG_INIT;
 
     Group(const char* shown, const char* report_key, bool on) : name{shown}, key{report_key}, enabled{on} {}
+    bool wind = false; ///< wind on plants and grass: also off with TLG_WIND_STEP=0 (SetWindStep)
 
     /// This frame's factor; 1 = change nothing
     float Factor() const {
-        return enabled ? NativeGameTime::RateFactor() : 1.0f;
+        return enabled && (!wind || wind_on.load(std::memory_order_relaxed)) ? NativeGameTime::RateFactor() : 1.0f;
     }
     void NoteChange(float f) {
         values.fetch_add(1, std::memory_order_relaxed);
@@ -62,14 +65,17 @@ struct Group {
 
 Group& Plants() {
     static Group g{"plant wind", "plant_wind", Diag::On("TLG_PLANT_WIND_STEP", true)};
+    g.wind = true;
     return g;
 }
 Group& WindSmoothing() {
     static Group g{"wind smoothing", "wind_smoothing", Diag::On("TLG_WIND_SMOOTH_STEP", true)};
+    g.wind = true;
     return g;
 }
 Group& Particles() {
     static Group g{"particles", "particles", Diag::On("TLG_PARTICLE_RATE_STEP", true)};
+    g.wind = true;
     return g;
 }
 Group& Fur() {
@@ -91,6 +97,7 @@ Group& Wetness() {
 }
 Group& Grass() {
     static Group g{"grass", "grass", Diag::On("TLG_GRASS_RATE_STEP", true)};
+    g.wind = true;
     return g;
 }
 Group& EdgeFollow() {
@@ -491,6 +498,11 @@ u64 PS4_SYSV_ABI BoyTurn(GuestHooks::MidContext* context) {
 }
 } // namespace
 
+void SetWindStep(bool on) {
+    wind_on.store(on, std::memory_order_relaxed);
+    std::printf("Frame counts: wind on plants and grass %s\n", on ? "corrected" : "as the game's");
+    Report();
+}
 float GustShare(float share) {
     return ForFrame(WindSmoothing(), Rate::Share, share);
 }

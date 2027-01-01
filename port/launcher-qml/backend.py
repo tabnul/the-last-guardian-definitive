@@ -54,6 +54,8 @@ QUALITY = [
     ("high", "High", dict(QUALITY_DEFAULTS)),
     ("ultra", "Ultra", {**QUALITY_DEFAULTS, "shadow_scale": 2}),
 ]
+# Engine mode (tlg.ini engine_preset, read at the start): how the engine spreads its work, never the look. Automatic: by the graphics card in use
+ENGINE_MODES = [("auto", "Automatic"), ("dedicated", "Dedicated card"), ("integrated", "Integrated graphics")]
 # Two of them also have their own row (Advanced settings): key -> [(value, label), ...]. Changing one may turn the quality to Custom
 QUALITY_ROWS = {
     "shadow_scale": [("0", "Low (1024)"), ("1", "Medium (2048)"), ("2", "High (4096)")],
@@ -89,9 +91,7 @@ class Launcher(QObject):
         self._custom_size = False  # Resolution is on Custom (public issue 234)
         self._revision = 0        # bumped when the resolution or the anti-aliasing changes (the upscaling row reads both)
         self._art_lock = threading.Lock()
-        self.refresh_status()
-        self.load_art()
-        threading.Thread(target=self._check_running, daemon=True).start()
+        threading.Thread(target=self._first_look, daemon=True).start()
 
     # ---------------------------------------------------------------- the game's own pictures (never shipped)
     ART_DIR = tlg_run.config_path().parent / "art"
@@ -206,9 +206,20 @@ class Launcher(QObject):
     def _set_busy(self, on):
         self._busy = on; self.busyChanged.emit()
 
-    def _check_running(self):
-        if tlg_run.game_running():
+    def _first_look(self):
+        """Is the game running already? Asked before anything reads the game folder: a .zar is read by the game's own program, and Windows'
+        process list does not tell the two apart, so the wait keeps to the processes seen now. While they run Play stays off; when they
+        have ended the launcher is as if just opened."""
+        running = tlg_run.game_pids()
+        if running:
             self._set_busy(True); self._set_status("The game is already running")
+        self.load_art()
+        if not running:
+            self.refresh_status()
+            return
+        while running & tlg_run.game_pids():
+            time.sleep(2)
+        self._set_busy(False); self.refresh_status()
 
     def refresh_status(self):
         """Checks the game folder in the background (game_check: missing files, the update, cut-off archives, the version,
@@ -386,6 +397,9 @@ class Launcher(QObject):
             return tlg_run.ini_int(self._ini(), "rumble", 1) != 0
         if key == "graphics_quality":
             return self._quality()
+        if key == "engine_preset":
+            v = str(self._ini().get("engine_preset", "auto"))
+            return v if v in dict(ENGINE_MODES) else "auto"
         if key in QUALITY_ROWS:
             # the nearest offered value at or below the file's (the game rounds the same way: 3 filters as 2x, 3 shadows as 4096)
             n = tlg_run.ini_int(self._ini(), key, QUALITY_DEFAULTS[key])
@@ -420,6 +434,10 @@ class Launcher(QObject):
         if key == "hdr":
             path = tlg_run.user_dir() / "tlg.ini"; path.parent.mkdir(parents=True, exist_ok=True)
             tlg_run.update_ini(path, {"hdr": 1 if val else 0})
+            return
+        if key == "engine_preset":
+            path = tlg_run.user_dir() / "tlg.ini"; path.parent.mkdir(parents=True, exist_ok=True)
+            tlg_run.update_ini(path, {"engine_preset": val if val in dict(ENGINE_MODES) else "auto"})
             return
         if key == "rumble":
             path = tlg_run.user_dir() / "tlg.ini"; path.parent.mkdir(parents=True, exist_ok=True)
@@ -502,6 +520,7 @@ class Launcher(QObject):
             if self._ini().get("nvidia_reflex_supported") == "0":
                 return [[value, name, False, "the game found no NVIDIA Reflex on this graphics card or driver"] for value, name in NVIDIA_REFLEX]
             return [list(x) for x in NVIDIA_REFLEX]
+        if key == "engine_preset": return [list(x) for x in ENGINE_MODES]
         if key == "graphics_quality":
             rows = [[value, name] for value, name, _w in QUALITY]
             return rows + [["custom", "Custom"]] if self._quality() == "custom" else rows

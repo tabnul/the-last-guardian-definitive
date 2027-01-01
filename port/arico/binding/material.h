@@ -13,7 +13,7 @@ namespace Core::Binding {
 struct Material {
     u8 unused_000[0x18];
     u64 kind;
-    u8 unused_020[0x4];
+    u32 changed; ///< not 0: the game's refresh has work to do on it
     u32 key_words[2]; ///< only read to see whether the material changed, like the two of VariantKeyObject
     u8 unused_02c[0xc];
     u64 render_object; ///< address of its RenderObject; 0 until first use
@@ -32,7 +32,8 @@ struct Material {
     u32 material_kind; ///< 1 to 4
     u32 sort_key;
     u32 key_word_164; ///< only read to see whether the material changed
-    u8 unused_168[0x8];
+    u32 refreshed; ///< 0 until the game's first refresh of it
+    u32 list_index; ///< place in the game's list of materials, ~0 = not in it yet
     u32 texture_stages; ///< bit 0: pixel shader, bit 1: vertex shader
     u8 unused_174[0x4];
     u64 matrix_rows; ///< address of rows of 0x10 bytes
@@ -50,6 +51,9 @@ struct Material {
 };
 static_assert(offsetof(Material, kind) == 0x18);
 static_assert(offsetof(Material, key_words) == 0x24);
+static_assert(offsetof(Material, changed) == 0x20);
+static_assert(offsetof(Material, refreshed) == 0x168);
+static_assert(offsetof(Material, list_index) == 0x16c);
 static_assert(offsetof(Material, render_object) == 0x38);
 static_assert(offsetof(Material, variant_key_object) == 0x48);
 static_assert(offsetof(Material, colour) == 0x98);
@@ -154,9 +158,12 @@ static_assert(sizeof(RenderObjectBlock) == 0xb0);
 
 /// What a material with a second set of light constants has beside itself.
 struct MaterialSecondPart {
-    u8 unused_000[0x58];
-    u64 in_use; ///< not 0: the second constants are written too
+    u8 unused_000[0x20];
+    u32 changed; ///< like Material::changed, looked at with it
+    u8 unused_024[0x34];
+    u64 in_use; ///< not 0: the second constants are written too; it is the address of one more record with a `changed`
 };
+static_assert(offsetof(MaterialSecondPart, changed) == 0x20);
 static_assert(offsetof(MaterialSecondPart, in_use) == 0x58);
 static_assert(offsetof(Material, second_part) == 0x40);
 

@@ -64,6 +64,16 @@ bool BufferHasDeviceCopy(u64 address, u64 size) {
     return Core::Device::Buffers::HasCopy({address, size});
 }
 
+std::string DescribeHandle(u64 handle) {
+    Core::Device::Images::Facts image;
+    if (handle == 0 || !Core::Device::Images::OfHandle(vk::Image{reinterpret_cast<VkImage>(handle)}, image)) {
+        return "other";
+    }
+    const auto& [made, format, shape, stencil] = image.texture;
+    return fmt::format("image {} {}x{}x{} mips {} layers {} {}{}", image.id.value, shape.width, shape.height, shape.depth, shape.mips, shape.layers, vk::to_string(format),
+                       shape.depth_target ? " depth" : "");
+}
+
 std::string DescribeView(u64 view_id) {
     return Core::Device::Images::Describe({view_id});
 }

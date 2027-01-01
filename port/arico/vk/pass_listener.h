@@ -38,6 +38,7 @@ struct PassContext {
 struct DispatchNotes {
     std::array<float, 2> jitter{}; ///< the sub-pixel shift this frame's scene was drawn with
     bool camera_cut{};
+    bool more_work{}; ///< a listener records work of its own in front of this dispatch, with memory the dispatch does not have in its own list: the lanes on the card must know
     std::shared_ptr<const void> fg_camera; ///< the frame's camera for frame generation: the type is the feature's own, the dispatch keeps it alive
 };
 
@@ -67,7 +68,8 @@ struct PassListener {
 
     /// The game makes a dispatch: the place to note, once per frame and in the game's order, what OnBeforeDispatch needs later
     virtual void OnQueueDispatch([[maybe_unused]] u64 cs_hash, DispatchNotes&) {}
-    /// The dispatch is about to be recorded: outside a render pass, before the barriers for what it reads. So a listener may still write that.
+    /// The dispatch is about to be recorded: outside a render pass, before the barriers for what it reads. So a listener may still write that. It records only when it set
+    /// `more_work` as the game made the dispatch.
     virtual void OnBeforeDispatch(vk::CommandBuffer, [[maybe_unused]] u64 cs_hash, const DispatchNotes&) {}
 };
 

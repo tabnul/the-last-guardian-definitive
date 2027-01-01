@@ -80,7 +80,7 @@ void tlggpu_set_wait_hooks(TlgGpuWaitBegin begin, TlgGpuWaitEnd end);
 /* The game's kernel semaphores (src/runtime_sema.c): the GPU library signals one as the game's own signal call does
  * (VKB: a backend wait that holds a game worker keeps the game's job scheduler awake, issue 78). */
 /* K4 hand-off test (native_test_delay.cpp, /test_delay?sema_spin=us): the semaphores' meters (TSC cycles) and their spin-before-sleep setting */
-void tlggpu_set_sema_test(void (*meters)(uint64_t *out, int n), volatile uint64_t *spin_cycles);
+void tlggpu_set_sema_test(void (*meters)(uint64_t *out, int n), volatile uint64_t *settings); /* settings: src/runtime.h, RUNTIME_WAIT_* */
 /* The game executable's address range, so diagnostics print guest offsets. */
 void tlggpu_set_guest_image(uintptr_t base, uint64_t size);
 /* Called when tlggpu_install_hooks (arico/binding/game_start.h) says this is not a game the engine knows: tells the player and
