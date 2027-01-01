@@ -37,6 +37,8 @@
     "launcher.flag_reinit_lock_hint": "이슈 #19의 로딩 충돌 수정입니다. 테스트 스위치: 끄면 수정 전 동작입니다.",
     "launcher.flag_sema_fast": "게임 스레드 간 더 빠른 신호",
     "launcher.flag_sema_fast_hint": "issue #41 수정: 게임 스레드끼리 서로 기다리는 시간이 줄어 FPS가 몇 퍼센트 오릅니다. 느린 CPU일수록 효과가 큽니다. 기본값 켜짐.",
+    "launcher.flag_new_engine": "스피드 엔진",
+    "launcher.flag_new_engine_hint": "FPS 향상: 게임의 작업을 프로세서 코어에 더 잘 나눕니다. 문제를 찾을 때만 끄세요. 끄면 게임 본래의 방식으로 실행됩니다. 기본값 켜짐.",
     "launcher.flag_vk_validation": "Vulkan 검증",
     "launcher.flag_vk_validation_hint": "모든 그래픽 호출을 검사합니다. 매우 느리며 Vulkan SDK가 설치된 경우에만 작동합니다. 개발자용입니다.",
     "launcher.flags_game": "테스트",

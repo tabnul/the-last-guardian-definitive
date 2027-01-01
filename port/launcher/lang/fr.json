@@ -37,6 +37,8 @@
     "launcher.flag_reinit_lock_hint": "Correctif du plantage au chargement de l’issue #19. Option de test : désactivé = comportement sans le correctif.",
     "launcher.flag_sema_fast": "Signaux plus rapides entre threads du jeu",
     "launcher.flag_sema_fast_hint": "Correctif de l'issue #41 : les threads du jeu s'attendent moins les uns les autres, quelques pour cent de FPS en plus, surtout sur les processeurs plus lents. Activé par défaut.",
+    "launcher.flag_new_engine": "Moteur de vitesse",
+    "launcher.flag_new_engine_hint": "Plus de FPS : le travail du jeu est mieux réparti entre les cœurs du processeur. À désactiver seulement pour chercher un défaut : le jeu fonctionne alors à sa manière d'origine. Activé par défaut.",
     "launcher.flag_vk_validation": "Validation Vulkan",
     "launcher.flag_vk_validation_hint": "Vérifie chaque appel graphique. Très lent, et ne fonctionne qu’avec le Vulkan SDK installé. Pour les développeurs.",
     "launcher.flags_game": "Tests",

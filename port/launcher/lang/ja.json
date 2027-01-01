@@ -37,6 +37,8 @@
     "launcher.flag_reinit_lock_hint": "issue #19 のロード時クラッシュの修正です。テスト用スイッチ:オフは修正なしの動作です。",
     "launcher.flag_sema_fast": "ゲームスレッド間の高速なシグナル",
     "launcher.flag_sema_fast_hint": "issue #41 の修正：ゲームのスレッド同士の待ち時間が減り、FPS が数パーセント向上します。遅い CPU ほど効果があります。デフォルトはオン。",
+    "launcher.flag_new_engine": "スピードエンジン",
+    "launcher.flag_new_engine_hint": "FPS が向上します：ゲームの処理を CPU コアにより効率よく振り分けます。不具合を調べるときだけオフにしてください。オフではゲーム本来の方法で動作します。デフォルトはオン。",
     "launcher.flag_vk_validation": "Vulkan 検証",
     "launcher.flag_vk_validation_hint": "すべてのグラフィック呼び出しを検査します。非常に遅く、Vulkan SDK がインストールされている場合のみ動作します。開発者向けです。",
     "launcher.flags_game": "テスト",

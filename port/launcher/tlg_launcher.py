@@ -111,6 +111,9 @@ TEXT = {
                            "'Workers sleep while blocked'."),
     'flag_sema_fast': 'Faster game thread signals',
     'flag_sema_fast_hint': "Fix for issue #41: the game's threads wait less for each other, a few percent more FPS, most on slower CPUs. On by default.",
+    'flag_new_engine': 'Speed engine',
+    'flag_new_engine_hint': ('More FPS: the work of the game is spread better over the processor cores. Turn it off only to find '
+                             'a fault: the game then runs its own way. On by default.'),
     'flag_vk_validation': 'Vulkan validation',
     'flag_vk_validation_hint': 'Checks every graphics call. Very slow, and only works with the Vulkan SDK installed. For developers.',
     'home_soundtrack': 'Soundtrack',

@@ -37,6 +37,8 @@
     "launcher.flag_reinit_lock_hint": "Sorun #19'daki yükleme çökmesi için düzeltme. Test anahtarı: kapalı, düzeltme olmadan davranıştır.",
     "launcher.flag_sema_fast": "Oyun iş parçacıkları arasında daha hızlı sinyaller",
     "launcher.flag_sema_fast_hint": "Issue #41 düzeltmesi: oyunun iş parçacıkları birbirini daha az bekler, yüzde birkaç daha fazla FPS, en çok yavaş işlemcilerde. Varsayılan olarak açık.",
+    "launcher.flag_new_engine": "Hız motoru",
+    "launcher.flag_new_engine_hint": "Daha fazla FPS: oyunun işi işlemci çekirdeklerine daha iyi dağıtılır. Yalnızca bir hata ararken kapatın: o zaman oyun kendi özgün yöntemiyle çalışır. Varsayılan olarak açık.",
     "launcher.flag_vk_validation": "Vulkan doğrulaması",
     "launcher.flag_vk_validation_hint": "Her grafik çağrısını denetler. Çok yavaştır ve yalnızca Vulkan SDK kuruluyken çalışır. Geliştiriciler için.",
     "launcher.flags_game": "Testler",

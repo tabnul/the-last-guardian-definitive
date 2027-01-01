@@ -37,6 +37,8 @@
     "launcher.flag_reinit_lock_hint": "Poprawka awarii wczytywania ze zgłoszenia #19. Przełącznik testowy: wyłączony = zachowanie bez poprawki.",
     "launcher.flag_sema_fast": "Szybsze sygnały między wątkami gry",
     "launcher.flag_sema_fast_hint": "Poprawka dla issue #41: wątki gry mniej na siebie czekają, kilka procent więcej FPS, najwięcej na wolniejszych procesorach. Domyślnie włączone.",
+    "launcher.flag_new_engine": "Silnik szybkości",
+    "launcher.flag_new_engine_hint": "Więcej FPS: praca gry jest lepiej rozdzielana między rdzenie procesora. Wyłączaj tylko po to, by znaleźć błąd: gra działa wtedy na swój pierwotny sposób. Domyślnie włączone.",
     "launcher.flag_vk_validation": "Walidacja Vulkan",
     "launcher.flag_vk_validation_hint": "Sprawdza każde wywołanie grafiki. Bardzo wolne i działa tylko z zainstalowanym Vulkan SDK. Dla programistów.",
     "launcher.flags_game": "Testy",

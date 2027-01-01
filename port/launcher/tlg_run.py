@@ -208,6 +208,7 @@ DEBUG_FLAGS = (
     ('flag_bind_guard', 'TLG_BIND_GUARD', None, '0', True),            # load crash family (10-28)
     ('flag_reinit_lock', 'TLG_REINIT_LOCK', None, '0', True),          # #19
     ('flag_sema_fast', 'TLG_SEMA_FAST', None, '0', True),            # #41 (@thearturord)
+    ('flag_new_engine', 'TLG_NEW_ENGINE', None, '0', True),          # @thearturord: arico/systems/new_engine
     ('flag_vk_validation', 'TLG_VK_VALIDATION', '1', None, False),     # needs the Vulkan SDK layer
     ('game_trophy_test', 'TLG_TROPHY_TEST', 'next', None, False),     # #60: unlock one trophy after 20 s
     # Steam Deck pair (from @thearturord's Bazzite iGPU work): the Steam Deck entries tick both
