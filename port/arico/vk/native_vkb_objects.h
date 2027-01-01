@@ -36,6 +36,8 @@ void ObjectsTick();
 
 /// What a view and a sampler object are (image size, formats, mips; the sampler's engine description)
 std::string DescribeView(u64 view_id);
+/// What an image of ours is, by its Vulkan handle (tools)
+std::string DescribeHandle(u64 handle);
 
 /// Issue 82: moves whenever a view or an image goes or an image's layout is set back; while it stays, an AttachmentFor answer for the same view id and format stays
 [[nodiscard]] u64 ViewEpoch();

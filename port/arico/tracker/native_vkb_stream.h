@@ -13,6 +13,7 @@
 #include <nlohmann/json_fwd.hpp>
 #include "base/types.h"
 #include "arico/device/frame_stream.h"
+#include "arico/device/job_queue.h"
 #include "arico/vk/vk_common.h"
 
 namespace Core::Vk {
@@ -22,10 +23,6 @@ class Context;
 /// V3b of the engine-to-Vulkan backend: the frame's command stream. The engine's work calls record into one command buffer (in the order the game makes them); a graphics submit
 /// submits it to the graphics queue with the next value of our timeline. What must wait for the GPU (the queue's fences and interrupts, the flip) runs on the submitting thread
 /// once the timeline has passed the frame's value.
-namespace Core::Vkb {
-/// Issue 74: the game queue of the jobs this thread makes now (native_vkb.h: QueueScope)
-[[nodiscard]] u8 CurrentQueue();
-} // namespace Core::Vkb
 
 namespace Core::Vkb::Stream {
 
@@ -46,6 +43,18 @@ struct Transition {
     vk::ImageAspectFlags aspect{};
 };
 
+/// V4d: what a command reads or writes, for the barriers: a range of a buffer, or a whole image (by handle)
+struct Use {
+    u64 handle{};
+    u64 begin{}, end{};
+    bool write{};
+};
+[[nodiscard]] inline Use BufferUse(vk::Buffer buffer, u64 offset, u64 size, bool write) {
+    return {reinterpret_cast<u64>(static_cast<VkBuffer>(buffer)), offset, size == VK_WHOLE_SIZE ? ~0ull : offset + size, write};
+}
+[[nodiscard]] inline Use ImageUse(vk::Image image, bool write) {
+    return {reinterpret_cast<u64>(static_cast<VkImage>(image)), 0, ~0ull, write};
+}
 /// V4g: the recording thread. An engine call is resolved where it is made (its engine state read, our objects found) into a job; the job's Vulkan commands are recorded on
 /// our recording thread, in the order the jobs were made (the stream lock held, the command buffer begun; a job that is not a draw ends an open pass). An unlocked job (a submit)
 /// runs without the lock and gets no command buffer. `TLG_VKB_RECORDER=0` (or `TLG_VKB_OVERLAP=0`) runs every job at once on the calling thread.
@@ -59,10 +68,12 @@ struct Job {
     s8 query{}; ///< R4a: +1 opens an occlusion query, -1 ends it (our splits never cut a submission inside one; an engine submit inside one carries it on, D4-10)
     u64 query_address{}; ///< D4-10: the query's block (for the continuation in the next submission)
     u32 weight{1}; ///< G2: the jobs it stands for in the submission split (a batch: its draws)
+    bool past_runners{false}; ///< an unlocked job that touches nothing a pass still being prepared needs: it does not wait for the runners (the go for the physics question)
     bool splice{false}; ///< P1 (parallel passes): a Splice placeholder (the resolver waits for its jobs and handles them in its place)
-    /// issue 74: the game queue the job belongs to: the one of the hook it is made in (Core::Vkb::CurrentQueue(); a draw batch: its first draw's). 0xff NoQueue: none.
+    /// issue 74: the game queue the job belongs to: the one of the hook it is made in (Core::Device::CurrentQueue(); a draw batch: its first draw's). 0xff NoQueue: none.
     /// Uploads and unlocked jobs are set to NoQueue where they are enqueued.
-    u8 queue{Core::Vkb::CurrentQueue()};
+    bool late_data{Core::Device::LateDataNow()}; ///< the game may still write what it reads: it waits for the game's submit
+    u8 queue{Core::Device::CurrentQueue()};
     u8 mark{}; ///< issue 74: 0 work; 1 the queue signals a label here, 2 the queue waits for a label here (NoteSignal / NoteWait: no GPU work)
     std::vector<Transition> transitions;
     /// issue 111: buffer copies its Prepare asked for (CopyInStream): recorded in the stream in front of the job
@@ -74,6 +85,19 @@ struct Job {
         u64 bytes{};
     };
     std::vector<Copy> copies_first;
+    /// Two lanes: what its commands read and write, in the state after its Prepare. False: it does not say, so it counts as touching everything
+    virtual bool Says(std::vector<Use>& out) const {
+        out.insert(out.end(), said.begin(), said.end());
+        return says;
+    }
+    /// The hash of the compute program it runs (0: none, or several)
+    [[nodiscard]] virtual u64 Program() const {
+        return 0;
+    }
+    std::vector<Use> said; ///< (a job made with DeferSaid)
+    bool says{false};
+    bool graphics_only{false}; ///< a command no compute queue can run (a copy of depth)
+    u64 writes{}; ///< a copy of CPU-written data: the one buffer or image it writes (question_ways 16384 passes it when physics work does not use that); 0: not said
     std::atomic<Job*> queue_next{nullptr}; ///< The lock-free hand-over queue's link
     u64 census_tag{0}, census_program{0}; ///< decoupling stage 2 owner-2 census (/test_delay?own=1): generation | scene, program
 };
@@ -140,6 +164,9 @@ struct Splice final : Job, Core::Device::PassPlace {
     std::atomic<u32> pushed{0};             ///< jobs appended so far (+ (1 << 31) once closed); the resolver waits on it
     std::atomic<u32> closed{0};
     std::atomic<u32> refs{2}; ///< the resolver and the filling thread: the last one done deletes it
+    bool short_run{false};    ///< a run of compute jobs: the resolver waits for it, it gets no submission of its own (HandToRunner)
+    std::atomic<bool> keep_order{false}; ///< question_ways 16384: the question does not pass it (it holds work of the question's queue, or the heap mover's copies)
+    u64 place{0};             ///< its number in the order of the placeholders (PlaceNow)
     u32 label{0};             ///< census: what the placeholder holds (parallel passes: the view, 15 = a G-buffer chunk), for the wait by label
 };
 /// Issue 130 (2026-11-27): the engine's heap mover (GpuHeap_MoveOneResource / GpuHeap_DropTopMipsOverBudget, on a game worker) copies a resource
@@ -149,13 +176,29 @@ struct Splice final : Job, Core::Device::PassPlace {
 /// the stream when none is open. Nothing waits (a placeholder closing first is skipped).
 bool MoverSinkBegin();
 void MoverSinkEnd(bool begun);
+/// Jobs this thread has queued so far
+u64 ThreadJobs();
 /// Run-ahead placeholders (2026-12-02): a worker pass still being made gets a submission of its own, prepared and recorded by a runner thread, while the
 /// resolver goes on with what follows. AheadSeqNow: on the resolver while a runner prepares, the newest runner's number (0: none); RunnerSeq: on a runner, its
 /// number (0: not a runner). A device copy the resolver makes while runner N prepares is in a later submission than runner N's: runner N does not see it and reads what was there before.
 u64 AheadSeqNow();
 u64 RunnerSeq();
+/// Places in the stream: a placeholder gets a number when it is opened. PlaceNow: the one of the placeholder this thread fills (0: none). NextPlace: a number for "here", behind all that
+/// this thread has queued: a placeholder opened later has a higher one.
+[[nodiscard]] u64 PlaceNow();
+[[nodiscard]] u64 NextPlace();
 /// The engine's thread: a new placeholder, enqueued now (the caller's open batch goes first). The pointer stays valid until Close.
 Splice* OpenSplice();
+/// The same without the hook of SetBeforeEnqueue (work that comes before the caller's open batch of draws)
+Splice* OpenSpliceNoHook(bool keep_order = false);
+/// `call` runs on this thread before its next job goes into the stream, once: what the thread has put aside so far goes first (nullptr: nothing is put aside)
+void CallBeforeNextJob(void (*call)());
+/// Now, if something is put aside
+void RunBeforeNextJob();
+/// The hook of SetBeforeEnqueue without a job: the caller's open batch of draws goes into the stream
+void CloseDrawBatch(Work work);
+/// The upload ring's bytes at `offset` (checks only: slow to read)
+[[nodiscard]] const u8* HostRingAt(u64 offset);
 /// The filling thread: its jobs go into `splice` (nullptr: into the stream again)
 void SinkTo(Splice* splice);
 /// The filling thread, after its last job (its open batch flushed): the resolver may handle the placeholder
@@ -168,6 +211,20 @@ template <class F>
 void Defer(Work work, F&& f) {
     auto job = std::make_unique<FnJob<std::decay_t<F>>>(std::decay_t<F>(std::forward<F>(f)));
     job->work = work;
+    Enqueue(std::move(job));
+}
+/// As Defer, and says what it reads and writes
+template <class F>
+void DeferSaid(Work work, std::vector<Use> uses, F&& f, bool graphics_only = false) {
+    auto job = std::make_unique<FnJob<std::decay_t<F>>>(std::decay_t<F>(std::forward<F>(f)));
+    job->work = work, job->said = std::move(uses), job->says = true, job->graphics_only = graphics_only;
+    Enqueue(std::move(job));
+}
+/// As Defer, for a copy that writes one buffer or image and says which (Job::writes)
+template <class F>
+void DeferCopy(Work work, u64 writes, std::vector<Use> uses, F&& f) {
+    auto job = std::make_unique<FnJob<std::decay_t<F>>>(std::decay_t<F>(std::forward<F>(f)));
+    job->work = work, job->writes = writes, job->said = std::move(uses), job->says = true;
     Enqueue(std::move(job));
 }
 /// Issue 111: a job with its own Prepare (run in stream order on the resolver, R4a; not run with the single recorder or without the recording thread)
@@ -190,9 +247,9 @@ struct FnPrepJob final : Job {
     F f;
 };
 template <class P, class F>
-void DeferPrepared(Work work, P&& prepare, F&& f) {
+void DeferPrepared(Work work, std::vector<Use> uses, P&& prepare, F&& f) {
     auto job = std::make_unique<FnPrepJob<std::decay_t<P>, std::decay_t<F>>>(std::decay_t<P>(std::forward<P>(prepare)), std::decay_t<F>(std::forward<F>(f)));
-    job->work = work;
+    job->work = work, job->says = !uses.empty(), job->said = std::move(uses);
     Enqueue(std::move(job));
 }
 /// R4a: a job that begins (+1) or ends (-1) an occlusion query
@@ -200,7 +257,7 @@ template <class F>
 void DeferQuery(s8 query, u64 address, F&& f) {
     auto job = std::make_unique<FnJob<std::decay_t<F>>>(std::decay_t<F>(std::forward<F>(f)));
     job->work = Work::Other;
-    job->query = query;
+    job->query = query, job->says = true;
     job->query_address = address;
     Enqueue(std::move(job));
 }
@@ -208,6 +265,13 @@ template <class F>
 void DeferUnlocked(F&& f) {
     auto job = std::make_unique<FnJob<std::decay_t<F>>>(std::decay_t<F>(std::forward<F>(f)));
     job->locked = false;
+    Enqueue(std::move(job));
+}
+/// As DeferUnlocked, for the go of the physics question alone (AskGo): the resolver does not wait for the passes still being prepared in front of it
+template <class F>
+void DeferPastRunners(F&& f) {
+    auto job = std::make_unique<FnJob<std::decay_t<F>>>(std::decay_t<F>(std::forward<F>(f)));
+    job->locked = false, job->past_runners = true;
     Enqueue(std::move(job));
 }
 /// Issue 111: a buffer copy that must run in the stream in front of the job being resolved or recorded on our recording side now (a buffer's device copy made at
@@ -222,8 +286,15 @@ bool Snapshot(const u8* game, u64 bytes, vk::Buffer& buffer, u64& offset);
 void GameRead(const u8* game, u64 size, vk::Buffer& buffer, u64& offset);
 /// A snapshot copied into `destination` in front of the submission: only for memory nothing earlier in the submission uses
 bool CopyAhead(const u8* game, vk::Buffer destination, u64 destination_offset, u64 bytes);
-/// The submission being recorded writes memory the processor reads afterwards (vk/vk_landings.h)
-void NoteLanding();
+/// A landing (vk/vk_landings.h) that the work being recorded writes
+struct Landed {
+    u64 id{};
+    vk::Buffer buffer{};
+    const u8* host{}; ///< the beginning of its memory for the processor
+};
+/// The submission being recorded writes memory the processor reads afterwards. Gives the number of the submission after which it is there; LandingList::Parcel: it is in the physics
+/// question's own parcel, and the question's thread brings it to the game when that is over
+u64 NoteLanding(const Landed& landing);
 /// Called at the end of every Wait with its value, before the waiting code tells the game anything
 void OnFinished(void (*deliver)(u64 value));
 /// U1 (TLG_VKB_HOIST_UPLOADS, default off while tested): a copy of CPU-written data into one of our buffers, from a job (lock held). When no command of the current
@@ -259,18 +330,6 @@ struct Recording {
 };
 [[nodiscard]] Recording Record(Work work = Work::Other);
 
-/// V4d: what a command reads or writes, for the barriers: a range of a buffer, or a whole image (by handle)
-struct Use {
-    u64 handle{};
-    u64 begin{}, end{};
-    bool write{};
-};
-[[nodiscard]] inline Use BufferUse(vk::Buffer buffer, u64 offset, u64 size, bool write) {
-    return {reinterpret_cast<u64>(static_cast<VkBuffer>(buffer)), offset, size == VK_WHOLE_SIZE ? ~0ull : offset + size, write};
-}
-[[nodiscard]] inline Use ImageUse(vk::Image image, bool write) {
-    return {reinterpret_cast<u64>(static_cast<VkImage>(image)), 0, ~0ull, write};
-}
 /// V4d: before a command is recorded (lock held: the recording's): one full memory barrier when the command touches a range an earlier command wrote since the last barrier,
 /// or writes a range one read since then (an open pass ends first); then the command's uses are noted. True: a barrier was recorded.
 /// V4h: the barrier waits only for the kinds of GPU work (graphics, compute, transfer) that wrote what the command touches (or read what it writes); `agent` is the command's
@@ -329,6 +388,24 @@ void SubmitQueue(u32 queue, std::function<void(u64)> done);
 /// signalled. A held job of a queue behind a wait for a label whose signal is still held stays held until that signal goes (the console's queue stops at the wait).
 void NoteSignal(u32 queue, u64 label);
 void NoteWait(u32 queue, u64 label);
+/// /step_list: every job of the pictures drawn in the next `ms` milliseconds, with its time marks, waits and memory
+[[nodiscard]] nlohmann::json StepList(u32 ms, bool every);
+/// Two lanes on the card (TLG_CARD_LANES): what went where, and why one lane waited for the other
+[[nodiscard]] nlohmann::json LanesReport(bool full);
+constexpr u32 NormalsScratches = 24;
+[[nodiscard]] vk::Buffer NormalsScratch(u32 body, u64 size);
+/// The game's physics question (compute queue 1) in a parcel of its own, on the card in front of the picture work that is not sent yet (TLG_VKB_QUESTION_FIRST, /test_delay?question_first=):
+/// see "the physics question goes first" in native_vkb_stream.cpp. On the resolver, in the game's submit of that queue: true: its jobs are taken, `told` runs once the card has done them (on
+/// the question's own thread); SubmitQueue follows as always, for the work behind it. False: nothing was done, the usual way.
+[[nodiscard]] u64 QueuedJobs(); ///< in line in front of the resolver
+/// (question_ways bit 512) The go alone, when all jobs of the question are in its parcel already: true, it is on its way and `told` will be called. Else AskFirst decides
+[[nodiscard]] bool AskGo(u32 queue, const std::function<void()>& told, void* asked);
+[[nodiscard]] bool AskFirst(u32 queue, std::function<void()> told, void* asked);
+/// (the thread that shows pictures, before it takes the queue lock for up to a millisecond) A question that is being asked goes to the card first; 0.3 ms at most
+void LetQuestionGo();
+/// (inside a copy job) One of the question's copies to the processor: a counter, or the list it counts right behind it. How many of `bytes` are copied now (all of them outside the question)
+[[nodiscard]] u64 AnswerCopy(bool counter, vk::Buffer from, u64 from_offset, vk::Buffer to, u64 to_offset, u64 bytes, u64 host);
+[[nodiscard]] nlohmann::json QuestionReport();
 /// The last value handed out by Submit
 [[nodiscard]] u64 LastValue();
 /// R4a: the timeline value the command buffer being recorded on this thread goes out with (inside a job; LastValue() + 1 on the single recorder)
@@ -338,6 +415,12 @@ u64 RecordingValue();
 bool WaitEarlierRecorded();
 /// Waits until the GPU has passed `value`
 void Wait(u64 value);
+/// Submissions kept back to go together with the next one go to the queue. Under Core::Vk::queue_mutex, before anything else is submitted to the graphics queue
+void SendHeld();
+/// Waits until the card has done everything it was given (vkDeviceWaitIdle), and keeps every queue alone meanwhile. The only way to do it: a wait of one's own can stand still for ever
+/// (native_vkb_stream.cpp). `Locked`: the caller holds Core::Vk::queue_mutex; the other one takes it
+[[nodiscard]] vk::Result WaitForCard(vk::Device device);
+[[nodiscard]] vk::Result WaitForCardLocked(vk::Device device);
 
 /// A slice of the host ring (mapped, coherent; reused after the frames that use it are done)
 struct Slice {

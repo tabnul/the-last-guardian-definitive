@@ -25,6 +25,8 @@ public:
     explicit Swapchain(const Core::Vk::Context& instance, const Frontend::WindowSDL& window);
     ~Swapchain();
 
+    // Create, Recreate, SetHDR and UpdateVsync wait for the card: the caller holds Core::Vk::queue_mutex.
+
     /// Creates (or recreates) the swapchain with a given size.
     void Create(u32 width, u32 height);
 
@@ -129,6 +131,7 @@ private:
     vk::SurfaceFormatKHR surface_format;
     vk::PresentModeKHR present_mode;
     bool vsync = true; ///< the setting present_mode was chosen for
+    int wish = 0;      ///< ... and the test switch (/test_delay?present_mode=)
     vk::Extent2D extent;
     vk::SurfaceTransformFlagBitsKHR transform;
     vk::CompositeAlphaFlagBitsKHR composite_alpha;

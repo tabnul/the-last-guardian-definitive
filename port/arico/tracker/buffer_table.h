@@ -25,6 +25,7 @@ namespace Core::Tracker {
 template <class Card>
 class BufferTable {
 public:
+    static constexpr u64 NotKnown = ~0ull;
     struct Own {
         u64 begin{}, end{};
         u64 id{};
@@ -38,6 +39,8 @@ public:
         bool used{};         ///< the first use was
         bool card_wrote{};   ///< the card wrote it
         bool copy_waiting{}; ///< the job that fills the copy has not run on the recording side yet
+        u64 filled_at{};     ///< while it waits: the place in the stream behind that job
+        u64 filled_in{};     ///< the placeholder that job is in (0: none)
         u64 made_ahead{};    ///< the copy was made while a worker prepared the submission with this number (0: none)
         Card card{};         ///< the copy
     };
@@ -52,6 +55,7 @@ public:
         bool recording{}; ///< on the recording side (false: where the game's call is)
         u64 worker{};     ///< the submission this worker prepares (0: not on a worker)
         u64 ahead{};      ///< the newest submission a worker prepares now (0: none)
+        u64 place{};      ///< it fills the placeholder with this place in the stream (0: none, its work goes to the end)
     };
     struct Answer {
         enum class Kind : u8 {
@@ -121,6 +125,7 @@ public:
                 return {};
             }
             s->copy_waiting = !asker.recording;
+            s->filled_at = NotKnown, s->filled_in = asker.place;
             s->made_ahead = asker.worker == 0 ? asker.ahead : 0;
             return {.kind = Kind::FillFirst, .part = {s->card, part.offset, begin, bytes}, .fill = {s->card, 0, s->begin, s->end - s->begin}};
         }
@@ -130,10 +135,16 @@ public:
         if (s->made_ahead != 0 && asker.worker != 0 && s->made_ahead >= asker.worker) {
             return {}; // the copy is filled in a later submission than this worker's
         }
-        if (s->copy_waiting && asker.recording) {
+        if (s->copy_waiting && (asker.recording || (asker.place != 0 && s->filled_in != asker.place && s->filled_at > asker.place))) {
             return {}; // this work is in front of the job that fills the copy
         }
         return {.kind = Kind::OnCard, .part = part};
+    }
+    /// The job that fills the copy of the buffer at `begin` is in the stream itself (not in a placeholder), in front of everything that gets a place after `place`
+    void FillPlaced(u64 begin, const Card& card, u64 place) {
+        if (const auto it = shared.find(begin); it != shared.end() && it->second.card == card) {
+            it->second.filled_at = place;
+        }
     }
     /// The job that fills the copy of the buffer at `begin` runs now. True: something changed.
     bool Filled(u64 begin, const Card& card) {

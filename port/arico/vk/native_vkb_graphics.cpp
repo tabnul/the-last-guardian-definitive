@@ -15,6 +15,7 @@
 #include "arico/diag/native_c_path.h"
 #include "arico/diag/native_marker.h"
 #include "arico/vk/native_vkb_graphics.h"
+#include "arico/diag/trims.h"
 #include "arico/vk/native_vkb_indexed.h"
 #include "arico/vk/native_vkb_compute.h"
 #include "arico/vk/native_vkb_shader_recipe.h"
@@ -162,7 +163,8 @@ const Core::Vk::Context* instance = nullptr;
 enum Fail : u32 { FailLayout, FailNoCode, FailTranslation, FailFetch, FailNoDynamicVertexInput, FailPipeline, FailCount };
 constexpr std::array<const char*, FailCount> FailNames{"user_data_layout", "no_program", "translation", "fetch_shader", "no_dynamic_vertex_input", "pipeline"};
 std::array<std::atomic<u64>, FailCount> c_fail{};
-std::atomic<u64> c_draws{0}, c_by_kind[3]{}, c_no_vs{0}, c_special{0}, c_no_fixed{0}, c_found{0}, c_compiled{0}, c_failed{0}, c_compile_ns{0};
+Core::Trims::Tally c_draws{0}, c_by_kind[3]{}, c_no_vs{0}, c_special{0}, c_no_fixed{0}, c_found{0};
+std::atomic<u64> c_compiled{0}, c_failed{0}, c_compile_ns{0};
 std::atomic<u64> c_depth_only{0}, c_unsupported_layout_bits{0};
 std::atomic<u64> c_src[2][3][2]{}; ///< [stage vs/ps][buffers/images/samplers][mapped/unmapped]
 std::atomic<u64> c_attr_mapped{0}, c_attr_unmapped{0};
@@ -604,7 +606,8 @@ bool TimesOn() { static const bool on = Core::Diag::On("TLG_VKB_TIMES", false, C
 /// the per-thread pipeline cache of record-mode draws. Its key holds every context word the fixed state and the variant key read
 /// in a cascade pass (shaders, input layout, state objects, depth target, viewport, the batch's views, the material and its render object), so a hit is exactly the slow
 /// path's answer; TLG_VKB_R7_VERIFY=1 computes the slow path too and counts disagreements.
-std::atomic<u64> c_pipe_hits{0}, c_pipe_misses{0}, c_pipe_verify{0}, c_pipe_verify_diff{0};
+Core::Trims::Tally c_pipe_hits{0}, c_pipe_misses{0};
+std::atomic<u64> c_pipe_verify{0}, c_pipe_verify_diff{0};
 std::atomic<u64> c_variant_find_ns{0};
 void FlushBatch() {
     Core::Device::Draws::Flush();

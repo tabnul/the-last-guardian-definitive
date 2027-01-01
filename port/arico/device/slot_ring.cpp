@@ -6,9 +6,11 @@
 #include <array>
 #include <atomic>
 #include <cstring>
-#include <mutex>
 #include <string>
+#include <vector>
 #include "arico/binding/frame_data.h"
+#include "arico/binding/frame_ring.h"
+#include "arico/binding/graphics_device.h"
 #include "arico/binding/game_array.h"
 #include "arico/binding/batch.h"
 #include "arico/binding/graphics_view.h"
@@ -29,54 +31,51 @@ namespace {
 // game runs up to two frames ahead) may still read it. So each slot the call took is copied, after the call, into a fresh block of the frame ring and the slot buffer's
 // descriptor points there (as LightWrites does for the lights): the draw recorded later binds the block, and the next frame's write into the slot's own memory touches
 // nothing a frame in flight reads.
-// Check: the slots copied are compared with their memory again before the next call and at the group switch; a difference means a write after the copy (lost to the draw).
 u32 SceneSlotGroup() {
     return Binding::GameVariable<u32>(Binding::At::SceneSlotGroup);
 }
 
-struct SlotCopy {
-    u64 memory, block;
-    u32 size, slot;
-    u64 buffer;
+std::atomic<u64> c_sr_calls{0}, c_sr_slots{0}, c_sr_bytes{0}, c_sr_skipped{0}, c_sr_alloc_failed{0}, c_sr_group_reset{0}, c_sr_pieces{0};
+
+/// The blocks are cut out of 64 KB pieces of the frame ring: the game's allocator takes at least 0x440 bytes more than asked for, every time, and one lock and one call each. A
+/// new frame starts a new piece (the allocator's frame index moves at the frame's end), so no block is older in the ring than one allocated by itself. The threads that fill the
+/// next frame's data take them while the render thread may still end the frame before: such a block counts to that earlier frame, as the light and skin blocks do. Its bytes are
+/// only written again after a whole lap of the ring (64 MB; the frames in flight held at most 28 MB in the heaviest scene).
+struct SlotPiece {
+    u64 at = 0, end = 0, allocator = 0;
+    u32 index = 0, frame = 0;
 };
-std::mutex g_slot_ring_mutex;
-std::vector<SlotCopy> g_slot_copies; ///< slots copied since the last check (under g_slot_ring_mutex)
-std::atomic<u64> c_sr_calls{0}, c_sr_slots{0}, c_sr_bytes{0}, c_sr_skipped{0}, c_sr_alloc_failed{0}, c_sr_checked{0}, c_sr_changed{0}, c_sr_group_reset{0};
-
-} // namespace
-
-void SlotRingCheck(const char* where) {
-    std::vector<SlotCopy> copies;
-    {
-        std::scoped_lock lock{g_slot_ring_mutex};
-        copies.swap(g_slot_copies);
-    }
-    for (const SlotCopy& c : copies) {
-        c_sr_checked.fetch_add(1, std::memory_order_relaxed);
-        const u8* now = reinterpret_cast<const u8*>(c.memory);
-        const u8* then = reinterpret_cast<const u8*>(c.block);
-        if (std::memcmp(now, then, c.size) == 0) {
-            continue;
+thread_local SlotPiece t_slot_piece{};
+u64 SlotBlock(const FrameBlocks& blocks, u32 size) {
+    constexpr u64 PieceBytes = 64 * 1024, Line = 64;
+    SlotPiece& p = t_slot_piece;
+    const u32 index = Rd<u32>(blocks.memory, offsetof(Binding::FrameRing, frame_index)), frame = Rd<u32>(blocks.device, offsetof(Binding::GraphicsDevice, frame));
+    const u64 need = (size + Line - 1) & ~(Line - 1);
+    if (p.at + need > p.end || p.allocator != blocks.memory || p.index != index || p.frame != frame) {
+        const u64 piece = LockedFrameAlloc(blocks.allocate, blocks.memory, PieceBytes, Line);
+        if (piece == 0) {
+            p = {};
+            return 0;
         }
-        c_sr_changed.fetch_add(1, std::memory_order_relaxed);
-        static std::atomic<u32> examples{0};
-        if (examples.fetch_add(1, std::memory_order_relaxed) < 24) {
-            u32 off = 0;
-            while (off < c.size && now[off] == then[off]) {
-                ++off;
-            }
-            Core::RareEvents::Note("slot_ring_written_after_copy", fmt::format("slot {} memory {:#x}: first differing byte at +{:#x} (checked {})", c.slot, c.memory, off, where));
-        }
+        p = {piece, piece + PieceBytes, blocks.memory, index, frame};
+        c_sr_pieces.fetch_add(1, std::memory_order_relaxed);
     }
+    const u64 block = p.at;
+    p.at += need;
+    return block;
 }
-
-namespace {
 
 void SlotRingCopy(u32 group, u32 first, u32 upto) {
     if (ImageBase() == 0 || group >= 3 || upto <= first || upto > 8192) {
         return;
     }
-    std::vector<SlotCopy> made;
+    struct Copied {
+        u64 buffer, block;
+        u32 size;
+    };
+    static thread_local std::vector<Copied> made; // (its storage is kept)
+    made.clear();
+    u64 bytes = 0;
     Guarded([&]() -> u64 {
         const FrameBlocks blocks = OpenFrameBlocks();
         if (blocks.memory == 0) {
@@ -99,31 +98,27 @@ void SlotRingCopy(u32 group, u32 first, u32 upto) {
                 c_sr_skipped.fetch_add(1, std::memory_order_relaxed);
                 continue;
             }
-            const u64 block = LockedFrameAlloc(blocks.allocate, blocks.memory, size, 0x10, true);
+            const u64 block = SlotBlock(blocks, size);
             if (block == 0) {
                 c_sr_alloc_failed.fetch_add(1, std::memory_order_relaxed);
                 continue;
             }
             std::memcpy(reinterpret_cast<void*>(block), reinterpret_cast<const void*>(memory), size);
             PointConstantBuffer(blocks, buffer, block, size);
-            c_sr_slots.fetch_add(1, std::memory_order_relaxed);
-            c_sr_bytes.fetch_add(size, std::memory_order_relaxed);
-            made.push_back({memory, block, size, i, buffer});
-        }
-        std::scoped_lock lock{g_slot_ring_mutex};
-        if (g_slot_copies.size() < 20000) {
-            g_slot_copies.insert(g_slot_copies.end(), made.begin(), made.end());
+            bytes += size;
+            made.push_back({buffer, block, size});
         }
         return 0;
     });
-    for (const SlotCopy& c : made) {
+    c_sr_slots.fetch_add(made.size(), std::memory_order_relaxed);
+    c_sr_bytes.fetch_add(bytes, std::memory_order_relaxed);
+    for (const Copied& c : made) {
         DirectWrite(c.buffer, c.block, c.size, Core::Device::Writer::SceneSlot);
     }
     const u64 n = c_sr_calls.fetch_add(1, std::memory_order_relaxed) + 1;
     if ((n & 1023) == 1) {
         Core::DebugServer::Publish("slot_ring", {{"calls", n}, {"slots_copied", c_sr_slots.load()}, {"bytes_copied", c_sr_bytes.load()}, {"skipped", c_sr_skipped.load()},
-                                                 {"ring_allocation_failed", c_sr_alloc_failed.load()}, {"slots_checked", c_sr_checked.load()},
-                                                 {"slots_written_after_the_copy", c_sr_changed.load()}, {"group_resets_seen", c_sr_group_reset.load()}});
+                                                 {"ring_allocation_failed", c_sr_alloc_failed.load()}, {"pieces", c_sr_pieces.load()}, {"group_resets_seen", c_sr_group_reset.load()}});
     }
 }
 
@@ -138,7 +133,6 @@ bool SlotRingRun(const char* name, u64 frame, Run&& run) {
     if (original == 0 || ImageBase() == 0) {
         return false;
     }
-    SlotRingCheck("next call");
     const u32 group = SceneSlotGroup();
     const u32 before = Rd<u32>(frame, offsetof(Binding::FrameData, used_slot_count));
     run(original);
@@ -154,20 +148,12 @@ bool SlotRingRun(const char* name, u64 frame, Run&& run) {
 
 } // namespace
 
-/// Runs where the game moves on to the next group: the slot ring's check at the group switch.
-u64 PS4_SYSV_ABI SceneGroupAdvanceHook(Core::GuestHooks::MidContext* ctx) {
-    (void)ctx;
-    SlotRingCheck("group switch");
-    return 0;
-}
-
 /// Our BuildBatches (native_scene_draw.cpp) run inside the same slot ring copy as the engine's own function under its hook.
 void SlotRingAround(u64 frame, void (*body)(void*), void* ctx) {
     if (!IsHeapPointer(frame) || ImageBase() == 0) {
         body(ctx);
         return;
     }
-    SlotRingCheck("next call");
     const u32 group = SceneSlotGroup();
     const u32 before = Rd<u32>(frame, offsetof(Binding::FrameData, used_slot_count));
     body(ctx);
@@ -178,6 +164,13 @@ void SlotRingAround(u64 frame, void (*body)(void*), void* ctx) {
         return;
     }
     SlotRingCopy(group, before, after);
+}
+
+/// The copy of slots `first` to `upto` - 1, on any thread (the portions of the batches made side by side; the slots are given out already)
+void SlotRingRange(u64 frame, u32 first, u32 upto) {
+    if (upto > first && IsHeapPointer(frame) && ImageBase() != 0) {
+        SlotRingCopy(SceneSlotGroup(), first, upto);
+    }
 }
 
 u64 PS4_SYSV_ABI SceneSlotWrites(u64 frame, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 ret, u64 caller_rsp) {
@@ -225,9 +218,6 @@ u64 FindSlotRingHandler(const std::string& name) {
     }
     if (name == "scene_slot_writes_matrices") {
         return reinterpret_cast<u64>(&SceneSlotWritesMatrices);
-    }
-    if (name == "native_scene_group_advance") {
-        return reinterpret_cast<u64>(&SceneGroupAdvanceHook);
     }
     return 0;
 }

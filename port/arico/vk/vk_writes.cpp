@@ -57,7 +57,11 @@ void CopyToCard(const Buffers::Part& part) {
     Count(copies);
     Count(copy_bytes, part.memory.bytes);
     Stream::NoteBytes(Work::UploadCpuWritten, part.memory.bytes);
-    Stream::Defer(Work::UploadCpuWritten,
+    std::vector<Stream::Use> uses{Stream::BufferUse(part.buffer, part.offset, part.memory.bytes, true)};
+    if (from.game == nullptr) { // (else the processor copies it: no buffer of the card)
+        uses.push_back(Stream::BufferUse(from.buffer, from.offset, part.memory.bytes, false));
+    }
+    Stream::DeferCopy(Work::UploadCpuWritten, Stream::BufferUse(part.buffer, 0, 0, true).handle, std::move(uses),
                   [from = Storage::Memory{from}, to = part.buffer, offset = part.offset, bytes = part.memory.bytes](vk::CommandBuffer cmd) mutable {
                       if (Buffers::ForReading(from, bytes)) {
                           RecordCopy(cmd, from.buffer, from.offset, to, offset, bytes);
@@ -84,6 +88,15 @@ struct ChangedCopy final : Stream::Job {
         for (const Tracker::ByteRun& run : runs) {
             Count(changed_bytes, run.bytes);
         }
+    }
+    bool Says(std::vector<Stream::Use>& out) const override {
+        for (const Tracker::ByteRun& run : runs) {
+            out.push_back(Stream::BufferUse(part.buffer, part.offset + run.offset, run.bytes, true));
+            if (from.game == nullptr) {
+                out.push_back(Stream::BufferUse(from.buffer, from.offset + run.offset, run.bytes, false));
+            }
+        }
+        return prepared;
     }
     void Run(vk::CommandBuffer cmd) override {
         Prepare(); // with one recording thread there is no preparation
@@ -212,7 +225,7 @@ Result TextureRows(TextureId id, u32 subresource, const TextureData& data) {
                                    .imageSubresource = {vk::ImageAspectFlagBits::eColor, part.mip, volume ? 0u : part.layer, 1},
                                    .imageExtent = {extent.width, extent.height, extent.depth}};
     Stream::NoteBytes(Work::Copy, layout.bytes);
-    Stream::Defer(Work::Copy, [rows = slice.buffer, to = texture.image, copy](vk::CommandBuffer cmd) {
+    Stream::DeferSaid(Work::Copy, {Stream::ImageUse(texture.image, true)}, [rows = slice.buffer, to = texture.image, copy](vk::CommandBuffer cmd) {
         Stream::Hazard(cmd, {Stream::ImageUse(to, true)});
         cmd.copyBufferToImage(rows, to, vk::ImageLayout::eGeneral, copy);
     });
@@ -301,10 +314,10 @@ Result TextureMoved(TextureId to_id, TextureId from_id, u32 first_mip) {
     const bool same_top = first_mip == 0;
     Images::TopLevelCopied(to_id, from_id, !same_top ? Images::Carried::None : to.shape.At(0) == from.shape.At(0) ? Images::Carried::All : Images::Carried::Button);
     Stream::NoteBytes(Work::Copy, bytes);
-    Stream::Defer(Work::Copy, [from = from.image, to = to.image, regions = std::move(regions)](vk::CommandBuffer cmd) {
+    Stream::DeferSaid(Work::Copy, {Stream::ImageUse(from.image, false), Stream::ImageUse(to.image, true)}, [from = from.image, to = to.image, regions = std::move(regions)](vk::CommandBuffer cmd) {
         Stream::Hazard(cmd, {Stream::ImageUse(from, false), Stream::ImageUse(to, true)});
         cmd.copyImage(from, vk::ImageLayout::eGeneral, to, vk::ImageLayout::eGeneral, regions);
-    });
+    }, aspect != vk::ImageAspectFlags{vk::ImageAspectFlagBits::eColor}); // (no compute queue can copy depth)
     Count(texture_moves);
     return Result::Done;
 }

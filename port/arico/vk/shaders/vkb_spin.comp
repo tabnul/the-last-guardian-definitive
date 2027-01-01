@@ -5,7 +5,7 @@
 
 #version 450 core
 
-layout(local_size_x = 1) in;
+layout(local_size_x = 64) in; // (one group: one unit of the card, busy; gpu_groups=16384: every unit full)
 
 layout(push_constant) uniform Params {
     uint steps;
@@ -16,7 +16,7 @@ layout(std430, set = 0, binding = 0) buffer Sink {
 };
 
 void main() {
-    uint x = value; // read from memory: the chain cannot be worked out when the shader is built
+    uint x = value ^ gl_GlobalInvocationID.x; // read from memory: the chain cannot be worked out when the shader is built
     for (uint i = 0u; i < steps; ++i) {
         x = x * 1664525u + 1013904223u;
     }

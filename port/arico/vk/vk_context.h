@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <array>
 #include <span>
 #include <unordered_map>
 
@@ -84,6 +85,44 @@ public:
 
     vk::Queue GetAsyncQueue() const {
         return async_queue;
+    }
+
+    /// A lane for the game's physics question, beside the graphics queue: a queue of a family with compute and without graphics. (A second queue of the graphics family is no use:
+    /// an NVIDIA card runs those one after the other.) Only with the new engine; TLG_VKB_QUESTION_LANE=0|1
+    [[nodiscard]] bool HasQuestionQueue() const {
+        return has_question_queue;
+    }
+    vk::Queue GetQuestionQueue() const {
+        return question_queue;
+    }
+    /// Two more queues of that kind for the side lanes (TLG_CARD_LANES), beside the drawing and the question. Images are then made for both kinds of queue
+    [[nodiscard]] bool HasSideQueues() const {
+        return has_side_queues;
+    }
+    vk::Queue GetSideQueue(u32 lane) const {
+        return side_queues[lane];
+    }
+    [[nodiscard]] vk::SharingMode ImageSharing() const {
+        return has_side_queues ? vk::SharingMode::eConcurrent : vk::SharingMode::eExclusive;
+    }
+    [[nodiscard]] u32 ImageFamilyCount() const {
+        return has_side_queues ? 2u : 0u;
+    }
+    [[nodiscard]] const u32* ImageFamilies() const {
+        return has_side_queues ? buffer_families.data() : nullptr;
+    }
+    u32 GetQuestionFamily() const {
+        return question_family;
+    }
+    /// How a buffer is made: for both kinds of queue when the lane exists (the question reads and writes buffers the picture uses too)
+    [[nodiscard]] VkSharingMode BufferSharing() const {
+        return has_question_queue ? VK_SHARING_MODE_CONCURRENT : VK_SHARING_MODE_EXCLUSIVE;
+    }
+    [[nodiscard]] u32 BufferFamilyCount() const {
+        return has_question_queue ? 2u : 0u;
+    }
+    [[nodiscard]] const u32* BufferFamilies() const {
+        return has_question_queue ? buffer_families.data() : nullptr;
     }
 
     vk::Queue GetPresentQueue() const {
@@ -579,6 +618,13 @@ private:
     vk::Queue graphics_queue;
     vk::Queue async_queue;     ///< second queue of the graphics family, null when it has only one
     bool has_async_queue{};
+    vk::Queue question_queue;
+    bool has_question_queue{};
+    std::array<vk::Queue, 2> side_queues{};
+    bool has_side_queues{};
+    u32 question_family{0};
+    u32 question_priority{0}; ///< 0 as the others, 1 high, 2 realtime (VK_KHR_global_priority)
+    std::array<u32, 2> buffer_families{};
     std::vector<vk::PhysicalDevice> physical_devices;
     std::vector<std::string> available_extensions;
     std::unordered_map<vk::Format, vk::FormatProperties3> format_properties;

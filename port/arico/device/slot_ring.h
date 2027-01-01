@@ -14,10 +14,10 @@ namespace Core::NativeDraw {
 /// The hook handler of this file named `name`, or 0.
 u64 FindSlotRingHandler(const std::string& name);
 
-/// Compares the copied slots with their blocks (only when the check is switched on).
-void SlotRingCheck(const char* where);
 /// Runs `body(ctx)`, which writes the scene constants of `frame`, with the slots on new blocks.
 void SlotRingAround(u64 frame, void (*body)(void*), void* ctx);
+/// The new blocks of slots `first` to `upto` - 1, after they were written (any thread).
+void SlotRingRange(u64 frame, u32 first, u32 upto);
 /// Every matrix the scene slot writer is called with goes to `log` until the next call (null: off).
 void SetMatrixCallLog(std::vector<std::array<u64, 6>>* log);
 

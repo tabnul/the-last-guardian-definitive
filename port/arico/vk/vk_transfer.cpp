@@ -50,12 +50,22 @@ Stream::Use Reads(const Storage::Memory& m, u64 bytes) {
 Stream::Use Writes(const Storage::Memory& m, u64 bytes) {
     return Stream::BufferUse(m.buffer, m.offset, bytes, true);
 }
+/// Hands work to the stream that writes `bytes` at `to` and reads `from_bytes` at `from`, and says so (all of a landing is written here, so its beginning reads nothing else).
+template <class F>
+void Give(Work work, const Storage::Memory& to, u64 bytes, const Storage::Memory* from, u64 from_bytes, F&& f) {
+    std::vector<Stream::Use> uses{Writes(to, bytes)};
+    if (from != nullptr && from->game == nullptr) { // (else the processor copies it: no buffer of the card)
+        uses.push_back(Reads(*from, from_bytes));
+    }
+    Stream::DeferSaid(work, std::move(uses), std::forward<F>(f));
+}
 void RecordImageCopy(vk::Image from, vk::Image to, vk::Format format, const vk::ImageCopy& region) {
     Stream::NoteBytes(Work::Copy, u64{region.extent.width} * region.extent.height * region.extent.depth * Storage::TexelBytes(format));
-    Stream::Defer(Work::Copy, [from, to, region](vk::CommandBuffer cmd) {
+    const bool depth = (region.srcSubresource.aspectMask | region.dstSubresource.aspectMask) != vk::ImageAspectFlagBits::eColor;
+    Stream::DeferSaid(Work::Copy, {Stream::ImageUse(from, false), Stream::ImageUse(to, true)}, [from, to, region](vk::CommandBuffer cmd) {
         Stream::Hazard(cmd, {Stream::ImageUse(from, false), Stream::ImageUse(to, true)});
         cmd.copyImage(from, vk::ImageLayout::eGeneral, to, vk::ImageLayout::eGeneral, region);
-    });
+    }, depth); // (no compute queue can copy depth)
     Count(image_copies);
 }
 
@@ -127,13 +137,15 @@ void RecordPatternDoubling(vk::CommandBuffer cmd, const Storage::Memory& to, u64
 /// A copy to where a range of the game's memory is for the card
 Result RecordMemoryCopy(Work work, u64 destination, const Storage::Memory& to, const Storage::Memory& from, u64 bytes) {
     Stream::NoteBytes(work, bytes);
-    Stream::Defer(work, [to, from = Storage::Memory{from}, bytes](vk::CommandBuffer cmd) mutable {
+    Give(work, to, bytes, &from, bytes, [work, destination, to, from = Storage::Memory{from}, bytes](vk::CommandBuffer cmd) mutable {
         if (!Buffers::ForReading(from, bytes)) {
             return;
         }
         Landings::Begin(cmd, to);
+        // an answer of the physics question: only the part that holds hits is copied
+        const u64 part = Stream::AnswerCopy(work == Work::CopyGds, from.buffer, from.offset, to.buffer, to.offset, bytes, to.landing != 0 ? destination : 0);
         Stream::Hazard(cmd, {Reads(from, bytes), Writes(to, bytes)});
-        cmd.copyBuffer(from.buffer, to.buffer, vk::BufferCopy{from.offset, to.offset, bytes});
+        cmd.copyBuffer(from.buffer, to.buffer, vk::BufferCopy{from.offset, to.offset, part});
     });
     Storage::CardWrites({destination, bytes});
     Count(memory_copies);
@@ -153,7 +165,7 @@ Result ClearColor(ViewId view, const std::array<float, 4>& color) {
         return Refuse(Refused::WrongTarget);
     }
     range.aspectMask = vk::ImageAspectFlagBits::eColor;
-    Stream::Defer(Work::Clear, [image = texture.image, value = vk::ClearColorValue{color}, range](vk::CommandBuffer cmd) {
+    Stream::DeferSaid(Work::Clear, {Stream::ImageUse(texture.image, true)}, [image = texture.image, value = vk::ClearColorValue{color}, range](vk::CommandBuffer cmd) {
         Stream::Hazard(cmd, {Stream::ImageUse(image, true)});
         cmd.clearColorImage(image, vk::ImageLayout::eGeneral, value, range);
     });
@@ -184,10 +196,10 @@ Result ClearDepthStencil(ViewId view, bool depth, bool stencil, float depth_valu
         return Refuse(Refused::Nothing); // only the stencil part was named, and there is none
     }
     const vk::ClearDepthStencilValue value{Tracker::ClearDepth(depth_value), stencil_value};
-    Stream::Defer(Work::Clear, [image = texture.image, value, range](vk::CommandBuffer cmd) {
+    Stream::DeferSaid(Work::Clear, {Stream::ImageUse(texture.image, true)}, [image = texture.image, value, range](vk::CommandBuffer cmd) {
         Stream::Hazard(cmd, {Stream::ImageUse(image, true)});
         cmd.clearDepthStencilImage(image, vk::ImageLayout::eGeneral, value, range);
-    });
+    }, true); // (no compute queue can clear depth)
     Count(clears);
     return Result::Done;
 }
@@ -206,7 +218,8 @@ Result Fill(const MemoryRange& destination, u32 value) {
     if ((to.offset & 3) != 0) {
         return Refuse(Refused::Unaligned);
     }
-    Stream::Defer(Work::Clear, [to, bytes = destination.bytes, value](vk::CommandBuffer cmd) {
+    // (a fill, not a clear as of a picture: any queue can run it, so the game's physics question takes it along when it goes first)
+    Give(Work::Fill, to, destination.bytes, nullptr, 0, [to, bytes = destination.bytes, value](vk::CommandBuffer cmd) {
         Landings::Begin(cmd, to);
         Stream::Hazard(cmd, {Writes(to, bytes)});
         cmd.fillBuffer(to.buffer, to.offset, bytes, value);
@@ -235,7 +248,7 @@ Result FillPattern(const MemoryRange& destination, const MemoryRange& pattern) {
     Stream::NoteBytes(Work::Fill, bytes);
     const u64 alignment = std::max<u64>(Vkb::Device::Instance().StorageMinAlignment(), 4);
     const bool shader = Pattern().pipeline && ((from.offset | to.offset) & 3) == 0 && bytes / 4 <= ~0u;
-    Stream::Defer(Work::Fill, [to, from, bytes, pattern_bytes, alignment, shader](vk::CommandBuffer cmd) mutable {
+    Give(Work::Fill, to, bytes, &from, pattern_bytes, [to, from, bytes, pattern_bytes, alignment, shader](vk::CommandBuffer cmd) mutable {
         if (!Buffers::ForReading(from, pattern_bytes)) {
             return;
         }

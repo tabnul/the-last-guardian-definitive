@@ -37,6 +37,8 @@
     "launcher.flag_reinit_lock_hint": "Corrección del cierre al cargar del issue #19. Interruptor de prueba: desactivado es el comportamiento sin la corrección.",
     "launcher.flag_sema_fast": "Señales más rápidas entre hilos del juego",
     "launcher.flag_sema_fast_hint": "Corrección del issue #41: los hilos del juego se esperan menos entre sí, unos pocos por ciento más de FPS, sobre todo en CPU más lentas. Activado por defecto.",
+    "launcher.flag_new_engine": "Motor de velocidad",
+    "launcher.flag_new_engine_hint": "Más FPS: el trabajo del juego se reparte mejor entre los núcleos del procesador. Desactívalo solo para buscar un fallo: entonces el juego funciona a su manera original. Activado por defecto.",
     "launcher.flag_vk_validation": "Validación de Vulkan",
     "launcher.flag_vk_validation_hint": "Comprueba cada llamada gráfica. Muy lento y solo funciona con el Vulkan SDK instalado. Para desarrolladores.",
     "launcher.flags_game": "Pruebas",
@@ -807,6 +809,32 @@
       "name": "Sombras ligeras",
       "what": "Omite la más cercana de las cuatro capas de sombra del juego, como hace el propio juego en algunas zonas. Unos pocos % más de FPS en CPU antiguas y en Steam Deck; las sombras cerca de la cámara quedan algo más suaves. Desactivado es como se lanzó."
     },
+    "menu:feather_count": {
+      "name": "Plumas",
+      "what": "Dibuja todas las plumas de Trico (y otro pelaje), una de cada dos o una de cada tres, en la imagen y en las sombras. Las demás siguen moviéndose, solo que no se ven. Para gráficos integrados en el procesador; Trico se ve menos tupido.",
+      "choices": {
+        "100": "Todas",
+        "50": "La mitad",
+        "33": "Un tercio"
+      }
+    },
+    "menu:fog_detail": {
+      "name": "Detalle de la niebla",
+      "what": "Se aplica tras reiniciar. Con qué finura se calculan la luz y la niebla en la imagen: las 128 x 72 del juego o la mitad de ambas. La mitad es para gráficos integrados en el procesador; los rayos de luz se suavizan.",
+      "choices": {
+        "100": "Completo",
+        "50": "La mitad"
+      }
+    },
+    "menu:engine_preset": {
+      "name": "Modo del motor",
+      "what": "Se aplica tras reiniciar. Cómo reparte el motor su trabajo, nunca cómo se ve el juego. Automático se guía por la tarjeta gráfica en uso. Tarjeta dedicada hace más cosas a la vez y mantiene los hilos despiertos; Gráficos integrados ahorra la energía que comparten el procesador y el chip gráfico.",
+      "choices": {
+        "auto": "Automático",
+        "dedicated": "Tarjeta dedicada",
+        "integrated": "Gráficos integrados"
+      }
+    },
     "menu:leaf_ao": {
       "name": "Sombra realista de árboles",
       "what": "Las copas de los árboles se ven planas y demasiado claras: la luz en su interior no tiene sombra entre las capas de hojas. Esto oscurece la luz dentro de las copas.",
@@ -1260,6 +1288,19 @@
     "%s could not start. Updating the graphics driver may help. Anti-aliasing is now set to FSR 3.1.": "%s no pudo iniciarse. Actualizar el controlador gráfico puede ayudar. El antialiasing ahora está en FSR 3.1.",
     "%s stopped working. FSR 3.1 is used until the game is restarted.": "%s ha dejado de funcionar. Se usa FSR 3.1 hasta que se reinicie el juego.",
     "Shadow timing": "Ritmo de sombras",
+    "Feathers": "Plumas",
+    "All (default)": "Todas (predeterminado)",
+    "Half": "La mitad",
+    "A third": "Un tercio",
+    "Draws every feather of Trico (and other fur), every second or every third, in the picture and in the shadows. The others still move, they are only not seen. For graphics inside the processor; Trico looks thinner.": "Dibuja todas las plumas de Trico (y otro pelaje), una de cada dos o una de cada tres, en la imagen y en las sombras. Las demás siguen moviéndose, solo que no se ven. Para gráficos integrados en el procesador; Trico se ve menos tupido.",
+    "Fog detail": "Detalle de la niebla",
+    "Full (default)": "Completo (predeterminado)",
+    "Applies after a restart. How finely light and fog are worked out across the picture: the game's 128 x 72 or half of both. Half is for graphics inside the processor; light shafts get softer.": "Se aplica tras reiniciar. Con qué finura se calculan la luz y la niebla en la imagen: las 128 x 72 del juego o la mitad de ambas. La mitad es para gráficos integrados en el procesador; los rayos de luz se suavizan.",
+    "Engine mode": "Modo del motor",
+    "Automatic (default)": "Automático (predeterminado)",
+    "Dedicated card": "Tarjeta dedicada",
+    "Integrated graphics": "Gráficos integrados",
+    "Applies after a restart. How the engine spreads its work, never how the game looks. Automatic goes by the graphics card in use. Dedicated card does more at the same time and keeps threads awake; Integrated graphics saves power that the processor and the graphics chip share.": "Se aplica tras reiniciar. Cómo reparte el motor su trabajo, nunca cómo se ve el juego. Automático se guía por la tarjeta gráfica en uso. Tarjeta dedicada hace más cosas a la vez y mantiene los hilos despiertos; Gráficos integrados ahorra la energía que comparten el procesador y el chip gráfico.",
     "Staggered (faster)": "Escalonado (más rápido)",
     "Redraws the far shadow maps less often: the nearest every frame, the next every 2nd frame, the far ones every 3rd. A few FPS more on the Steam Deck; far shadows can trail moving objects by a frame. Every frame is as shipped.": "Redibuja los mapas de sombras lejanos con menos frecuencia: el más cercano en cada fotograma, el siguiente cada 2 fotogramas y los lejanos cada 3. Unos FPS más en Steam Deck; las sombras lejanas pueden ir un fotograma por detrás de los objetos en movimiento. Cada fotograma es como venía de fábrica.",
     "It works on top of an anti-aliasing (DLAA, FSR or TAA) or an upscaler: it uses their depth and motion.": "Funciona sobre un suavizado (DLAA, FSR o TAA) o un reescalador: usa su profundidad y su movimiento.",

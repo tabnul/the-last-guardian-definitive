@@ -98,6 +98,7 @@
 #include <cmath>
 #include <cstring>
 #include <thread>
+#include <immintrin.h>
 #include <nlohmann/json.hpp>
 
 #include "arico/binding/game_addresses.h"
@@ -141,6 +142,8 @@
 #include "arico/frame/native_scene_draw.h"
 #include "arico/diag/native_test_delay.h"
 #include "arico/device/native_presenter.h"
+#include "arico/device/drawing_thread.h"
+#include "arico/diag/trims.h"
 
 namespace Core::NativeRenderFrame {
 using namespace Core::Binding;
@@ -171,6 +174,28 @@ std::atomic<u64> light_frames{0}, light_records{0}, light_map_failed{0};
 std::atomic<u64> motion_frames{0}, motion_objects{0};
 std::atomic<u64> secondary_frames{0}, secondary_views{0}, secondary_map_failed{0};
 std::atomic<u64> dynamic_frames{0}, dynamic_updates{0};
+std::atomic<u64> dynamic_counted{0}, dynamic_bytes{0}, dynamic_same{0}, dynamic_same_bytes{0};
+/// (test, TLG_TRIMS 128) the sizes of the uploads of the dynamic resources, and which of them hold what they held the last time (RenderDev_UpdateDynamicResource copies
+/// width times height bytes from the CPU copy at entry + 0x50). Render thread only.
+void NoteDynamic(u64 entry, u64 gpu) {
+    static std::unordered_map<u64, std::vector<u8>> last;
+    const u64 shape = R<u64>(entry + offsetof(GpuBufferObject, kind)); // kind in the low half, stride in the high
+    const u64 size = static_cast<u64>(static_cast<u32>(shape >> 32) * R<u32>(entry + offsetof(GpuBufferObject, used_count)));
+    const u8* source = reinterpret_cast<const u8*>(R<u64>(entry + offsetof(GpuBufferObject, memory)));
+    if (static_cast<u32>(shape) - 1 > 1 || size == 0 || source == nullptr || R<u64>(Global(At::RenderDevice)) == 0 ||
+        R<u64>(R<u64>(Global(At::RenderDevice)) + offsetof(Binding::RenderDevice, frame_counter)) == R<u64>(gpu + offsetof(MappedBufferHolder, upload_frame))) {
+        return; // (nothing is uploaded)
+    }
+    dynamic_counted.fetch_add(1, std::memory_order_relaxed);
+    dynamic_bytes.fetch_add(size, std::memory_order_relaxed);
+    std::vector<u8>& before = last[entry];
+    if (before.size() == size && std::memcmp(before.data(), source, size) == 0) {
+        dynamic_same.fetch_add(1, std::memory_order_relaxed);
+        dynamic_same_bytes.fetch_add(size, std::memory_order_relaxed);
+    } else {
+        before.assign(source, source + size);
+    }
+}
 std::atomic<u64> job_frames{0}, jobs_async{0}, jobs_graphics{0};
 std::atomic<u64> env_frames{0};
 std::atomic<u64> query_frames{0}, query_results{0}, query_visible{0}, query_waits{0}, released_objects_rf{0};
@@ -263,6 +288,9 @@ u64 PS4_SYSV_ABI DynamicResources(GuestHooks::MidContext* c) {
     for (u32 i = 0; i < count; ++i) {
         const u64 entry = R<u64>(list + 8ull * i);
         if (const u64 gpu = R<u64>(entry + offsetof(GpuBufferObject, buffer)); gpu != 0) {
+            if (Core::Trims::On(Core::Trims::FlatCheck)) [[unlikely]] {
+                NoteDynamic(entry, gpu);
+            }
             reinterpret_cast<UpdateFn>(Global(At::UpdateDynamicResource))(gpu, R<u64>(rd + offsetof(Binding::RenderDevice, context)), entry, 1);
             ++updated;
         }
@@ -883,6 +911,7 @@ u64 PS4_SYSV_ABI ComputeList(GuestHooks::MidContext* c) {
 u64 PS4_SYSV_ABI ShadowAtlas(GuestHooks::MidContext* c) {
     const u64 rd = c->r8, sp = c->rsp;
     const u64 main = R<u64>(sp + offsetof(FrameStack, main_view)), frame_data = R<u64>(sp + offsetof(FrameStack, frame_data));
+    NativeRenderScene::PostBeforeShadows(rd, main, (R<u8>(sp + offsetof(FrameStack, targets_ready)) ^ 1u) & 0xff);
     std::memset(reinterpret_cast<void*>(rd + offsetof(Binding::RenderDevice, shadowed_light_ids)), 0, 0x10);
     const u32 count = R<u8>(main + offsetof(RenderView, shadowed_light_count));
     W<u32>(rd + offsetof(Binding::RenderDevice, shadowed_light_count), count);
@@ -1341,12 +1370,17 @@ u64 PS4_SYSV_ABI SecondaryViews(GuestHooks::MidContext* c) {
 }
 
 u64 PS4_SYSV_ABI MotionHistory(GuestHooks::MidContext* c) {
+    Core::Device::NoteDrawingThread();
     const u64 rd = c->r8, frame_data = c->rbx, sp = c->rsp;
     W<u64>(sp + offsetof(FrameStack, render_device), rd); // the displaced instruction
     const u32 last_frame = static_cast<u32>(c->r12), frame = last_frame + 1;
     W<u32>(Global(At::FrameCounter), frame);
     const u32 views = R<u32>(frame_data + offsetof(FrameData, view_count));
     u64 moved = 0;
+    // Nearly all of this loop is waiting for memory: batch, its parts, their objects. Each is fetched some batches ahead (a fetch of a wrong address does nothing; the words read
+    // here early are read by the loop itself a moment later)
+    const bool ahead = Core::Trims::On(Core::Trims::Ahead);
+    const auto fetch = [](u64 address) { _mm_prefetch(reinterpret_cast<const char*>(address), _MM_HINT_T0); };
     for (u32 v = 0; v < views; ++v) {
         const u64 view = frame_data + sizeof(RenderView) * v;
         for (const u32 k : MotionLists) {
@@ -1355,6 +1389,19 @@ u64 PS4_SYSV_ABI MotionHistory(GuestHooks::MidContext* c) {
             const u32 count = R<u32>(list + offsetof(GameArray, count));
             for (u32 b = 0; b < count; ++b) {
                 const u64 batch = R<u64>(batches + 8ull * b);
+                if (ahead) {
+                    if (b + 9 < count) {
+                        fetch(R<u64>(batches + 8ull * (b + 9)) + offsetof(BatchHead, parts));
+                    }
+                    if (b + 6 < count) {
+                        fetch(R<u64>(R<u64>(batches + 8ull * (b + 6)) + offsetof(BatchHead, parts)) + offsetof(InstanceRecord, part_data));
+                    }
+                    if (b + 3 < count) {
+                        if (const u64 next = R<u64>(batches + 8ull * (b + 3)); R<u16>(next + offsetof(BatchHead, part_count)) != 0) {
+                            fetch(R<u64>(R<u64>(next + offsetof(BatchHead, parts)) + offsetof(InstanceRecord, part_data)) + offsetof(TransformHistory, current_slot));
+                        }
+                    }
+                }
                 const u64 parts = R<u64>(batch + offsetof(BatchHead, parts));
                 for (u32 i = 0; i < R<u16>(batch + offsetof(BatchHead, part_count)); ++i) {
                     const u64 obj = R<u64>(parts + sizeof(InstanceRecord) * i + offsetof(InstanceRecord, part_data));
@@ -1397,7 +1444,7 @@ nlohmann::json Report() {
             {"a4f_render_jobs", {{"frames", job_frames.load()}, {"async", jobs_async.load()}, {"graphics", jobs_graphics.load()}}},
             {"a4e_view_scan", {{"frames", scan_frames.load()}, {"without_main_view", scan_without_main.load()}, {"secondary_views", scan_secondary.load()},
                                {"resolution_changes", scan_resolution_changes.load()}}},
-            {"a4d_dynamic_resources", {{"frames", dynamic_frames.load()}, {"updates", dynamic_updates.load()}}},
+            {"a4d_dynamic_resources", {{"frames", dynamic_frames.load()}, {"updates", dynamic_updates.load()}, {"counted", dynamic_counted.load()}, {"bytes", dynamic_bytes.load()}, {"as_the_last_time", dynamic_same.load()}, {"as_the_last_time_bytes", dynamic_same_bytes.load()}}},
             {"a4c_secondary_views", {{"frames", secondary_frames.load()}, {"views", secondary_views.load()}, {"map_failed", secondary_map_failed.load()}}},
             {"rest_dynamic_textures", {{"frames", dyntex_frames.load()}, {"filled", dyntex_filled.load()}, {"dropped", dyntex_dropped.load()}}},
             {"rest_targets", {{"frames", target_frames.load()}, {"rebuilds", target_rebuilds.load()}, {"display_mode", target_display_mode.load()},

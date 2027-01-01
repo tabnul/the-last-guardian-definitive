@@ -127,7 +127,12 @@ void Start(NewImages&& made) {
         return;
     }
     const Vkb::QueueScope no_queue{Vkb::NoQueue}; // work of any of the game's queues may use the image next (issue 74)
-    Vkb::Stream::Defer(Work::Other, [list = std::move(list)](vk::CommandBuffer cmd) {
+    std::vector<Vkb::Stream::Use> uses;
+    uses.reserve(list.size());
+    for (const New& n : list) {
+        uses.push_back(Vkb::Stream::ImageUse(n.image, true));
+    }
+    Vkb::Stream::DeferSaid(Work::Other, std::move(uses), [list = std::move(list)](vk::CommandBuffer cmd) {
         const auto whole = [](const New& n) { return vk::ImageSubresourceRange{n.aspect, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS}; };
         std::vector<vk::ImageMemoryBarrier2> layouts;
         layouts.reserve(list.size());
@@ -226,7 +231,9 @@ Image* Make(const TextureDescription& d, NewImages& made) {
                                                                        .samples = static_cast<vk::SampleCountFlagBits>(samples),
                                                                        .tiling = vk::ImageTiling::eOptimal,
                                                                        .usage = usage,
-                                                                       .sharingMode = vk::SharingMode::eExclusive,
+                                                                       .sharingMode = Vkb::Device::Instance().ImageSharing(),
+                                                                       .queueFamilyIndexCount = Vkb::Device::Instance().ImageFamilyCount(),
+                                                                       .pQueueFamilyIndices = Vkb::Device::Instance().ImageFamilies(),
                                                                        .initialLayout = vk::ImageLayout::eUndefined});
     const VmaAllocationCreateInfo on_card{.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
     VkImage raw{};

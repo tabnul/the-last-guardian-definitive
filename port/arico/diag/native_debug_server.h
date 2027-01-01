@@ -46,6 +46,8 @@ void Register(const std::string& path, const std::string& description, Handler h
 void Publish(const std::string& group, nlohmann::json value);
 /// Everything published so far, as /stats answers it
 nlohmann::json Published();
+/// As Publish, but made only when /stats is asked for (by the thread that answers).
+void Provide(const std::string& group, std::function<nlohmann::json()> make);
 
 /// The report the 20 s snapshot file holds (rare events, /status, /zpassgen, /native, /stats, /invariants), built now. Any thread.
 nlohmann::json CountersSnapshot();

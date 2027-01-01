@@ -37,6 +37,8 @@
     "launcher.flag_reinit_lock_hint": "Sorun #19'daki yükleme çökmesi için düzeltme. Test anahtarı: kapalı, düzeltme olmadan davranıştır.",
     "launcher.flag_sema_fast": "Oyun iş parçacıkları arasında daha hızlı sinyaller",
     "launcher.flag_sema_fast_hint": "Issue #41 düzeltmesi: oyunun iş parçacıkları birbirini daha az bekler, yüzde birkaç daha fazla FPS, en çok yavaş işlemcilerde. Varsayılan olarak açık.",
+    "launcher.flag_new_engine": "Hız motoru",
+    "launcher.flag_new_engine_hint": "Daha fazla FPS: oyunun işi işlemci çekirdeklerine daha iyi dağıtılır. Yalnızca bir hata ararken kapatın: o zaman oyun kendi özgün yöntemiyle çalışır. Varsayılan olarak açık.",
     "launcher.flag_vk_validation": "Vulkan doğrulaması",
     "launcher.flag_vk_validation_hint": "Her grafik çağrısını denetler. Çok yavaştır ve yalnızca Vulkan SDK kuruluyken çalışır. Geliştiriciler için.",
     "launcher.flags_game": "Testler",
@@ -812,6 +814,32 @@
       "name": "Hafif gölgeler",
       "what": "Oyunun dört gölge katmanından kameraya en yakın olanı çıkarır; oyun bazı bölgelerde bunu zaten kendisi yapar. Eski CPU'larda ve Steam Deck'te birkaç % daha fazla FPS; kameraya yakın gölgeler biraz yumuşar. Kapalı, oyunun çıktığı hâlidir."
     },
+    "menu:feather_count": {
+      "name": "Tüyler",
+      "what": "Trico'nun tüylerinin (ve diğer postların) tümünü, ikide birini veya üçte birini görüntüde ve gölgelerde çizer. Diğerleri hareket etmeye devam eder, yalnızca görünmez. İşlemciye tümleşik grafikler içindir; Trico daha seyrek görünür.",
+      "choices": {
+        "100": "Tümü",
+        "50": "Yarısı",
+        "33": "Üçte biri"
+      }
+    },
+    "menu:fog_detail": {
+      "name": "Sis ayrıntısı",
+      "what": "Yeniden başlattıktan sonra geçerli olur. Işık ve sisin görüntü üzerinde ne kadar ince hesaplandığı: oyunun 128 x 72 değeri veya ikisinin de yarısı. Yarısı, işlemciye tümleşik grafikler içindir; ışık huzmeleri yumuşar.",
+      "choices": {
+        "100": "Tam",
+        "50": "Yarısı"
+      }
+    },
+    "menu:engine_preset": {
+      "name": "Motor modu",
+      "what": "Yeniden başlattıktan sonra geçerli olur. Motorun işini nasıl dağıttığını belirler, oyunun görünüşünü asla değiştirmez. Otomatik, kullanılan ekran kartına göre seçer. Harici ekran kartı aynı anda daha çok iş yapar ve iş parçacıklarını uyanık tutar; Tümleşik grafik, işlemci ile grafik yongasının paylaştığı gücü korur.",
+      "choices": {
+        "auto": "Otomatik",
+        "dedicated": "Harici ekran kartı",
+        "integrated": "Tümleşik grafik"
+      }
+    },
     "menu:leaf_ao": {
       "name": "Gerçekçi ağaç gölgesi",
       "what": "Ağaç tepeleri düz ve fazla parlak görünür: içlerindeki ışıkta yaprak katmanları arasında gölge yoktur. Bu ayar tepelerin içindeki ışığı koyulaştırır.",
@@ -1271,6 +1299,19 @@
     "%s could not start. Updating the graphics driver may help. Anti-aliasing is now set to FSR 3.1.": "%s başlatılamadı. Ekran kartı sürücüsünü güncellemek yardımcı olabilir. Kenar yumuşatma artık FSR 3.1 olarak ayarlandı.",
     "%s stopped working. FSR 3.1 is used until the game is restarted.": "%s çalışmayı durdurdu. Oyun yeniden başlatılana kadar FSR 3.1 kullanılıyor.",
     "Shadow timing": "Gölge zamanlaması",
+    "Feathers": "Tüyler",
+    "All (default)": "Tümü (varsayılan)",
+    "Half": "Yarısı",
+    "A third": "Üçte biri",
+    "Draws every feather of Trico (and other fur), every second or every third, in the picture and in the shadows. The others still move, they are only not seen. For graphics inside the processor; Trico looks thinner.": "Trico'nun tüylerinin (ve diğer postların) tümünü, ikide birini veya üçte birini görüntüde ve gölgelerde çizer. Diğerleri hareket etmeye devam eder, yalnızca görünmez. İşlemciye tümleşik grafikler içindir; Trico daha seyrek görünür.",
+    "Fog detail": "Sis ayrıntısı",
+    "Full (default)": "Tam (varsayılan)",
+    "Applies after a restart. How finely light and fog are worked out across the picture: the game's 128 x 72 or half of both. Half is for graphics inside the processor; light shafts get softer.": "Yeniden başlattıktan sonra geçerli olur. Işık ve sisin görüntü üzerinde ne kadar ince hesaplandığı: oyunun 128 x 72 değeri veya ikisinin de yarısı. Yarısı, işlemciye tümleşik grafikler içindir; ışık huzmeleri yumuşar.",
+    "Engine mode": "Motor modu",
+    "Automatic (default)": "Otomatik (varsayılan)",
+    "Dedicated card": "Harici ekran kartı",
+    "Integrated graphics": "Tümleşik grafik",
+    "Applies after a restart. How the engine spreads its work, never how the game looks. Automatic goes by the graphics card in use. Dedicated card does more at the same time and keeps threads awake; Integrated graphics saves power that the processor and the graphics chip share.": "Yeniden başlattıktan sonra geçerli olur. Motorun işini nasıl dağıttığını belirler, oyunun görünüşünü asla değiştirmez. Otomatik, kullanılan ekran kartına göre seçer. Harici ekran kartı aynı anda daha çok iş yapar ve iş parçacıklarını uyanık tutar; Tümleşik grafik, işlemci ile grafik yongasının paylaştığı gücü korur.",
     "Staggered (faster)": "Kademeli (daha hızlı)",
     "Redraws the far shadow maps less often: the nearest every frame, the next every 2nd frame, the far ones every 3rd. A few FPS more on the Steam Deck; far shadows can trail moving objects by a frame. Every frame is as shipped.": "Uzak gölge haritalarını daha seyrek yeniden çizer: en yakını her karede, sonraki her 2. karede, uzaklar her 3. karede. Steam Deck'te birkaç FPS fazla; uzak gölgeler hareketli nesnelerin bir kare gerisinde kalabilir. Her kare, oyunun orijinal hâlidir.",
     "It works on top of an anti-aliasing (DLAA, FSR or TAA) or an upscaler: it uses their depth and motion.": "Bir kenar yumuşatma (DLAA, FSR veya TAA) ya da ölçekleyicinin üzerinde çalışır: onların derinlik ve hareket bilgisini kullanır.",

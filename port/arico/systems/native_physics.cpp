@@ -2,6 +2,7 @@
 // See native_physics.h. Written from the engine's code.
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstring>
@@ -10,6 +11,7 @@
 #include <thread>
 #include <vector>
 #include <immintrin.h>
+#include <fmt/format.h>
 #include <nlohmann/json.hpp>
 
 #include "arico/binding/game_addresses.h"
@@ -28,6 +30,10 @@
 #include "arico/binding/native_hooks.h"
 #include "arico/binding/system_functions.h"
 #include "arico/systems/native_physics.h"
+#include "arico/diag/picks.h"
+#include "arico/systems/native_world.h"
+#include "arico/systems/new_engine/engine.h"
+#include "arico/systems/new_engine/workers.h"
 
 namespace Core::NativePhysics {
 using namespace Core::NativeGuest;
@@ -294,6 +300,111 @@ struct alignas(16) WithManager {
     u8 step[sizeof(StepInfo)];
 };
 static_assert(sizeof(StepInfo) == 0x10);
+/// New engine (part "slices"): the range in some 20 portions for whoever is free. The caller takes portions too and waits only for those that were taken, not for helpers that have not
+/// started (the game's way: five equal parts, the caller waits for all four jobs even when no thread was free to start them).
+struct Portions {
+    std::atomic<u32> users{1}, next{0};
+    u32 n{}, step{}, count{}; // entries, entries a portion, portions
+    alignas(4) u32 finished{0};
+    u64 job{}, vtable{}, holder{}, array{};
+    template <class Run>
+    void Work(Run run) {
+        for (u32 i; (i = next.fetch_add(1, std::memory_order_relaxed)) < count;) {
+            run(i * step, std::min(n, (i + 1) * step));
+        }
+    }
+    void Leave() {
+        if (users.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+            delete this;
+        }
+    }
+    static u64 PS4_SYSV_ABI Help(u64 payload) {
+        auto* p = R<Portions*>(payload + (offsetof(RangeJob, holder) - offsetof(JobRecord, payload_functions)));
+        p->Work([p](u32 lo, u32 hi) { // the game's own job on one portion; it counts itself as finished
+            struct alignas(8) {
+                u64 vtable, zero, holder, array;
+                u32 lo, hi;
+                u64 counter;
+            } part{Global(p->vtable), 0, p->holder, p->array, lo, hi, reinterpret_cast<u64>(&p->finished)};
+            CallA(p->job, reinterpret_cast<u64>(&part));
+        });
+        p->Leave();
+        return 0;
+    }
+};
+bool Sliced() {
+    return NewEngine::Has(NewEngine::Part::Slices);
+}
+/// New engine (part "bodies"): `n` entries in some 20 portions, shared out by our own workers. No job of the game is made, nobody waits for a helper that has not started
+bool BodiesOurs() {
+    return NewEngine::Has(NewEngine::Part::Bodies);
+}
+template <class Walk>
+void Share(u32 n, u32 task, Walk walk) {
+    const u32 step = std::max(8u, (n + 19) / 20), helpers = NewEngine::BodyHelpers(task);
+    if (helpers == 0) {
+        walk(0u, n);
+    } else {
+        NewEngine::Workers::Each((n + step - 1) / step, [&](u32 i) { walk(i * step, std::min(n, (i + 1) * step)); }, helpers);
+    }
+}
+/// The engine's parallel walk over an array (`array`, count `n`): up to 0x13 entries the caller walks them all; above, four pool jobs
+/// (`job`, payload vtable `vtable`; payload + 0x10 the holder of the manager, + 0x18 the array, + 0x20 / + 0x24 the range, + 0x28 the
+/// done counter) take a fifth each and the caller walks the rest, then waits for the four.
+template <class Walk>
+void Spread(u64 job, u64 vtable, u64 holder, u64 array, u32 n, Walk walk) {
+    if (n <= 0x13) {
+        walk(0u, n);
+        return;
+    }
+    if (BodiesOurs()) {
+        const bool end_of_step = job == At::WorldStepJob; // (PhysicsEndPhase0's walk is long enough to share)
+        Share(n, end_of_step ? 2 : 0, walk);
+        return;
+    }
+    if (Sliced()) {
+        auto* p = new Portions;
+        p->n = n, p->step = std::max(8u, (n + 19) / 20), p->count = (n + p->step - 1) / p->step;
+        p->job = job, p->vtable = vtable, p->holder = holder, p->array = array;
+        const u32 helpers = std::min(3u, p->count - 1);
+        p->users.fetch_add(helpers, std::memory_order_relaxed);
+        for (u32 k = 0; k < helpers; ++k) {
+            Job(reinterpret_cast<u64>(&Portions::Help), 0, vtable, [&](u64 j) { W<u64>(j + offsetof(RangeJob, holder), reinterpret_cast<u64>(p)); });
+        }
+        const std::atomic_ref<u32> finished(p->finished);
+        p->Work([&](u32 lo, u32 hi) {
+            walk(lo, hi);
+            finished.fetch_add(1);
+        });
+        for (u32 tries = 0; finished.load() < p->count;) {
+            Backoff(tries);
+        }
+        p->Leave();
+        return;
+    }
+    const u32 q = n / 5;
+    u32 done = 0;
+    for (u32 k = 0; k < 4; ++k) {
+        Job(Global(job), 0, vtable, [&](u64 j) {
+            W<u64>(j + offsetof(RangeJob, holder), holder);
+            W<u64>(j + offsetof(RangeJob, list), array);
+            W<u32>(j + offsetof(RangeJob, first), k * q);
+            W<u32>(j + offsetof(RangeJob, end), (k + 1) * q);
+            W<u64>(j + offsetof(RangeJob, done_count), reinterpret_cast<u64>(&done));
+        });
+    }
+    walk(4 * q, n);
+    while (std::atomic_ref<u32>(done).load() < 4) {
+        std::this_thread::yield();
+    }
+}
+/// The objects lo to hi - 1 of an array of pointers: virtual `slot` of each, with `step`.
+void TellEach(u64 list, u32 slot, u64 step, u32 lo, u32 hi) {
+    for (u32 i = lo; i < hi; ++i) {
+        const u64 o = R<u64>(R<u64>(list) + 8ll * static_cast<s32>(i));
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(Vcall(o, slot))(o, step);
+    }
+}
 /// PhysicsBeginPhase0: the world's pre-step (virtual + 0x150), the manager's flush (PhysicsFlush with 1), virtual + 0x158,
 /// the begin callback (+ 0x28), then under the job counter + 0x360 (TakeLock before and after, cleared between) the two body lists
 /// (+ 0x270, + 0x288) told the step twice (TellPhysicsStep with the step, TellPhysicsStepContext with the manager and a copy), then virtual + 0x58.
@@ -308,13 +419,34 @@ void BeginPhase0(u64 p) {
         }
         CallA(At::TakeLock, p + offsetof(PhysicsManager, read_lock));
         u64 with_step = reinterpret_cast<u64>(&step);
-        CallA(At::TellPhysicsStep, reinterpret_cast<u64>(&with_step), p + offsetof(PhysicsManager, stepped_objects));
-        CallA(At::TellPhysicsStep, reinterpret_cast<u64>(&with_step), p + offsetof(PhysicsManager, begin_objects));
         WithManager ctx{};
         ctx.manager = p;
         std::memcpy(ctx.step, &step, sizeof(ctx.step));
-        CallA(At::TellPhysicsStepContext, reinterpret_cast<u64>(&ctx), p + offsetof(PhysicsManager, stepped_objects));
-        CallA(At::TellPhysicsStepContext, reinterpret_cast<u64>(&ctx), p + offsetof(PhysicsManager, begin_objects));
+        const u64 lists[2] = {p + offsetof(PhysicsManager, stepped_objects), p + offsetof(PhysicsManager, begin_objects)};
+        if (BodiesOurs()) {
+            // First round over both lists at once: a body (01f99af0) copies its place out of the physics world, a joint (01f9c330) looks whether its two bodies and itself are in it. Both only
+            // read the world and write themselves. Second round: a body (01f99c30) may enter or leave the world and take its joints out, a joint (01f9c4c0) enters or leaves after that: bodies first
+            const u32 first = R<u32>(lists[0] + offsetof(GameArray, count)), joints = R<u32>(lists[1] + offsetof(GameArray, count));
+            const u64 second = reinterpret_cast<u64>(&ctx) + offsetof(WithManager, step);
+            Share(first + joints, 1, [&](u32 lo, u32 hi) {
+                TellEach(lists[0], u32{offsetof(SteppedBodyFunctions, step_begins)}, with_step, lo, std::min(hi, first));
+                TellEach(lists[1], u32{offsetof(SteppedBodyFunctions, step_begins)}, with_step, std::max(lo, first) - first, std::max(hi, first) - first);
+            });
+            Share(first, 1, [&](u32 lo, u32 hi) { TellEach(lists[0], u32{offsetof(SteppedBodyFunctions, step_begins_second)}, second, lo, hi); });
+            Share(joints, 1, [&](u32 lo, u32 hi) { TellEach(lists[1], u32{offsetof(SteppedBodyFunctions, step_begins_second)}, second, lo, hi); });
+        } else if (Sliced()) { // (the same four walks, each in portions; one after the other as in the game)
+            for (const u64 list : lists) {
+                Spread(At::TellStepJob, At::TellStepJobFunctions, reinterpret_cast<u64>(&with_step), list, R<u32>(list + offsetof(GameArray, count)), [&](u32 lo, u32 hi) { TellEach(list, u32{offsetof(SteppedBodyFunctions, step_begins)}, with_step, lo, hi); });
+            }
+            for (const u64 list : lists) {
+                Spread(At::TellStepContextJob, At::TellStepContextJobFunctions, reinterpret_cast<u64>(&ctx), list, R<u32>(list + offsetof(GameArray, count)), [&](u32 lo, u32 hi) { TellEach(list, u32{offsetof(SteppedBodyFunctions, step_begins_second)}, reinterpret_cast<u64>(&ctx) + offsetof(WithManager, step), lo, hi); });
+            }
+        } else {
+            CallA(At::TellPhysicsStep, reinterpret_cast<u64>(&with_step), lists[0]);
+            CallA(At::TellPhysicsStep, reinterpret_cast<u64>(&with_step), lists[1]);
+            CallA(At::TellPhysicsStepContext, reinterpret_cast<u64>(&ctx), lists[0]);
+            CallA(At::TellPhysicsStepContext, reinterpret_cast<u64>(&ctx), lists[1]);
+        }
         std::atomic_ref<u32>(*reinterpret_cast<u32*>(p + offsetof(PhysicsManager, read_lock))).store(0);
         CallA(At::TakeLock, p + offsetof(PhysicsManager, read_lock));
         reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(Vcall(p, offsetof(PhysicsManagerFunctions, step)))(p, reinterpret_cast<u64>(&step));
@@ -342,6 +474,8 @@ void EndPhase0(u64 p) {
             for (u32 i = 0; i < n; ++i) {
                 tell(i);
             }
+        } else if (BodiesOurs() || Sliced()) {
+            Spread(At::WorldStepJob, At::WorldStepJobFunctions, reinterpret_cast<u64>(&ctx), list, n, [&](u32 lo, u32 hi) { TellEach(list, u32{offsetof(SteppedBodyFunctions, step_told)}, step_copy, lo, hi); });
         } else {
             const u32 fifth = n / 5;
             const u32 four = static_cast<u32>((u64{n} * 0xcccccccdull) >> 32) & 0xfffffffcu;
@@ -362,7 +496,10 @@ void EndPhase0(u64 p) {
                 std::this_thread::yield();
             }
         }
-        CallA(At::WorldTransformRelease, R<u64>(R<u64>(Global(At::App)) + offsetof(GameApp, world)));
+        // every object brought up to date (World_Transform). The game's walk makes a job for each tree and tells the flat list that somebody else was there; ours stops only where something moved
+        if (!BodiesOurs() || NativeWorld::WorldTransform(0, 0, 0, 0, 0, 0, 0, 0) == 0) {
+            CallA(At::WorldTransformRelease, R<u64>(R<u64>(Global(At::App)) + offsetof(GameApp, world)));
+        }
         W<u32>(p + offsetof(PhysicsManager, phases_done), R<u32>(p + offsetof(PhysicsManager, phases_done)) + 1);
     });
 }
@@ -1000,31 +1137,6 @@ void Roster(u64 p, u32 base, u64 array_lock, u32 shape_at, u32 back_at, u64 grou
     }
     W<u32>(p + base + offsetof(PhysicsRoster, entry_count), R<u32>(array + offsetof(GameArray, count)));
     ArrayUnlock(array);
-}
-/// The engine's parallel walk over an array (`array`, count `n`): up to 0x13 entries the caller walks them all; above, four pool jobs
-/// (`job`, payload vtable `vtable`; payload + 0x10 the holder of the manager, + 0x18 the array, + 0x20 / + 0x24 the range, + 0x28 the
-/// done counter) take a fifth each and the caller walks the rest, then waits for the four.
-template <class Walk>
-void Spread(u64 job, u64 vtable, u64 holder, u64 array, u32 n, Walk walk) {
-    if (n <= 0x13) {
-        walk(0u, n);
-        return;
-    }
-    const u32 q = n / 5;
-    u32 done = 0;
-    for (u32 k = 0; k < 4; ++k) {
-        Job(Global(job), 0, vtable, [&](u64 j) {
-            W<u64>(j + offsetof(RangeJob, holder), holder);
-            W<u64>(j + offsetof(RangeJob, list), array);
-            W<u32>(j + offsetof(RangeJob, first), k * q);
-            W<u32>(j + offsetof(RangeJob, end), (k + 1) * q);
-            W<u64>(j + offsetof(RangeJob, done_count), reinterpret_cast<u64>(&done));
-        });
-    }
-    walk(4 * q, n);
-    while (std::atomic_ref<u32>(done).load() < 4) {
-        std::this_thread::yield();
-    }
 }
 /// A walk run by the engine's range function (context: vtable, 0, holder, array, range, counter; the range passed apart).
 struct alignas(8) RangeContext {

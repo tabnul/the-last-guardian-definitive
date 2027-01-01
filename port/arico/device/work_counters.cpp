@@ -11,7 +11,7 @@
 namespace Core::NativeDraw {
 
 namespace Vkb {
-std::atomic<u64> draws{0}, inline_draws{0}, dispatches{0}, indirect_dispatches{0};
+Core::Trims::Tally draws{0}, inline_draws{0}, dispatches{0}, indirect_dispatches{0};
 } // namespace Vkb
 
 LiveCounters& Live() {

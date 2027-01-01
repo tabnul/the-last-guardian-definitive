@@ -3,11 +3,14 @@
 
 #include <atomic>
 
+#include "arico/diag/trims.h"
+
 namespace Core::Device {
 
 namespace {
 struct alignas(64) Counter { // a cache line each: draws are counted from several threads
-    std::atomic<u64> done{0}, failed{0}, not_built{0}, nothing{0};
+    Core::Trims::Tally done{0}; ///< (each thread counts for itself)
+    std::atomic<u64> failed{0}, not_built{0}, nothing{0};
 };
 Counter counters[static_cast<u32>(Call::Count_)];
 
@@ -27,7 +30,11 @@ CallCounts Counts(Call call) {
 
 void Note(Call call, Result result) noexcept {
     Counter& c = counters[static_cast<u32>(call)];
-    (result == Result::Done ? c.done : result == Result::Failed ? c.failed : result == Result::Nothing ? c.nothing : c.not_built).fetch_add(1, std::memory_order_relaxed);
+    if (result == Result::Done) {
+        c.done.fetch_add(1);
+        return;
+    }
+    (result == Result::Failed ? c.failed : result == Result::Nothing ? c.nothing : c.not_built).fetch_add(1, std::memory_order_relaxed);
 }
 
 } // namespace Core::Device

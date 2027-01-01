@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
+#include <span>
+
 #include <nlohmann/json_fwd.hpp>
 
+#include "arico/tracker/landings.h"
 #include "arico/vk/vk_common.h"
 #include "arico/vk/vk_storage.h"
 
@@ -23,6 +26,13 @@ bool Find(const MemoryRange& range, bool recording, Storage::Memory& out);
 
 /// Copies what the submissions up to `value` made into the game's memory
 void Deliver(u64 value);
+
+/// For the physics question's own parcel (Stream::NoteLanding), on its thread. Before the processor's first look at a landing the card has finished:
+void MakeVisible(u64 id);
+/// The parcel is over on the card: its landings go into the game's memory
+void DeliverParcel(std::span<const Tracker::LandingList::Piece> pieces);
+/// Not the parcel's end but that of submission `value` brings this landing to the game
+void GoWith(u64 id, u64 value);
 /// Once a frame
 void Tick();
 

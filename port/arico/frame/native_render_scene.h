@@ -14,6 +14,10 @@ struct MidContext;
 
 namespace Core::NativeRenderScene {
 
+/// Two lanes on the card: the first post stage of the picture before, made in front of the new picture's first shadows. `second`: RenderScene's fourth argument.
+/// From the lamp shadows of RenderFrame, or from S1 when that was not reached; S5 takes its labels
+void PostBeforeShadows(u64 rd, u64 view, u32 second);
+
 /// S1, the cascade shadow maps: mid hook (after the prologue), continues at CascadeShadowsEnd.
 u64 PS4_SYSV_ABI CascadeShadows(GuestHooks::MidContext* context);
 
@@ -52,6 +56,8 @@ u64 PS4_SYSV_ABI AsyncLabel(GuestHooks::MidContext* context);
 /// S10, the GPU particles on the async context (setup, emitter uploads, the per-group simulation dispatches with the compute variant cache): mid hook at AsyncLabelEnd
 /// (S9's end), continues at ParticleSetupEnd.
 u64 PS4_SYSV_ABI ParticleSetup(GuestHooks::MidContext* context);
+/// (TLG_TRIMS 2048 / 4096) UpdateSubresource of a whole plain dynamic constant buffer, done by us. False: not such a buffer or context, the engine has to.
+bool PlainConstantsWrite(std::uint64_t ctx, std::uint64_t buffer, std::uint64_t source);
 
 /// S11, the async wait, the cascade shadow mask and the spot shadow boxes: mid hook at ParticleSetupEnd (S10's end), continues at ShadowMasksEnd.
 u64 PS4_SYSV_ABI ShadowMasks(GuestHooks::MidContext* context);

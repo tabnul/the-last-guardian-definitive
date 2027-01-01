@@ -8,7 +8,11 @@
 
 namespace Core::Binding::At {
 
+inline constexpr u64 ImageStart = 0x01000000; ///< where the game program begins
+inline constexpr u64 HalfEach = 0x024bf860; ///< 0.5 in every lane
+inline constexpr u64 PackedTreeStepScale = 0x024bf8f0; ///< of a TriangleTreeNode step
 inline constexpr u64 TextSystem = 0x024c0e74;
+inline constexpr u64 TriangleKeyMasks = 0x024d7720; ///< u32 per number of part bits
 inline constexpr u64 MemoryConfigOpen = 0x024d8fca;
 inline constexpr u64 MemoryConfigClose = 0x024d8fcc;
 inline constexpr u64 TextSystem_2 = 0x024da39c;
@@ -202,6 +206,8 @@ inline constexpr u64 NumberMinus3_15 = 0x024eff70;
 inline constexpr u64 NumberMinus0_5_15 = 0x024eff74;
 inline constexpr u64 Number1_16 = 0x024eff78;
 inline constexpr u64 Number0_10 = 0x024eff7c;
+inline constexpr u64 AreaBoxMost = 0x024f00bc; ///< float: the asked middle is held below this
+inline constexpr u64 AreaBoxLeast = 0x024f00c0; ///< float: and above this
 inline constexpr u64 Number1EMinus05_14 = 0x024f0414;
 inline constexpr u64 Number1_17 = 0x024f0418;
 inline constexpr u64 NumberMinus3_16 = 0x024f041c;
@@ -365,6 +371,7 @@ inline constexpr u64 Number1_31 = 0x024f1fc0;
 inline constexpr u64 Number0_1_6 = 0x024f1fc4;
 inline constexpr u64 Number0_99 = 0x024f1fc8;
 inline constexpr u64 Number0_3_4 = 0x024f1fcc;
+inline constexpr u64 LeastTurnSquared = 0x024f29e0; ///< float: below it the vector part of a rotation is taken as it is
 inline constexpr u64 Number9_53674EMinus07 = 0x024fa898;
 inline constexpr u64 FlockPlaces = 0x024faa40; ///< offset and direction of each flock around Trico
 inline constexpr u64 TextKnNKnNKnN = 0x024faba0;
@@ -478,6 +485,7 @@ inline constexpr u64 Number1_33 = 0x02538938;
 inline constexpr u64 Number1_34 = 0x02538998;
 inline constexpr u64 Number1_35 = 0x025389a0;
 inline constexpr u64 FogLengthFloor = 0x025389a8;
+inline constexpr u64 ScriptExecuteCommandTable = 0x0253afb0; ///< the script machine's loop: per command the distance from here to its code
 inline constexpr u64 TextTaskAi2InterestsTick = 0x0253dd9a;
 inline constexpr u64 TextTaskGameObjectManagerTick = 0x0253df33;
 inline constexpr u64 TextTaskTricoPhysicsExtTickAnimationPostPhysicsTick = 0x0253dfc2;
@@ -659,5 +667,6 @@ inline constexpr u64 CascadeCullStage = 0x025de0c0;
 inline constexpr u64 TileSetFormatsFirst = 0x025de990;
 inline constexpr u64 TileSetFormatsSecond = 0x025de994;
 inline constexpr u64 DataFormatBits = 0x025e0620; ///< u32 per data format: the bits of one element
+inline constexpr u64 ImageEnd = 0x06b10000; ///< the first address behind the game program and its variables
 
 } // namespace Core::Binding::At

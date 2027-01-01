@@ -10,6 +10,7 @@
 #include <string>
 #include <vk_mem_alloc.h>
 #include "base/log.h"
+#include "arico/vk/frame_work.h"
 #include "arico/vk/vk_context.h"
 #include "arico/vk/vk_scheduler.h"
 
@@ -180,11 +181,7 @@ bool FsrFg::Record(vk::CommandBuffer cmdbuf, const Core::Vkb::Output::Frame& fra
     bool reset = frame.reset;
     if (display_width != width || display_height != height || render_width != depth.width || render_height != depth.height ||
         (cam != nullptr && depth_inverted != inverted) || small_depth_format != depth.format) {
-        {
-            // the old images may still be in use by submitted work: every queue waits at the queue lock (as DlssGlue's IdleDevice)
-            std::scoped_lock queue_lock{Scheduler::submit_mutex};
-            (void)instance.GetDevice().waitIdle();
-        }
+        (void)Core::Vk::FrameWork::WaitForCard(instance.GetDevice()); // the old images may still be in use by submitted work
         Destroy();
         if (!Create(width, height, depth.width, depth.height, depth_inverted, depth.format)) {
             LOG_ERROR(Render_Vulkan, "vkb frame generation (FSR): could not be created ({}x{}, from {}x{})", width, height, depth.width, depth.height);

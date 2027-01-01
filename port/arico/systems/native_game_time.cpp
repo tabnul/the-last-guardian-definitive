@@ -26,6 +26,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "arico/binding/ai.h"
 #include "arico/binding/game_addresses.h"
 #include "base/types.h"
 #include "arico/binding/frame_counts.h"
@@ -39,6 +40,7 @@
 #include "arico/binding/native_hooks.h"
 #include "arico/binding/system_places.h"
 #include "arico/diag/native_timeline.h"
+#include "arico/binding/native_guest.h"
 
 // app/tlg_lua.cpp: set while a game fix's slow-motion 30 FPS cap runs; the continuous step below then gives way to the game's own step.
 extern "C" volatile unsigned char tlg_slowmo_game_step;
@@ -276,7 +278,8 @@ u64 PS4_SYSV_ABI FootPinFrames(GuestHooks::MidContext* context) {
     float t, prev;
     std::memcpy(&t, reinterpret_cast<const void*>(context->rbp - PinTimeBelowFrame), sizeof(t));
     std::memcpy(&prev, context->ymm[1], sizeof(prev));
-    const double frames = std::floor(static_cast<double>(t) * 30.0) - std::floor(static_cast<double>(prev) * 30.0);
+    // the game's own rounding (float product, cut to a whole number; 023330e0): it reads the frames back from there, so each frame is read once
+    const double frames = static_cast<double>(static_cast<s32>(t * 30.0f)) - static_cast<double>(static_cast<s32>(prev * 30.0f));
     float diff = 0.0f;
     if (const float own = t - prev; own >= ConsoleStep) {
         c_pin_game_frames.fetch_add(static_cast<u64>(own * 30.0f), std::memory_order_relaxed); // what the game's own code would take
@@ -427,6 +430,7 @@ struct ImpactSlot {
 ImpactSlot impact_slots[128]{};
 std::atomic_flag impact_lock = ATOMIC_FLAG_INIT;
 std::atomic<u64> c_impact_posts{0}, c_impact_held{0};
+std::atomic<u64> c_soldier_turns{0}; // C-h below
 u64 PS4_SYSV_ABI ImpactPost(GuestHooks::MidContext* context) {
     if (!FrameCountsOn()) {
         return 0;
@@ -464,10 +468,10 @@ u64 PS4_SYSV_ABI ImpactPost(GuestHooks::MidContext* context) {
     if (frame == 0) {
         slot->time = 0.0f;
     } else {
-        slot->time = std::min(slot->time + dt, ConsoleStep);
+        slot->time = std::min(slot->time + dt, 2.0f * ConsoleStep); // the rest of a step counts for the next post (without it: 20 a second at 40 FPS)
         post = slot->time >= ConsoleStep - 0.004f; // a 30 FPS frame a few ms short still posts
         if (post) {
-            slot->time = std::max(0.0f, slot->time - ConsoleStep);
+            slot->time -= ConsoleStep;
         }
     }
     impact_lock.clear(std::memory_order_release);
@@ -476,6 +480,26 @@ u64 PS4_SYSV_ABI ImpactPost(GuestHooks::MidContext* context) {
         c_impact_held.fetch_add(1, std::memory_order_relaxed);
     } else if (c_impact_posts.fetch_add(1, std::memory_order_relaxed) == 0) {
         std::printf("Frame counts: a soldier's hit launch is posted at the 30 FPS pace\n");
+    }
+    return 0;
+}
+
+// C-h. A soldier turns to a new random direction in 5 to 35 updates (SoldierAi2_PlayerInteract: turn_updates_left = the updates left, + 0x350 = one update's part). Hooked where
+// the count is known and the part is not worked out yet (0x01540050, eax = the count, rdi = the soldier's data): the count becomes the same time in updates of now.
+u64 PS4_SYSV_ABI SoldierTurn(GuestHooks::MidContext* context) {
+    const float f = RawFrameTime() * 30.0f;
+    if (!FrameCountsOn() || !(f > 0.0f && f < 1.0f)) {
+        return 0;
+    }
+    const s32 count = static_cast<s32>(context->rax);
+    const s32 own = static_cast<s32>(static_cast<float>(count) / f + 0.5f);
+    if (count <= 0 || own == count) {
+        return 0;
+    }
+    std::memcpy(reinterpret_cast<void*>(context->rdi + offsetof(SoldierData, turn_updates_left)), &own, sizeof(own));
+    context->rax = static_cast<u32>(own);
+    if (c_soldier_turns.fetch_add(1, std::memory_order_relaxed) == 0) {
+        std::printf("Frame counts: a soldier's turn takes the time it takes at 30 FPS (%d updates for %d)\n", own, count);
     }
     return 0;
 }
@@ -552,6 +576,9 @@ u64 FindHandler(const char* name) {
     if (n == "impact_post") {
         return reinterpret_cast<u64>(&ImpactPost);
     }
+    if (n == "soldier_turn") {
+        return reinterpret_cast<u64>(&SoldierTurn);
+    }
     if (n == "work_fallback_probe") {
         return reinterpret_cast<u64>(&WorkFallbackProbe);
     }
@@ -585,7 +612,8 @@ void Report() {
                                                          {"break_delay_calls", c_break_calls.load()}, {"break_delay_held", c_break_held.load()}, {"break_delay_ticks", c_break_ticks.load()},
                                                          {"work_default_refreshed", c_work_default.load()}, {"work_fallback_probe", c_work_fallback.load()},
                                                          {"work_fallback_probe_calls", c_work_fallback_all.load()},
-                                                         {"impact_posts", c_impact_posts.load()}, {"impact_posts_held", c_impact_held.load()}}},
+                                                         {"impact_posts", c_impact_posts.load()}, {"impact_posts_held", c_impact_held.load()},
+                                                         {"soldier_turns", c_soldier_turns.load()}}},
                                        {"note", "factor = raw frame time * 30; 1 at 30 fps, 0.25 at 120 fps"}});
     NativeFrameRates::Report();
 }

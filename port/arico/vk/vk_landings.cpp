@@ -42,7 +42,7 @@ std::mutex mutex;
 std::vector<Buffer> idle;
 u64 idle_bytes{0}, frame{0};
 
-std::atomic<u64> made{0}, made_bytes{0}, buffers_made{0}, failed{0}, delivered{0}, delivered_bytes{0}, reads{0}, only_a_part{0}, too_late{0}, on_top{0}, abandoned{0};
+std::atomic<u64> made{0}, made_bytes{0}, buffers_made{0}, failed{0}, delivered{0}, delivered_bytes{0}, reads{0}, only_a_part{0}, too_late{0}, on_top{0}, abandoned{0}, parcel_waits{0};
 void Count(std::atomic<u64>& counter, u64 n = 1) {
     counter.fetch_add(n, std::memory_order_relaxed);
 }
@@ -78,7 +78,7 @@ bool Take(u64 bytes, Buffer& out) {
                                 .size = room,
                                 .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
                                          VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
-                                .sharingMode = VK_SHARING_MODE_EXCLUSIVE};
+                                .sharingMode = Vkb::Device::Instance().BufferSharing(), .queueFamilyIndexCount = Vkb::Device::Instance().BufferFamilyCount(), .pQueueFamilyIndices = Vkb::Device::Instance().BufferFamilies()};
     const VmaAllocationCreateInfo want{.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT, .usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST};
     VkBuffer buffer{};
     VmaAllocation memory{};
@@ -148,8 +148,7 @@ void Begin(vk::CommandBuffer cmd, const Storage::Memory& to) {
             (void)Stream::CopyAhead(landing.game, to.buffer, before, landing.bytes);
         }
     }
-    list.Recorded(to.landing, Stream::RecordingValue());
-    Stream::NoteLanding();
+    list.Recorded(to.landing, Stream::NoteLanding({.id = to.landing, .buffer = to.buffer, .host = landing.host}));
 }
 
 bool Any() {
@@ -187,6 +186,38 @@ void Deliver(u64 value) {
     GiveBack(done);
 }
 
+void MakeVisible(u64 id) {
+    Landing landing;
+    if (list.Get(id, landing)) {
+        vmaInvalidateAllocation(Allocator(), Memory(landing.memory), 0, VK_WHOLE_SIZE);
+    }
+}
+
+void DeliverParcel(std::span<const LandingList::Piece> pieces) {
+    if (pieces.empty()) {
+        return;
+    }
+    for (u32 round = 0; round < 4; ++round) {
+        std::vector<Landing> done;
+        const u64 wait_for = list.DeliverParcel(pieces, Stream::CompletedValue(), round < 3 ? Stream::LastValue() : 0, done,
+                                                [](const Landing& l) { vmaInvalidateAllocation(Allocator(), Memory(l.memory), 0, VK_WHOLE_SIZE); });
+        for (const Landing& l : done) {
+            Count(delivered);
+            Count(delivered_bytes, l.bytes);
+        }
+        GiveBack(done);
+        if (wait_for == 0) {
+            return;
+        }
+        Count(parcel_waits);
+        Stream::Wait(wait_for); // older work of the same memory: it is in front of the parcel on the card, so this is short
+    }
+}
+
+void GoWith(u64 id, u64 value) {
+    list.Recorded(id, value);
+}
+
 void Tick() {
     Deliver(Stream::CompletedValue());
     std::vector<Landing> dropped;
@@ -211,7 +242,7 @@ void Tick() {
 nlohmann::json Report() {
     nlohmann::json report{{"made", made.load()}, {"made_mb", made_bytes.load() >> 20}, {"buffers_made", buffers_made.load()}, {"no_memory", failed.load()},
                           {"delivered", delivered.load()}, {"delivered_mb", delivered_bytes.load() >> 20}, {"waiting", list.Size()}, {"read_before_delivery", reads.load()},
-                          {"read_a_part_only", only_a_part.load()}, {"read_before_recorded", too_late.load()}, {"on_top_of_another", on_top.load()}, {"never_made", abandoned.load()}};
+                          {"read_a_part_only", only_a_part.load()}, {"read_before_recorded", too_late.load()}, {"on_top_of_another", on_top.load()}, {"never_made", abandoned.load()}, {"parcel_waited_for_older", parcel_waits.load()}};
     const std::scoped_lock lock{mutex};
     report["idle_mb"] = idle_bytes >> 20;
     return report;

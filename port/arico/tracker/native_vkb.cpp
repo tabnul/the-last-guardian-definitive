@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "arico/tracker/native_vkb.h"
+#include "arico/diag/native_answer_trace.h"
+#include "arico/device/map_copies.h"
 
 #include <fmt/format.h>
 #include <array>
@@ -33,6 +35,8 @@
 #include "arico/vk/native_vkb_objects.h"
 #include "arico/tracker/native_vkb_stream.h"
 #include "arico/diag/native_vkb_work_census.h"
+#include "arico/systems/new_engine/engine.h"
+#include "arico/systems/new_engine/workers.h"
 
 namespace Core::Vkb {
 
@@ -124,6 +128,9 @@ void Run(const Entry& entry, bool graphics, u32 pipe_id) {
             entry.fence.Signal([](void*, u64, u32) {}, irq); // K1: an older unit's end: its interrupt, not its label value
         } else {
             entry.fence.Signal(WriteGuest, irq);
+            if (entry.unit != 0 && NewEngine::On()) {
+                NewEngine::Workers::Told(); // (the physics answer: the job that reads it may wait for this word)
+            }
         }
         c_fences[graphics ? 0 : 1].fetch_add(1, std::memory_order_relaxed);
         break;
@@ -138,6 +145,9 @@ void Run(const Entry& entry, bool graphics, u32 pipe_id) {
             }
         }
         std::memcpy(reinterpret_cast<void*>(entry.address), entry.data.data(), entry.bytes);
+        if (entry.unit != 0 && NewEngine::On()) {
+            NewEngine::Workers::Told();
+        }
         c_writes.fetch_add(1, std::memory_order_relaxed);
         break;
     }
@@ -457,6 +467,7 @@ struct Pending {
     bool graphics;
     u32 pipe_id;
     std::chrono::steady_clock::time_point made{}; ///< when the engine made the submit (V4g: the latency to its records)
+    AnswerTrace::Asked* asked = nullptr;          ///< (answer trace)
 };
 std::atomic<u64> c_latency_us[2]{}, c_latency_n[2]{}, c_latency_max_us[2]{}, c_queue_us[2]{};
 void NoteQueued(u32 k, std::chrono::steady_clock::time_point made) {
@@ -478,7 +489,15 @@ void CompletionThread() {
             job = std::move(pending.front());
             pending.pop_front();
         }
+        if (job.asked != nullptr) [[unlikely]] {
+            job.asked->popped.store(AnswerTrace::NowNs());
+            Stream::Wait(job.value - 1);
+            job.asked->before.store(AnswerTrace::NowNs());
+        }
         Stream::Wait(job.value);
+        if (job.asked != nullptr) [[unlikely]] {
+            job.asked->done.store(AnswerTrace::NowNs());
+        }
         // sensitivity experiment: TLG_VKB_COMPUTE_DELAY_US=N runs the records of a compute submit N us later (is the compute round trip on the frame's critical path)
         static const u64 compute_delay_us = Core::Diag::U64("TLG_VKB_COMPUTE_DELAY_US", 0);
         if (compute_delay_us != 0 && !job.graphics && !job.entries.empty()) {
@@ -489,11 +508,19 @@ void CompletionThread() {
         for (const Entry& entry : job.entries) {
             Run(entry, job.graphics, job.pipe_id);
         }
+        if (job.asked != nullptr) [[unlikely]] {
+            job.asked->told.store(AnswerTrace::NowNs());
+            job.asked->value.store(job.value);
+        }
         if (job.made != std::chrono::steady_clock::time_point{}) {
             const u64 us = static_cast<u64>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - job.made).count());
             const u32 k = job.graphics ? 0 : 1;
             c_latency_us[k].fetch_add(us, std::memory_order_relaxed);
             c_latency_n[k].fetch_add(1, std::memory_order_relaxed);
+            if (job.graphics) {
+                const u64 made = static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(job.made.time_since_epoch()).count());
+                Core::TestDelay::CardFinished(made, made + us * 1000);
+            }
             if (us > c_latency_max_us[k].load(std::memory_order_relaxed)) {
                 c_latency_max_us[k].store(us, std::memory_order_relaxed);
             }
@@ -502,11 +529,11 @@ void CompletionThread() {
     }
 }
 
-void Complete(u64 value, std::vector<Entry>&& entries, bool graphics, u32 pipe_id, std::chrono::steady_clock::time_point made = {}) {
+void Complete(u64 value, std::vector<Entry>&& entries, bool graphics, u32 pipe_id, std::chrono::steady_clock::time_point made = {}, AnswerTrace::Asked* asked = nullptr) {
     static std::once_flag started;
     std::call_once(started, [] { std::thread{CompletionThread}.detach(); });
     std::scoped_lock lock{pending_mutex};
-    pending.push_back({value, std::move(entries), graphics, pipe_id, made});
+    pending.push_back({value, std::move(entries), graphics, pipe_id, made, asked});
     c_overlap_most_pending.store(std::max<u64>(c_overlap_most_pending.load(std::memory_order_relaxed), pending.size()), std::memory_order_relaxed);
     pending_changed.notify_one();
 }
@@ -526,6 +553,7 @@ std::vector<Entry> Take(u32 queue) {
 std::atomic<u64> c_lap_waits{0}, c_lap_wait_us{0}, c_lap_gave_up{0};
 
 void SubmitGraphics() {
+    Core::NativeDraw::TakeMapCopiesAtSubmit(); // the Map copies that waited for the submit
     c_submits[0].fetch_add(1, std::memory_order_relaxed);
     // Test (TLG_VKB_LAP_FENCE=<submits>, default 0 = off): the engine's thread waits here until the GPU has finished the graphics submit that many submits back.
     // The game rewrites its per-object constants (lights, scene slots, instance data) in rings of three a few frames later, and our GPU reads the ring itself; if the
@@ -581,7 +609,9 @@ void SubmitGraphics() {
                 frame_values[1] = value;
                 if (two_back != 0) {
                     const auto t0 = std::chrono::steady_clock::now();
+                    AnswerTrace::resolver_in.store(1, std::memory_order_relaxed);
                     Stream::Wait(two_back);
+                    AnswerTrace::resolver_in.store(0, std::memory_order_relaxed);
                     c_overlap_waits.fetch_add(1, std::memory_order_relaxed);
                     c_overlap_wait_us.fetch_add(static_cast<u64>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count()),
                                                 std::memory_order_relaxed);
@@ -608,10 +638,81 @@ void SubmitGraphics() {
 void SubmitCompute(u32 queue, u32 pipe_id) {
     c_submits[1].fetch_add(1, std::memory_order_relaxed);
     if (Stream::Ready() && OverlapOn()) {
-        Stream::DeferUnlocked([entries = Take(queue), queue, pipe_id, made = std::chrono::steady_clock::now()](vk::CommandBuffer) mutable {
+        AnswerTrace::Asked* asked = nullptr;
+        std::vector<Entry> taken = Take(queue);
+        if (AnswerTrace::On() && std::any_of(taken.begin(), taken.end(), [](const Entry& e) { return e.unit != 0; })) [[unlikely]] {
+            asked = &AnswerTrace::asked[AnswerTrace::asked_count.fetch_add(1) % AnswerTrace::Kept];
+            asked->value.store(0), asked->card_end.store(0), asked->busy.store(AnswerTrace::resolver_in.load()), asked->queue.store(queue), asked->made.store(AnswerTrace::NowNs());
+            asked->line.store(Stream::QueuedJobs()), asked->doing.store(AnswerTrace::resolver_doing.load()), asked->doing_since.store(AnswerTrace::resolver_since.load());
+        }
+        const auto made = std::chrono::steady_clock::now();
+        const auto tell = [pipe_id, asked, made](const std::shared_ptr<std::vector<Entry>>& records) {
+            return [records, pipe_id, asked, made] {
+                for (const Entry& entry : *records) {
+                    Run(entry, false, pipe_id);
+                }
+                if (asked != nullptr) [[unlikely]] {
+                    asked->told.store(AnswerTrace::NowNs()), asked->value.store(~0ull);
+                }
+                c_latency_us[1].fetch_add(static_cast<u64>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - made).count()), std::memory_order_relaxed);
+                c_latency_n[1].fetch_add(1, std::memory_order_relaxed);
+            };
+        };
+        if (queue == 1 && (TestDelay::QuestionWays() & TestDelay::QuestionPastRunners) != 0) {
+            // the go first, past the passes still being prepared; the rest of a submit (its cut, the work behind it) stays in line
+            auto records = std::make_shared<std::vector<Entry>>(std::move(taken));
+            auto gone = std::make_shared<bool>(false);
+            Stream::DeferPastRunners([records, gone, tell, queue, asked](vk::CommandBuffer) {
+                if (asked != nullptr) [[unlikely]] {
+                    asked->taken.store(AnswerTrace::NowNs());
+                }
+                *gone = Stream::AskGo(queue, tell(records), asked);
+            });
+            Stream::DeferUnlocked([records, gone, tell, queue, pipe_id, asked, made](vk::CommandBuffer) {
+                NoteQueued(1, made);
+                if (*gone || Stream::AskFirst(queue, tell(records), asked)) {
+                    Stream::SubmitQueue(queue, [](u64) { Compute::FrameDone(); }); // (the work behind it, as always)
+                    return;
+                }
+                Stream::SubmitQueue(queue, [entries = std::move(*records), pipe_id, asked, made](u64 value) mutable {
+                    if (asked != nullptr) [[unlikely]] {
+                        asked->closed.store(AnswerTrace::NowNs());
+                    }
+                    Compute::FrameDone();
+                    Complete(value, std::move(entries), false, pipe_id, made, asked);
+                });
+            });
+            return;
+        }
+        Stream::DeferUnlocked([entries = std::move(taken), queue, pipe_id, asked, made](vk::CommandBuffer) mutable {
             NoteQueued(1, made);
+            if (asked != nullptr) [[unlikely]] {
+                asked->taken.store(AnswerTrace::NowNs());
+                asked->before_jobs.store(AnswerTrace::before.jobs), asked->before_longest.store(AnswerTrace::before.longest), asked->before_longest_kind.store(AnswerTrace::before.kind);
+                AnswerTrace::before = {};
+            }
+            if (queue == 1) { // the physics question: in front of the picture work that is not on the card yet
+                auto records = std::make_shared<std::vector<Entry>>(std::move(entries));
+                if (Stream::AskFirst(queue, [records, pipe_id, asked, made] {
+                        for (const Entry& entry : *records) {
+                            Run(entry, false, pipe_id);
+                        }
+                        if (asked != nullptr) [[unlikely]] {
+                            asked->told.store(AnswerTrace::NowNs()), asked->value.store(~0ull);
+                        }
+                        c_latency_us[1].fetch_add(static_cast<u64>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - made).count()), std::memory_order_relaxed);
+                        c_latency_n[1].fetch_add(1, std::memory_order_relaxed);
+                    }, asked)) {
+                    Stream::SubmitQueue(queue, [](u64) { Compute::FrameDone(); }); // (the work behind it, as always)
+                    return;
+                }
+                entries = std::move(*records);
+            }
             // issue 74: this compute queue's held work goes now (the device context's stays held); the records once all of it is on the GPU
-            Stream::SubmitQueue(queue, [entries = std::move(entries), pipe_id, made](u64 value) mutable {
+            Stream::SubmitQueue(queue, [entries = std::move(entries), pipe_id, asked, made](u64 value) mutable {
+                if (asked != nullptr) [[unlikely]] {
+                    asked->closed.store(AnswerTrace::NowNs());
+                }
                 Compute::FrameDone();
                 static const bool early = Core::Diag::On("TLG_VKB_EARLY_COMPUTE_FENCE", false, Core::Diag::Off::NotOne); // kill-experiment only
                 if (early) {
@@ -620,7 +721,7 @@ void SubmitCompute(u32 queue, u32 pipe_id) {
                     }
                     return;
                 }
-                Complete(value, std::move(entries), false, pipe_id, made);
+                Complete(value, std::move(entries), false, pipe_id, made, asked);
             });
         });
         return;

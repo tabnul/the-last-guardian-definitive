@@ -141,7 +141,9 @@ struct CharacterAnimation {
     u64 pose_clip;
     u64 clip_pose; ///< the pose that belongs to pose_clip
     GameArray posed_clips; ///< PosedClip records; the last one counts
-    u8 unused_4a48[0x60];
+    GameArray ragdoll_joints; ///< u32 each: the joints the ragdoll's answer is mixed into
+    GameArray ragdoll_joint_weights; ///< float each, beside ragdoll_joints
+    u8 unused_4a78[0x30];
     u64 rig; ///< the AnimationRig
     GameArray rig_names[3]; ///< names the rig's channels are bound with, three for each channel
     u32 moves_attachment; ///< not 0: the rig's bones turn the attachment
@@ -216,6 +218,8 @@ static_assert(offsetof(CharacterAnimation, state_variables) == 0x4a08);
 static_assert(offsetof(CharacterAnimation, pose_clip) == 0x4a20);
 static_assert(offsetof(CharacterAnimation, clip_pose) == 0x4a28);
 static_assert(offsetof(CharacterAnimation, posed_clips) == 0x4a30);
+static_assert(offsetof(CharacterAnimation, ragdoll_joints) == 0x4a48);
+static_assert(offsetof(CharacterAnimation, ragdoll_joint_weights) == 0x4a60);
 static_assert(offsetof(CharacterAnimation, rig) == 0x4aa8);
 static_assert(offsetof(CharacterAnimation, rig_names) == 0x4ab0);
 static_assert(offsetof(CharacterAnimation, moves_attachment) == 0x4af8);
@@ -706,6 +710,17 @@ static_assert(offsetof(MemberInfo, class_name) == 0x18);
 static_assert(offsetof(MemberInfo, extra) == 0x20);
 static_assert(sizeof(MemberInfo) == 0x28);
 
+/// one member of a class, in the class's chains by name
+struct NamedMember {
+    u32 name; ///< interned name
+    u8 unused_004[0x4];
+    MemberInfo member;
+    u64 next; ///< address of the next NamedMember
+};
+static_assert(offsetof(NamedMember, name) == 0x0);
+static_assert(offsetof(NamedMember, member) == 0x8);
+static_assert(offsetof(NamedMember, next) == 0x30);
+
 struct MemberExtra {
     u8 unused_000[0x8];
     u32 kind;
@@ -755,5 +770,14 @@ struct WatchTarget {
 };
 static_assert(offsetof(WatchTarget, values) == 0x460);
 static_assert(offsetof(WatchTarget, slot) == 0x468);
+
+/// an animation's table of names: lists of them, and how many were put in
+struct AnimationNameTable {
+    u64 lists[0x200]; ///< each the first entry of a list, 0 = empty
+    u8 unused_1000[0x18];
+    u32 count; ///< raised by the insert; 0: every list is empty
+};
+static_assert(offsetof(AnimationNameTable, lists) == 0x0);
+static_assert(offsetof(AnimationNameTable, count) == 0x1018);
 
 } // namespace Core::Binding

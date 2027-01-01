@@ -6,10 +6,13 @@
 #include <limits>
 #include "base/check.h"
 #include "base/log.h"
+#include "arico/diag/native_test_delay.h"
 #include "arico/diag/settings.h"
 #include "platform/settings/tlg_settings.h"
 #include "platform/window/sdl_window.h"
+#include "arico/vk/frame_work.h"
 #include "arico/vk/vk_context.h"
+#include "arico/vk/vk_queue_lock.h"
 #include "arico/vk/vk_setup.h"
 #include "arico/output/vk_swapchain.h"
 #include "arico/output/vkb_reflex.h"
@@ -26,11 +29,15 @@ Swapchain::Swapchain(const Core::Vk::Context& instance_, const Frontend::WindowS
     FindPresentFormat();
     FindPresentMode();
 
+    std::scoped_lock queue_lock{Core::Vk::queue_mutex};
     Create(window.GetWidth(), window.GetHeight());
 }
 
 Swapchain::~Swapchain() {
-    Destroy();
+    {
+        std::scoped_lock queue_lock{Core::Vk::queue_mutex};
+        Destroy();
+    }
     instance.GetInstance().destroySurfaceKHR(surface);
 }
 
@@ -99,7 +106,7 @@ void Swapchain::SetHDR(bool hdr) {
         return;
     }
 
-    auto result = instance.GetDevice().waitIdle();
+    auto result = Core::Vk::FrameWork::WaitForCardLocked(instance.GetDevice());
     if (result != vk::Result::eSuccess) {
         LOG_WARNING(ImGui, "Failed to wait for Vulkan device idle on mode change: {}",
                     vk::to_string(result));
@@ -216,14 +223,18 @@ void Swapchain::FindPresentMode() {
                    : has(vk::PresentModeKHR::eMailbox) ? vk::PresentModeKHR::eMailbox
                    : has(vk::PresentModeKHR::eImmediate) ? vk::PresentModeKHR::eImmediate
                                                          : vk::PresentModeKHR::eFifo;
+    wish = Core::TestDelay::PresentMode();
+    if (const auto asked = wish == 1 ? vk::PresentModeKHR::eImmediate : wish == 2 ? vk::PresentModeKHR::eMailbox : vk::PresentModeKHR::eFifo; wish != 0 && has(asked)) {
+        present_mode = asked;
+    }
     std::printf("Swapchain: VSync %s (%s)\n", vsync ? "on" : "off", vk::to_string(present_mode).c_str());
 }
 
 void Swapchain::UpdateVsync() {
-    if (TlgSettings::Get().vsync == vsync) {
+    if (TlgSettings::Get().vsync == vsync && wish == Core::TestDelay::PresentMode()) {
         return;
     }
-    if (const auto result = instance.GetDevice().waitIdle(); result != vk::Result::eSuccess) {
+    if (const auto result = Core::Vk::FrameWork::WaitForCardLocked(instance.GetDevice()); result != vk::Result::eSuccess) {
         LOG_WARNING(Render_Vulkan, "Failed to wait for the device before a VSync change: {}",
                     vk::to_string(result));
     }
@@ -267,7 +278,7 @@ void Swapchain::SetSurfaceProperties() {
 void Swapchain::Destroy() {
     Reflex::SwapchainGone(); // F2b G4b: no Reflex call names it from here on, a sleeping tick is let go
     vk::Device device = instance.GetDevice();
-    const auto wait_result = device.waitIdle();
+    const auto wait_result = Core::Vk::FrameWork::WaitForCardLocked(device);
     if (wait_result != vk::Result::eSuccess) {
         LOG_WARNING(Render_Vulkan, "Failed to wait for device to become idle: {}",
                     vk::to_string(wait_result));

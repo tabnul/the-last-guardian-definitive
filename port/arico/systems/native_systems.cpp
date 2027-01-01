@@ -20,6 +20,7 @@
 #include "arico/binding/shader_vector.h"
 #include "arico/binding/sound_manager.h"
 #include "arico/binding/overlay.h"
+#include "arico/binding/ai.h"
 #include "arico/binding/allocator.h"
 #include "arico/binding/area_effects.h"
 #include "arico/binding/bird_sight.h"
@@ -63,6 +64,8 @@
 #include "arico/diag/native_log.h"
 #include "arico/systems/native_frame_rates.h"
 #include "arico/systems/native_systems.h"
+#include "platform/settings/engine_preset.h"
+#include "base/guest_memory.h"
 
 namespace Core::NativeSystems {
 using namespace Core::Binding;
@@ -245,7 +248,6 @@ std::atomic<u64> break_runs{0}, break_commands{0}, break_dropped{0};
 // Trico registers attachment queries in table C. Order registration after the
 // reset, so that a worker timing change cannot erase an unrecorded group.
 namespace {
-const bool sr2_enabled = Core::Diag::On("TLG_SR2_EDGE", false, Core::Diag::Off::NotOne);
 std::atomic<u64> sr2_adds{0}, sr2_refused{0}, sr2_missing{0};
 
 bool SafeToOrder(u64 prepare, u64 trico) {
@@ -280,7 +282,7 @@ bool SafeToOrder(u64 prepare, u64 trico) {
 } // namespace
 
 void Sr2EdgeCycle() {
-    if (!sr2_enabled) {
+    if (!Core::EnginePreset::TricoOrder()) {
         return;
     }
     // Resolve every cycle so level loads and graph rebuilds need no cached pointers.
@@ -3126,6 +3128,9 @@ u64 FurBody() {
                 W<u8>(f + offsetof(FurControl, fur_bits[1]), R<u8>(f + offsetof(FurControl, fur_bits[1])) & 0x7f);
             }
         }
+        if (R<u32>(f + offsetof(FurControl, parts) + offsetof(GameArray, count)) == 0) {
+            continue; // no parts yet: the engine leaves this control alone (015afe16), its one-time commands stay set
+        }
         // 5. every fur part's material: flags, colours (powf 1/2.2), fur shape, wind, weights (+ 0x78, 24 of them), damping
         for (u32 pi = 0; pi < R<u32>(f + offsetof(FurControl, parts.count)); ++pi) {
             const u64 c = R<u64>(R<u64>(f + offsetof(FurControl, parts)) + 8ull * pi);
@@ -3446,7 +3451,15 @@ void OvQuad(u64 tex, float t, u64 params, float sx, float sy, float* p, float* a
 /// State 2: the loading screen. Pictures game/textures/ui/loading/loading_01..65 in a shuffled list (+ 0x80), shown one after another:
 /// sub-state + 0x9c 0 start, 100 first fade, 200 show (+ 0xf0 clock), 201 cross-fade to the next, 300-303 the end fades (+ 0x101 set);
 /// the old picture (+ 0xb0) and the new one (+ 0xb8) are drawn as moving quads with mirrored edge strips, under the hole mask (+ 0xa0).
+/// The engine shows a picture for 2.5 to 5.5 s and looks at the end flag (+ 0x101, set by the script once everything is loaded) only after that; the end fades take 5.5 s more. On the PS4
+/// the disk was slower than the show, here a Continue waits about 8 s with everything loaded. TLG_FAST_LOADING=1 (default off, the engine's times): from the end flag on the picture stops
+/// waiting and the screen's clock runs EndSpeed times as fast, which one can see.
+bool FastLoadingOn() {
+    static const bool on = Core::Diag::On("TLG_FAST_LOADING", false);
+    return on;
+}
 void OvLoading(u64 o) {
+    constexpr float EndSpeed = 4.0f;
     ov_loads.fetch_add(1, std::memory_order_relaxed);
     if (R<u8>(o + offsetof(LoadingOverlay, reset_wanted)) != 0) {
         CallA(At::OverlayPictureNamesClear, o + offsetof(LoadingOverlay, picture_names));
@@ -3457,7 +3470,8 @@ void OvLoading(u64 o) {
         names[k] = InternCreate(Global(At::TextGameTexturesUiLoadingLoading01 + u64{LoadingPictureNameBytes} * k), 0x23);
     }
     const u64 app = R<u64>(Global(At::App));
-    const float dt = R<float>(app + offsetof(GameApp, real_step));
+    const bool end_asked = R<u8>(o + offsetof(LoadingOverlay, end_wanted)) != 0 && FastLoadingOn();
+    const float dt = end_asked ? R<float>(app + offsetof(GameApp, real_step)) * EndSpeed : R<float>(app + offsetof(GameApp, real_step));
     const float back2 = Gf(At::NumberMinus2) - dt;
     const float back4 = Gf(At::NumberMinus4) - dt;
     const float one = Gf(At::Number1_6);
@@ -3507,7 +3521,10 @@ void OvLoading(u64 o) {
             if (s == 200) {
                 const float x = dt + R<float>(o + offsetof(LoadingOverlay, picture_clock));
                 W<float>(o + offsetof(LoadingOverlay, picture_clock), x);
-                if (!(x >= Gf(At::Number4) - R<float>(o + offsetof(LoadingOverlay, old_start)))) {
+                if (end_asked && x < Gf(At::Number4) - R<float>(o + offsetof(LoadingOverlay, old_start))) {
+                    W<float>(o + offsetof(LoadingOverlay, old_start), Gf(At::Number4) - x); // the picture's time is up now: state 301 moves it on from where it is
+                }
+                if (!end_asked && !(x >= Gf(At::Number4) - R<float>(o + offsetof(LoadingOverlay, old_start)))) {
                     old_t = (x + Gf(At::Number2_2)) * Gf(At::Number0_125);
                     edge = 0.f;
                     break;
@@ -5868,11 +5885,63 @@ u64 PS4_SYSV_ABI MarkerTick(u64 o, u64, u64, u64, u64, u64, u64, u64) {
     }
     return done();
 }
+namespace {
+// ---- "no soldier sees the boy any more", said again
+// The soldiers' manager (SoldierManager_UpdateGroupState, 0x0150a920, once a step) tells the boy with one message when a soldier has found him and one when none sees him any more,
+// each only when its own flag changes. The boy's script (ai2/player/playereventhandler.lua, NotifyToPlayer) sets findBySoldier from them, and with it he stands in his emergency
+// pose (B_stand_emergency). One "lost" that does not arrive leaves him like that until the next soldiers have come and gone. While the manager's flags are off the two "off"
+// messages are said again once a second: the handler only sets the same words to the same values. Not while he is out of the world: his handler keeps 64 messages then, no more.
+std::atomic<u64> c_boy_said_again{0};
+bool HasAName(u64 entity) { // as the manager itself asks before it talks to him: is its class, or one above it, the class of things with a name?
+    const u64 named = R<u64>(Global(At::NamedClass));
+    if (named == 0 || !IsHeapPointer(entity)) {
+        return false;
+    }
+    u64 kind = R<u64>(entity + offsetof(SceneNode, class_record));
+    for (u32 i = 0; kind != 0 && i < 64; ++i) {
+        if (kind == named) {
+            return true;
+        }
+        kind = R<u64>(kind + offsetof(ClassRecord, parent));
+    }
+    return false;
+}
+u64 PS4_SYSV_ABI SoldierGroupState(u64 manager, u64 spell, u64 other, u64 out_hit, u64 out_exit) {
+    static const u64 original = GuestHooks::OriginalEntry("SoldierGroupState");
+    const u64 result = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64)>(original)(manager, spell, other, out_hit, out_exit);
+    static const bool on = [] { const char* e = Core::Diag::Raw("TLG_BOY_LOST_AGAIN"); return e == nullptr || e[0] != '0'; }();
+    static float said = 0.0f; // (one thread: the scripts' tick)
+    const float now = R<float>(manager + offsetof(SoldierManager, clock));
+    if (!on || (now >= said && now - said < 1.0f)) {
+        return result;
+    }
+    said = now;
+    const u64 boy = R<u64>(manager + offsetof(SoldierManager, boy));
+    if (!IsHeapPointer(boy) || !HasAName(R<u64>(boy + offsetof(ObjectComponent, object)))) {
+        return result;
+    }
+    const auto say = [](u64 what) { // (to the boy, from the soldiers, what)
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u32, u64, u64)>(Global(At::PostNamedMessage))(R<u32>(Global(At::BoyMessageTarget)), Global(At::SoldiersMessageSender), Global(what));
+        c_boy_said_again.fetch_add(1, std::memory_order_relaxed);
+    };
+    if (R<u8>(manager + offsetof(SoldierManager, boy_found)) == 0) {
+        say(At::BoyLostMessage);
+    }
+    if (R<u8>(manager + offsetof(SoldierManager, boy_found_by_any)) == 0) {
+        say(At::BoyLostByAllMessage);
+    }
+    return result;
+}
+} // namespace
+
 u64 FindHandler(const char* name) {
     const std::string_view n{name};
     if (n.starts_with("probe_count_")) {
         static constexpr u64 (PS4_SYSV_ABI* kProbes[4])(u64, u64, u64, u64, u64, u64, u64, u64) = {CountProbe<0>, CountProbe<1>, CountProbe<2>, CountProbe<3>};
         return reinterpret_cast<u64>(kProbes[(n.back() - '0') & 3]);
+    }
+    if (n == "systems_soldier_group") {
+        return reinterpret_cast<u64>(&SoldierGroupState);
     }
     if (n == "systems_marker") {
         return reinterpret_cast<u64>(&MarkerTick);
@@ -5951,7 +6020,8 @@ nlohmann::json Report() {
              {{"runs", animal_runs.load()}, {"animals", animal_count.load()}, {"hidden", animal_hidden.load()},
               {"refreshes", animal_refreshes.load()}}},
             {"limiter", {{"runs", limiter_runs.load()}, {"switches", limiter_switches.load()}}},
-            {"sr2_edge", {{"enabled", sr2_enabled}, {"adds", sr2_adds.load()}, {"refused", sr2_refused.load()}, {"missing_task", sr2_missing.load()}}},
+            {"sr2_edge", {{"enabled", Core::EnginePreset::TricoOrder()}, {"adds", sr2_adds.load()}, {"refused", sr2_refused.load()}, {"missing_task", sr2_missing.load()}}},
+            {"boy_lost_said_again", c_boy_said_again.load()},
             {"mission_break", {{"runs", break_runs.load()}, {"commands", break_commands.load()}, {"dropped", break_dropped.load()}}},
             {"animal_precompute",
              {{"runs", pre_runs.load()}, {"spawned", pre_spawned.load()}, {"flocks", pre_flocks.load()}, {"simple", pre_simple.load()},
