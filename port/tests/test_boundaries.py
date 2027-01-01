@@ -43,6 +43,11 @@ class BoundaryTests(unittest.TestCase):
                 ('platform/window/a.cpp', 'VkImage i; x = 0x16b0355u; auto y = R<u32>(rd + 0x2d0);', {('game address', ''): 1, ('raw offset', 'raw_offsets.txt'): 1}),
                 ('tools/replay/a.cpp', INC % 'arico/binding/fur.h' + 'x = 0x16b0355 - 0x1000000;',
                  {('binding header', 'arico/binding/fur.h'): 1, ('game address', ''): 1}),
+                ('arico/systems/a.cpp', "x = 0x1'6b0'355; y = 0X16B0355;", {('game address', ''): 2}),
+                ('arico/systems/a.cpp', 'x = NativeDraw::ImageBase() + 0xe45240; y = 0xe45240ull + NativeDraw::ImageBase(); colour = 0xe45240;', {('game address', ''): 2}),
+                ('arico/tracker/a.cpp', 'x = ImageBase() + 0xe45240; y = ImageBase() + 0x45240;', {('game address', ''): 2}),
+                ('arico/binding/a.cpp', 'x = ImageBase() + 0xe45240;', {}),
+                ('arico/systems/a.cpp', '#define H "arico/vk/draw.h"\n#include H\n', {('include by a name', ''): 1}),
                 ('arico/old_draw/a.cpp', INC % 'arico/old_draw/native_draw.h' + 'vk::Format f;', {})):
             self.assertEqual(boundaries.breaches(name, code), found, (name, code))
 
@@ -109,7 +114,7 @@ class BoundaryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             allowed, out = Path(folder) / 'boundaries.txt', io.StringIO()
             allowed.write_text(boundaries.HEADER + boundaries.write_crossings(listed), encoding='utf-8')
-            with mock.patch.multiple(boundaries, ALLOWED=allowed, scan=dict, out_of_place=list, scan_crossings=lambda: up), \
+            with mock.patch.multiple(boundaries, ALLOWED=allowed, scan=dict, out_of_place=list, own_files=list, scan_crossings=lambda: up), \
                     mock.patch.object(sys, 'argv', ['boundaries.py', *args]), contextlib.redirect_stdout(out):
                 failed = boundaries.main()
             return failed, out.getvalue(), boundaries.read_crossings(allowed.read_text(encoding='utf-8'))
@@ -134,6 +139,14 @@ class BoundaryTests(unittest.TestCase):
         self.assertEqual(sorted(set(up) - listed), [], 'new: a lower layer must not include a higher one, see port/tools/migration/boundaries.py')
         self.assertEqual(sorted(listed - set(up)), [], 'gone: run boundaries.py --lower')
         self.assertTrue(text.endswith(boundaries.write_crossings(up)), 'the groups or their counts are not right: run boundaries.py --lower')
+
+    def test_code_that_no_check_reads_is_refused(self):
+        refused = ['arico/systems/a.cc', 'arico/systems/a.hh', 'arico/vk/a.S', 'ui/a.tpp', 'newfolder/a.cpp', 'gpu/a.cpp', 'src/a.cpp', 'src/deep/a.c',
+                   'tools/newtool/a.cpp', 'a.cpp']
+        fine = ['arico/systems/a.cpp', 'arico/systems/a.inl', 'arico/vk/a.comp', 'src/a.c', 'gpu/dlss_bridge/a.cpp', 'gpu/third_party/x/a.cc', 'tests/a.cpp',
+                'packaging/windows/play.c', 'tools/replay/a.cpp', 'tools/pad_tool.c', 'tools/a.py', 'newfolder/a.md']
+        self.assertEqual(boundaries.unwatched(refused + fine), refused)
+        self.assertEqual(boundaries.unwatched(boundaries.own_files()), [])
 
     def test_every_folder_is_there_and_no_other(self):
         """A renamed folder must not make the check pass on nothing."""

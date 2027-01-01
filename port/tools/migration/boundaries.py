@@ -14,7 +14,8 @@
                       no game addresses, no raw offsets
   ui, app             no binding headers, no game addresses, no raw offsets
   tools/replay        no binding headers, no game addresses, no raw offsets: it runs without the game
-  every folder        no header of arico/old_draw: the old draw path is deleted and nobody brings it back
+  every folder        no header of arico/old_draw: the old draw path is deleted and nobody brings it back; no #include of a macro
+  elsewhere           no new program code: a folder without a rule, or a kind of file the checks do not read (.cc, .hh, .S), is refused (ELSEWHERE)
 
 A header that comes along with another one counts too. Such a breach stands on the header that opens the door: the last one that is still allowed, with
 the rule named "<rule>, for <folder>". A folder that may not have formats, and includes a device header that includes them, gives one line for that
@@ -22,8 +23,8 @@ device header, however many files go through it.
 
 boundaries.txt holds what still breaks a rule, one line each: `date<TAB>file<TAB>rule<TAB>what<TAB>why`. The date is the day it was let in. `what` is
 the header, or for Vulkan and game addresses how many places the file has; raw offsets have their own list, raw_offsets.txt: only a file with more than that list allows shows here.
-A line may go and a number may go down, nothing may come: after a cleanup, boundaries.py --lower writes that. A new line is a decision: by hand,
-with its date and its reason.
+A line may go and a number may go down, nothing may come: after a cleanup, boundaries.py --lower writes that. On a pull request the list
+is compared with the one of the target branch (--since), so a line added by hand is refused as well.
 
 The layers, low to high. A file may include its own layer and the ones below it, never one above:
 
@@ -60,6 +61,7 @@ includes the shader translator of tools/shader-build) and tests/check_translator
 import argparse
 import posixpath
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -74,10 +76,15 @@ CROSSINGS_HEADER = '''
 # takes out the ones that are gone and counts again.
 '''
 ARROW = ' -> '
-CODE = ('.cpp', '.h', '.inl', '.inc', '.c', '.hpp', '.comp', '.frag', '.vert', '.glsl')
+CODE = (*cppscan.CPP, '.comp', '.frag', '.vert', '.glsl')
+# Program code of a kind no check here reads
+UNREAD = ('.cc', '.cxx', '.c++', '.hh', '.hxx', '.h++', '.ipp', '.tpp', '.txx', '.ixx', '.cppm', '.s', '.S', '.asm', '.def')
 INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*["<]([^">]+)[">]', re.M)
 VULKAN = re.compile(r'\bvk::\w|\bVk[A-Z]\w*|\bvk[A-Z]\w*\s*\(|\bVK_[A-Z]\w*|\bvma[A-Z]\w*\s*\(|\bVma[A-Z]\w*')
-ADDRESS = re.compile(r"\b0x0?[0-9a-fA-F]{6,7}(?:ull|ULL|u|U|ul|UL)?\b")
+ADDRESS = re.compile(r"\b0[xX](?:'?[0-9a-fA-F]){6,8}(?:ull|ULL|u|U|ul|UL)?\b")
+# An address counted from the start of the program in memory: ImageBase() + 0xe45240
+FROM_IMAGE = re.compile(r"\bImageBase\(\)\s*\+\s*(0[xX][0-9a-fA-F']+)|\b(0[xX][0-9a-fA-F']+)[uUlL]*\s*\+\s*(?:\w+::)*ImageBase\(\)")
+INCLUDE_BY_NAME = re.compile(r'^[ \t]*#[ \t]*include[ \t]+[A-Za-z_]\w*', re.M)
 DRAWING = ('arico/frame/', 'arico/systems/', 'arico/tracker/')
 OLD = 'arico/old_draw/'
 # Where the compiler looks for a header, after the folder of the file that includes it (gpu/CMakeLists.txt)
@@ -132,9 +139,13 @@ def places(pattern, test=lambda text: True):
     return lambda name, code, bare: sum(test(m.group(0)) for m in pattern.finditer(bare))
 
 
+def number(text):
+    return int(text.replace("'", '').rstrip('uUlL'), 16)
+
+
 def game_address(text):
     """In the game's program, and not a bit mask (0x2ffffff)"""
-    n = int(text.rstrip('uUlL'), 16)
+    n = number(text)
     return 0x400000 <= n < 0x8000000 and n & 0xffffff != 0xffffff
 
 
@@ -143,14 +154,24 @@ SPIRV_START = 0x07230203  # the first word of every compiled shader
 
 def program_address(text):
     """The same outside the drawing, where colours and sizes stand too: from the start of the program (0x1000000) up, and not a round number"""
-    n = int(text.rstrip('uUlL'), 16)
+    n = number(text)
     return game_address(text) and n >= 0x1000000 and n & 0xfffff != 0 and n != SPIRV_START
 
 
+def addresses(test):
+    """How many game addresses: those in full that pass the test, and those counted from ImageBase(), as long as that is no round number"""
+    def look(name, code, bare):
+        from_image = [number(m.group(1) or m.group(2)) for m in FROM_IMAGE.finditer(bare)]
+        return places(ADDRESS, test)(name, code, bare) + sum(n < 0x1000000 and n & 0xfffff != 0 and not (test is game_address and n >= 0x400000)
+                                                             for n in from_image)
+    return look
+
+
 OLD_RULE = ('old draw path', headers(OLD))
+NAME_RULE = ('include by a name', places(INCLUDE_BY_NAME))  # #include SOME_MACRO: nobody sees which header that is
 VULKAN_RULE = ('vulkan', places(VULKAN))
 BINDING_RULE = ('binding header', headers('arico/binding/'))
-ADDRESS_RULE = ('game address', places(ADDRESS, program_address))
+ADDRESS_RULE = ('game address', addresses(program_address))
 OFFSET_RULE = ('raw offset', lambda name, code, bare: {'raw_offsets.txt'} if raw_offsets.count(code) > raw_offsets.allowed().get(name, 0) else set())
 RULES = {
     'arico/binding/': (VULKAN_RULE,),
@@ -158,7 +179,7 @@ RULES = {
                        ADDRESS_RULE, OFFSET_RULE),
     'arico/frame/': (VULKAN_RULE, ADDRESS_RULE, OFFSET_RULE),
     'arico/device/': (VULKAN_RULE, ADDRESS_RULE),
-    'arico/tracker/': (BINDING_RULE, ('game address', places(ADDRESS, game_address)), OFFSET_RULE),
+    'arico/tracker/': (BINDING_RULE, ('game address', addresses(game_address)), OFFSET_RULE),
     'arico/vk/': (BINDING_RULE, ('ps4 format', headers('arico/formats/')), ADDRESS_RULE),
     'arico/output/': (BINDING_RULE, ('drawing header', headers(*DRAWING)), ADDRESS_RULE),
     'arico/assets/': (('drawing header', headers(*DRAWING)), ADDRESS_RULE),
@@ -176,7 +197,7 @@ def breaches(name, text):
     found, code = {}, cppscan.without_comments(text)
     bare = cppscan.without_comments(text, strings=False)
     rules = next((rules for folder, rules in RULES.items() if name.startswith(folder)), ())
-    for rule, look in () if name.startswith(OLD) else (*rules, OLD_RULE):
+    for rule, look in () if name.startswith(OLD) else (*rules, OLD_RULE, NAME_RULE):
         seen = look(name, code, bare)
         if isinstance(seen, set):
             found |= {(rule, header): 1 for header in seen}
@@ -269,15 +290,20 @@ def write_crossings(pairs):
     return CROSSINGS_HEADER + ''.join(out)
 
 
-def allowed():
+def allowed(text=None):
     """The same from boundaries.txt, and the date and the reason of each line"""
     limits, notes = {}, {}
-    for line in ALLOWED.read_text(encoding='utf-8').splitlines():
+    for line in (ALLOWED.read_text(encoding='utf-8') if text is None else text).splitlines():
         if '\t' in line and not line.startswith('#'):
             date, name, rule, what, why = line.split('\t')
             key = (name, rule, '' if what.isdigit() else what)
             limits[key], notes[key] = int(what) if what.isdigit() else 1, (date, why)
     return limits, notes
+
+
+def exceptions(text):
+    """{exception: number} of everything in boundaries.txt: the lines with a rule and the includes that go up"""
+    return allowed(text)[0] | dict.fromkeys(read_crossings(text), 1)
 
 
 def too_many(now, limits):
@@ -290,9 +316,27 @@ def out_of_place(port=PORT):
             and (name.count('/') == 1 or name.split('/')[1] not in FOLDERS)] + ['gpu/native'] * (Path(port) / 'gpu/native').exists()
 
 
+# Program code outside the folders with a rule: the loader in C, and small programs of their own. New code goes in a folder with a rule.
+ELSEWHERE = re.compile(r'(?:src/[^/]+\.(?:c|h|inc)|gpu/dlss_bridge/[^/]+|packaging/.+|tests/.+|(?:.+/)?third_party/.+|tools/shader-build/.+'
+                       r'|scripts/asm/guide_list_hint_edge\.S|tools/(?:gpu_capabilities|music_tool|pad_tool)\.c)')
+
+
+def unwatched(names):
+    """The files with program code that no rule looks at: in a folder without rules, or of a kind the checks do not read"""
+    return [name for name in names if name.endswith((*CODE, *UNREAD)) and not ELSEWHERE.fullmatch(name)
+            and not name.startswith(OLD) and (name.endswith(UNREAD) or not name.startswith(tuple(RULES)))]
+
+
+def own_files(port=PORT):
+    """Every file of the port that is in git, or new and not ignored; names from port/"""
+    out = subprocess.run(['git', 'ls-files', '-z', '--cached', '--others', '--exclude-standard'], cwd=port, capture_output=True, check=True).stdout
+    return sorted({name for name in out.decode('utf-8').split('\0') if name and (Path(port) / name).is_file()})
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--lower', action='store_true', help='take out the lines that are gone and write the numbers that went down')
+    ap.add_argument('--since', metavar='COMMIT', help='also refuse what was added to the list, or raised in it, since that commit')
     a = ap.parse_args()
     now, (limits, notes) = scan(), allowed()
     up, listed = scan_crossings(), read_crossings(ALLOWED.read_text(encoding='utf-8'))
@@ -301,11 +345,13 @@ def main():
         limits = {key: min(n, now[key]) for key, n in limits.items() if key in now}
         ALLOWED.write_text(HEADER + ''.join('\t'.join((notes[key][0], *key[:2], key[2] or str(n), notes[key][1])) + '\n' for key, n in sorted(limits.items()))
                            + write_crossings({key: up[key] for key in listed}), encoding='utf-8', newline='\n')
-    wrong, loose = too_many(now, limits), out_of_place()
+    wrong, loose, unseen = too_many(now, limits), out_of_place(), unwatched(own_files())
     for (name, rule, what), n in sorted(wrong.items()):
         print(f'{name}: {rule}: {what or n}, not in boundaries.txt' + ('' if what else f' (allowed {limits.get((name, rule, what), 0)})'))
     for name in loose:
         print(f'{name}: in none of the folders of docs/agents/architecture.md')
+    for name in unseen:
+        print(f'{name}: no check reads this file: put it in a folder with a rule, as {", ".join(cppscan.CPP)}')
     for (name, header), pair in sorted(up.items()):
         if (name, header) not in listed:
             print(f'{name}: includes {header}, up from {pair[0]} to {pair[1]}, not in boundaries.txt')
@@ -313,7 +359,11 @@ def main():
         print(f'{name}{ARROW}{header}: gone, take it out of boundaries.txt (boundaries.py --lower)')
     print(f'{len(now)} breaches in {len({key[0] for key in now})} files, allowed {len(limits)}')
     print(f'{len(up)} includes go up in the order of the layers, allowed {len(listed)}')
-    return bool(wrong or loose or set(up) != listed)
+    raised = cppscan.raised(ALLOWED, a.since, exceptions) if a.since else {}
+    for key, (n, before) in sorted(raised.items()):
+        print(f'{ARROW.join(key) if len(key) == 2 else ": ".join(filter(None, key))}: boundaries.txt allows {n}, before this change {before}: '
+              'the list only gets shorter')
+    return bool(wrong or loose or unseen or set(up) != listed or raised)
 
 
 if __name__ == '__main__':

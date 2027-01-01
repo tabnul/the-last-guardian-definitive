@@ -31,19 +31,20 @@ def headers(name, text):
 def scan(port=PORT):
     found = set()
     for name, p in cppscan.renderer_files(port):
-        if p.suffix in ('.cpp', '.h', '.inl') and not name.startswith((*cppscan.COPY, 'tools/shader-build/')):
+        if p.suffix in cppscan.CPP and not name.startswith((*cppscan.COPY, 'tools/shader-build/')):
             found |= {(name, h) for h in headers(name, cppscan.read(p))}
     return found
 
 
-def allowed():
-    lines = ALLOWED.read_text(encoding='utf-8').splitlines()
+def allowed(text=None):
+    lines = (ALLOWED.read_text(encoding='utf-8') if text is None else text).splitlines()
     return {tuple(line.split('\t')) for line in lines if line and not line.startswith('#')}
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--lower', action='store_true', help='take out the lines that are gone')
+    ap.add_argument('--since', metavar='COMMIT', help='also refuse what was added to the list, or raised in it, since that commit')
     a = ap.parse_args()
     now, limits = scan(), allowed()
     if a.lower:
@@ -55,7 +56,10 @@ def main():
     for header, n in Counter(h for _, h in now).most_common():
         print(f'{n:4} {header}')
     print(f'{len(now)} includes of the copy in {len({f for f, _ in now})} files, allowed {len(limits)}')
-    return bool(new)
+    raised = cppscan.raised(ALLOWED, a.since, lambda text: dict.fromkeys(allowed(text), 1)) if a.since else {}
+    for name, header in sorted(raised):
+        print(f'{name}: {header} was added to copy_includes.txt: the list only gets shorter')
+    return bool(new or raised)
 
 
 if __name__ == '__main__':

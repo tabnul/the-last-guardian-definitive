@@ -8,7 +8,7 @@
 <!-- The folder rules: docs/agents/architecture.md. The Architecture check runs on this pull request. -->
 
 - Folders touched, and why there:
-- [ ] It breaks no folder rule and adds no exception or raised number to a check's list (if it does: say which and why)
+- [ ] It breaks no folder rule and adds no exception or raised number to a check's list (the check refuses those)
 
 ## Tested
 

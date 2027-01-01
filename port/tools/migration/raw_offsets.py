@@ -479,7 +479,7 @@ def files(port=PORT):
     port = Path(port)
     beside = [(p.relative_to(port).as_posix(), p) for folder in ('ui', 'app', 'tools/replay') for p in sorted((port / folder).rglob('*'))]
     return [(name, p) for name, p in (*cppscan.renderer_files(port), *beside)
-            if p.suffix in ('.cpp', '.h', '.inl', '.inc') and not name.startswith(('arico/binding/', 'tools/shader-build/'))]
+            if p.suffix in cppscan.CPP and not name.startswith(('arico/binding/', 'tools/shader-build/'))]
 
 
 def scan(port=PORT):
@@ -487,8 +487,9 @@ def scan(port=PORT):
     return {name: n for name, n in counts.items() if n}
 
 
-def allowed():
-    rows = (line.split('\t') for line in ALLOWED.read_text(encoding='utf-8').splitlines() if line and not line.startswith('#'))
+def allowed(text=None):
+    text = ALLOWED.read_text(encoding='utf-8') if text is None else text
+    rows = (line.split('\t') for line in text.splitlines() if line and not line.startswith('#'))
     return {name: int(n) for name, n in rows}
 
 
@@ -500,6 +501,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--lower', action='store_true', help='write the numbers that went down')
     ap.add_argument('--list', metavar='PART', nargs='?', const='', help='show every place, or those in files with PART in their name')
+    ap.add_argument('--since', metavar='COMMIT', help='also refuse what was added to the list, or raised in it, since that commit')
     a = ap.parse_args()
     if a.list is not None:
         for name, p in files():
@@ -515,7 +517,10 @@ def main():
     for name, (n, limit) in wrong.items():
         print(f'{name}: {n} raw offsets, allowed {limit}: name the field (docs/agents/hooking-a-game-function.md)')
     print(f'{sum(now.values())} raw offsets in {len(now)} files, allowed {sum(limits.values())}')
-    return bool(wrong)
+    raised = cppscan.raised(ALLOWED, a.since, allowed) if a.since else {}
+    for name, (n, before) in sorted(raised.items()):
+        print(f'{name}: raw_offsets.txt allows {n}, before this change {before}: the list only goes down, name the fields')
+    return bool(wrong or raised)
 
 
 if __name__ == '__main__':
