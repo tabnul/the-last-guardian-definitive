@@ -1,7 +1,7 @@
 {
  "counts": {
-  "all": 587,
-  "call": 291,
+  "all": 588,
+  "call": 292,
   "mid": 230,
   "count": 34,
   "replace": 32
@@ -68,6 +68,7 @@
   "AnimActiveTick": {"address": "0x015a0160", "mode": "mid", "handler": "anim_active_tick", "expect": "554889e541574156"},
   "K2_TaskObject": {"address": "0x015a0160", "mode": "mid", "handler": "k2_task_object", "expect": "554889e541574156"},
   "K2_AnimationTick": {"address": "0x01d0ded0", "mode": "call", "handler": "anim_tick", "expect": "554889e541574156"},
+  "AnimUpdateBones": {"address": "0x0124e100", "mode": "call", "handler": "anim_update_bones", "expect": "554889e541574156"},
   "AnimJobDone": {"address": "0x01e4bb59", "mode": "mid", "handler": "anim_job_done", "expect": "498b4424304c89f7"},
   "AnimJobDonePrio": {"address": "0x01e4bb95", "mode": "mid", "handler": "anim_job_done", "expect": "498b4424304c89f7"},
   "PhysDelayGather": {"address": "0x01254880", "mode": "call", "handler": "phys_delay_gather", "expect": "554889e541574156"},

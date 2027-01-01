@@ -125,6 +125,7 @@ inline constexpr u64 RayTestsReset = 0x015847c0;
 inline constexpr u64 IdleStepA = 0x0159e070;
 inline constexpr u64 ResetAnimationArea = 0x015a2e80;
 inline constexpr u64 PublishCondition = 0x015a2ff0;
+inline constexpr u64 UpdateBonesJob = 0x015acc00; ///< (job): takes characters from the back of a list and updates their bones; counted when it begins and when it ends
 inline constexpr u64 FurWindStart = 0x015b05f0;
 inline constexpr u64 FurFirstWeightCallback = 0x015b07d0;
 inline constexpr u64 FurWeightBind = 0x015b0900;

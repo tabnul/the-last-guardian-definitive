@@ -478,9 +478,11 @@ struct CharacterAnimationFunctions {
     u64 graph_set; ///< (animation): it has a new graph
     u8 unused_070[0x8];
     u64 pose_built; ///< (animation)
+    u64 update_bones; ///< (animation, step)
 };
 static_assert(offsetof(CharacterAnimationFunctions, graph_set) == 0x68);
 static_assert(offsetof(CharacterAnimationFunctions, pose_built) == 0x78);
+static_assert(offsetof(CharacterAnimationFunctions, update_bones) == 0x80);
 
 /// of the GameState
 struct GameStateFunctions {

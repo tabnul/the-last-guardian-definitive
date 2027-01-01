@@ -301,6 +301,13 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "AnimUpdateBones",
+      "game_address": "0x124e100",
+      "mode": "call",
+      "handler": "anim_update_bones",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "AnimJobDone",
       "game_address": "0x1e4bb59",
       "mode": "mid",

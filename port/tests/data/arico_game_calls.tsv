@@ -1473,6 +1473,7 @@ slot:0x8	1	2	arico/systems/native_sound_task.cpp
 slot:0x8	1	1	arico/systems/native_systems.cpp
 slot:0x80	1	1	arico/frame/native_frame.cpp
 slot:0x80	1	1	arico/systems/native_systems.cpp
+slot:0x80	1+1f	1	arico/systems/native_animation.cpp
 slot:0x80	2	1	arico/systems/native_physics.cpp
 slot:0x80	2	1	arico/systems/native_physics_trico.cpp
 slot:0x80	2	1	arico/systems/native_sound_task.cpp

@@ -22,6 +22,7 @@ inline constexpr u64 PhysicsMessageFunctions = 0x026d3e18;
 inline constexpr u64 PhysicsCommandFunctions = 0x026d3e38;
 inline constexpr u64 RayTestGroupFunctions = 0x026d4ec8;
 inline constexpr u64 TaskObjectFunctions = 0x026d54b8;
+inline constexpr u64 UpdateBonesJobFunctions = 0x026d57d8;
 inline constexpr u64 JobRecordFunctions = 0x026d7090;
 inline constexpr u64 ControllerJobFunctions = 0x026d7258;
 inline constexpr u64 ReleaseCommandFunctions = 0x026d7478;
