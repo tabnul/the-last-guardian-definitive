@@ -40,31 +40,39 @@ jobs:
             echo "### Look at these files: they decide what the check refuses"
             echo "$changed" | sed 's/.*/- `&`/'
           } | tee -a "$GITHUB_STEP_SUMMARY"
+      # Twice: with the scripts of this pull request, and with those of integration on the same code and lists.
+      # So a pull request is held to the rules that were there before it. A rule that has to give way changes in a pull request of its own, first.
       - name: Folder rules
-        working-directory: port
         run: |
           checks="boundaries copy_includes raw_offsets guards game_calls hook_table"
-          logs=$(mktemp -d)
-          for check in $checks; do
-            case $check in
-              boundaries | copy_includes | raw_offsets) since="--since HEAD^1" ;;  # their exceptions may go, none may come
-              *) since= ;;
-            esac
-            ( code=0; python3 "tools/migration/$check.py" $since > "$logs/$check.log" 2>&1 || code=$?; echo "$code" > "$logs/$check.code" ) &
-          done
-          wait
           failed=0
-          for check in $checks; do
-            code=$(cat "$logs/$check.code")
-            echo "::group::$check (exit code $code)"
-            cat "$logs/$check.log"
-            echo "::endgroup::"
-            if [ "$code" = 0 ]; then
-              echo "- $check: passed" >> "$GITHUB_STEP_SUMMARY"
-            else
-              failed=1
-              echo "::error title=Architecture::$check refuses this change. See its part of the log and docs/agents/architecture.md."
-              { echo "- **$check: refused**"; echo '```'; tail -n 40 "$logs/$check.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-            fi
-          done
+          run_checks() { # $1: whose scripts
+            logs=$(mktemp -d)
+            for check in $checks; do
+              case $check in
+                boundaries | copy_includes | raw_offsets) since="--since HEAD^1" ;;  # their exceptions may go, none may come
+                *) since= ;;
+              esac
+              ( cd port; code=0; python3 "tools/migration/$check.py" $since > "$logs/$check.log" 2>&1 || code=$?; echo "$code" > "$logs/$check.code" ) &
+            done
+            wait
+            echo "### With the scripts of $1" >> "$GITHUB_STEP_SUMMARY"
+            for check in $checks; do
+              code=$(cat "$logs/$check.code")
+              echo "::group::$check, scripts of $1 (exit code $code)"
+              cat "$logs/$check.log"
+              echo "::endgroup::"
+              if [ "$code" = 0 ]; then
+                echo "- $check: passed" >> "$GITHUB_STEP_SUMMARY"
+              else
+                failed=1
+                echo "::error title=Architecture::$check (scripts of $1) refuses this change. See its part of the log and docs/agents/architecture.md."
+                { echo "- **$check: refused**"; echo '```'; tail -n 40 "$logs/$check.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+              fi
+            done
+          }
+          run_checks "this pull request"
+          find port/tools/migration -mindepth 1 ! -name '*.txt' -delete
+          git checkout HEAD^1 -- 'port/tools/migration/*.py'
+          run_checks integration
           exit "$failed"

@@ -165,6 +165,17 @@ where it belongs. To see it beforehand, run those three with `--since origin/int
 that is up to date with it. A pull request that changes the scripts or a committed list under `tests/data`
 gets a warning, so that the reviewer looks at it.
 
+**The rules of `integration` count, not your own.** GitHub runs the scripts twice on your code: yours, and those
+of `integration`. Does a rule really have to change? Do that in a pull request of its own, and merge it first.
+
+**New code goes where a rule looks.** C and C++ files are `.cpp`, `.c`, `.h`, `.hpp`, `.inl` or `.inc`, in a folder
+that has a rule. Other kinds (`.cc`, `.hh`, `.S`) and new folders under `port/` are refused. The few files that
+stand elsewhere are in `ELSEWHERE` in `boundaries.py`.
+
+The scripts read text, they do not compile. They miss a game address written as a decimal number, a function of a
+higher layer that you declare yourself instead of including its header, and a raw offset hidden behind a second
+variable. Do not use those to get past a check; the reviewer looks for them.
+
 | Check | What it refuses |
 |---|---|
 | `python tools/migration/boundaries.py` | A header or a Vulkan name or a game address in a folder that may not have it, and an include that goes up in the order of the layers. `boundaries.txt` lists what is still allowed; lines there only go, none come |

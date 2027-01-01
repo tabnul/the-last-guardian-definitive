@@ -31,7 +31,7 @@ def headers(name, text):
 def scan(port=PORT):
     found = set()
     for name, p in cppscan.renderer_files(port):
-        if p.suffix in ('.cpp', '.h', '.inl') and not name.startswith((*cppscan.COPY, 'tools/shader-build/')):
+        if p.suffix in cppscan.CPP and not name.startswith((*cppscan.COPY, 'tools/shader-build/')):
             found |= {(name, h) for h in headers(name, cppscan.read(p))}
     return found
 

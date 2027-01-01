@@ -479,7 +479,7 @@ def files(port=PORT):
     port = Path(port)
     beside = [(p.relative_to(port).as_posix(), p) for folder in ('ui', 'app', 'tools/replay') for p in sorted((port / folder).rglob('*'))]
     return [(name, p) for name, p in (*cppscan.renderer_files(port), *beside)
-            if p.suffix in ('.cpp', '.h', '.inl', '.inc') and not name.startswith(('arico/binding/', 'tools/shader-build/'))]
+            if p.suffix in cppscan.CPP and not name.startswith(('arico/binding/', 'tools/shader-build/'))]
 
 
 def scan(port=PORT):
