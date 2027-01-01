@@ -131,8 +131,6 @@ bool On() {
         const bool asked = Asked();
         if (asked) {
             LOG_INFO(Core, "our scheduler and our plan run the game step");
-        } else if (!EnginePreset::ProcessorFits()) {
-            LOG_INFO(Core, "the new engine needs a processor with AVX2 and BMI1: the game's own order runs");
         }
         { // (also when it is off: the page's picture command, to compare with the game's way)
             DebugServer::Register("/new_engine", "the new engine for the game step: report; ?parts=bits (1 places, 4 slices, 32 bodies around the physics, 64 scripts, 128 the draw batches of SceneDraw), ?spin=us, ?main_spin=us (the main thread's seat alone), ?lengths=1 (how long the last 512 steps took; 0: and forget them), ?scene=1 (the counts of SceneDraw), ?step=1 (the tasks of the last step with their times), ?open=1 (every task with something open), ?check=1 (compare objects at rest; 2: ask the game for every animation answer as well), ?scene_check=1 (make the draw batches both ways and compare them), ?script_check=1 (compare every read of the scripts with the game's own), ?machine_count=1 (part 1048576: count the scripts' commands), ?machine_check=1 (every command of our loop, then the game's on the same input)", [](const DebugServer::Params& p) {

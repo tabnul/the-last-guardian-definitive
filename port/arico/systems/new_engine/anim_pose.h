@@ -11,7 +11,7 @@
 
 namespace Core::NewEngine::AnimWork::Pose {
 
-#define ANIM_INLINE __attribute__((always_inline, target("avx2"))) inline
+#define ANIM_INLINE __attribute__((always_inline, target("avx"))) inline
 
 /// One joint (four lanes) or two (eight); every operation works inside its own four lanes
 struct One {
@@ -299,7 +299,7 @@ ANIM_INLINE bool Mix(u64 out_pose, u64 a_pose, u64 b_pose, u64 ref_pose, const f
     }
     const float *pa[2], *pb[2];
     const V w = O::each(weights);
-    const auto lerp = [w](V from, V to) __attribute__((target("avx2"))) { return O::add(O::mul(O::sub(to, from), w), from); };
+    const auto lerp = [w](V from, V to) __attribute__((target("avx"))) { return O::add(O::mul(O::sub(to, from), w), from); };
     const auto take = [&](u32 bit) {
         for (u32 k = 0; k < O::Joints; ++k) {
             pa[k] = fa[k] & bit ? a[k] : ref[k], pb[k] = fb[k] & bit ? b[k] : ref[k];
@@ -337,7 +337,7 @@ ANIM_INLINE bool Mix(u64 out_pose, u64 a_pose, u64 b_pose, u64 ref_pose, const f
 ANIM_INLINE float Weight(float weight) {
     return weight < 0.0f ? 0.0f : _mm_cvtss_f32(_mm_min_ss(_mm_set_ss(weight), _mm_set_ss(1.0f)));
 }
-__attribute__((target("avx2"))) inline void AdditiveAll(u64 out, u64 a, u64 b, u64 ref, float weight, u32 count) {
+__attribute__((target("avx"))) inline void AdditiveAll(u64 out, u64 a, u64 b, u64 ref, float weight, u32 count) {
     const float w = Weight(weight);
     u32 i = 0;
     while (i + 2 <= count) {
@@ -351,7 +351,7 @@ __attribute__((target("avx2"))) inline void AdditiveAll(u64 out, u64 a, u64 b, u
     }
     _mm256_zeroupper(); // (the game never clears the upper halves itself, and old SSE code pays for them)
 }
-__attribute__((target("avx2"))) inline void DifferenceAll(u64 out, u64 v, u64 b, u64 ref, float weight, u32 count) {
+__attribute__((target("avx"))) inline void DifferenceAll(u64 out, u64 v, u64 b, u64 ref, float weight, u32 count) {
     const float w = Weight(weight);
     u32 i = 0;
     while (i + 2 <= count) {
@@ -367,7 +367,7 @@ __attribute__((target("avx2"))) inline void DifferenceAll(u64 out, u64 v, u64 b,
 }
 
 /// 0x01cab800's loop: one weight for all joints (no number gives 1)
-__attribute__((target("avx2"))) inline void MixAll(u64 out, u64 a, u64 b, u64 ref, float weight, u32 count) {
+__attribute__((target("avx"))) inline void MixAll(u64 out, u64 a, u64 b, u64 ref, float weight, u32 count) {
     const float one = Weight(weight);
     const float w[2] = {one, one};
     u32 i = 0;
@@ -383,7 +383,7 @@ __attribute__((target("avx2"))) inline void MixAll(u64 out, u64 a, u64 b, u64 re
     _mm256_zeroupper();
 }
 /// 0x01cc8510's loop: each joint its own weight, below 0 is 0, 1 and more is 1 (no number stays none)
-__attribute__((target("avx2"))) inline void MixEach(u64 out, u64 a, u64 b, u64 ref, const float* weights, u32 count) {
+__attribute__((target("avx"))) inline void MixEach(u64 out, u64 a, u64 b, u64 ref, const float* weights, u32 count) {
     const auto clamp = [](float v) { return 0.0f > v ? 0.0f : v >= 1.0f ? 1.0f : v; };
     u32 i = 0;
     while (i + 2 <= count) {
