@@ -101,6 +101,7 @@
 #include "arico/systems/native_ai.h"
 #include "arico/frame/native_frame.h"
 #include "arico/frame/native_scene_prep.h"
+#include "arico/device/long_lived_constants.h"
 #include "arico/device/native_memory.h"
 #include "arico/systems/native_loading.h"
 #include "arico/systems/native_sound.h"
@@ -1910,6 +1911,7 @@ bool GroupBindNative(Target& t, const BatchLevel& level) {
             W<u32>(buffer + offsetof(ConstantBuffer, updated_frame), t.Get<u32>(offsetof(GraphicsContext, frame_stamp)));
             const u64 holder = R<u64>(Global(At::GraphicsLibraryDevice));
             void* block = reinterpret_cast<void*>(reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64)>(Global(At::AllocateFrameMemory))(R<u64>(holder + offsetof(GraphicsDevice, frame_memory)), size, 0x10));
+            Core::NativeDraw::NoteLongLived(buffer, reinterpret_cast<u64>(block), size);
             std::memcpy(block, reinterpret_cast<const void*>(value), size);
             const u64 address = reinterpret_cast<u64>(block);
             W<u32>(buffer + offsetof(ConstantBuffer, address_low), static_cast<u32>(address));
@@ -4995,6 +4997,7 @@ void ParPublishGroups(u64 list, u32 stamp) {
                 W<u64>(node, value);
                 const u32 size = R<u32>(buffer + offsetof(ConstantBuffer, byte_count));
                 void* block = reinterpret_cast<void*>(reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64)>(Global(At::AllocateFrameMemory))(R<u64>(holder + offsetof(GraphicsDevice, frame_memory)), size, 0x10));
+                Core::NativeDraw::NoteLongLived(buffer, reinterpret_cast<u64>(block), size);
                 std::memcpy(block, reinterpret_cast<const void*>(value), size);
                 WriteRename(buffer, reinterpret_cast<u64>(block), size, a->stamp);
                 W<u8>(uploader + offsetof(InstanceUploader, staged_index), R<u8>(uploader + offsetof(InstanceUploader, staged_index)) ^ 1);

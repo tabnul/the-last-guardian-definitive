@@ -14,6 +14,7 @@
 #include "arico/binding/graphics_view.h"
 #include "arico/binding/native_hooks.h"
 #include "arico/device/hook_calls.h"
+#include "arico/device/long_lived_constants.h"
 
 namespace Core::NativeDraw {
 
@@ -70,7 +71,9 @@ void PointConstantBuffer(const FrameBlocks& blocks, u64 buffer, u64 block, u32 s
 
 u64 LockedFrameAlloc(u64 original, u64 allocator, u64 size, u64 alignment) {
     std::scoped_lock lock{g_frame_alloc_mutex};
-    return reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64)>(original)(allocator, size, alignment);
+    const u64 block = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64)>(original)(allocator, size, alignment);
+    NoteFrameBlock(allocator, block);
+    return block;
 }
 
 /// The game stored straight into a buffer's memory, without a device call: the device layer is told.
