@@ -953,15 +953,19 @@ void EmitContext::EnsureIndexedTable() {
     AddCapability(spv::Capability::SampledImageArrayDynamicIndexing);
     AddCapability(spv::Capability::StorageImageArrayDynamicIndexing);
     const Id table_array{TypeRuntimeArray(U32[1])};
-    Decorate(table_array, spv::Decoration::ArrayStride, 4U);
     const Id table_struct{TypeStruct(table_array)};
-    Decorate(table_struct, spv::Decoration::Block);
-    MemberName(table_struct, 0, "rows");
-    MemberDecorate(table_struct, 0, spv::Decoration::Offset, 0U);
-    MemberDecorate(table_struct, 0, spv::Decoration::NonWritable);
+    // The guest's U32 buffers have these same types: decorated once, and read-only is said of the variable
+    if (std::ranges::find(buf_type_ids, table_array.value, &Id::value) == buf_type_ids.end()) {
+        Decorate(table_array, spv::Decoration::ArrayStride, 4U);
+        Decorate(table_struct, spv::Decoration::Block);
+        MemberName(table_struct, 0, "data");
+        MemberDecorate(table_struct, 0, spv::Decoration::Offset, 0U);
+        buf_type_ids.push_back(table_array);
+    }
     indexed_table = AddGlobalVariable(TypePointer(storage_class, table_struct), storage_class);
     Decorate(indexed_table, spv::Decoration::Binding, Indexed::TableBinding);
     Decorate(indexed_table, spv::Decoration::DescriptorSet, Indexed::GlobalSet);
+    Decorate(indexed_table, spv::Decoration::NonWritable);
     Name(indexed_table, "indexed_rows");
     interfaces.push_back(indexed_table);
 }
