@@ -72,6 +72,9 @@ void tlggpu_audio_settings(TlgGpuAudioSettings *settings);
 int tlggpu_audio_muted(void);
 /* Controller rumble (tlg.ini rumble; the menu changes it live), read for every vibration the game asks for. */
 int tlggpu_rumble(void);
+/* Camera auto-center (tlg.ini camera_auto_center; the menu changes it live): the setting's own byte,
+ * 0 = off, read by the game's camera code every frame (src/camera_hold.h). */
+const volatile void *tlggpu_camera_auto_center(void);
 /* Freeze report (src/runtime_freeze.c): the GPU library marks its blocking calls (event queue,
  * GPU idle and vblank waits, GPU thread commands, readbacks, page faults) through these hooks. */
 typedef void (*TlgGpuWaitBegin)(const char *kind, const void *object, const char *name, uintptr_t frame);

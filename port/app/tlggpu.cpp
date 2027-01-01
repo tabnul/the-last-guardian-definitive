@@ -477,6 +477,11 @@ extern "C" int tlggpu_rumble(void) {
     return TlgSettings::Get().rumble ? 1 : 0;
 }
 
+extern "C" const volatile void* tlggpu_camera_auto_center(void) {
+    static_assert(sizeof(TlgSettings::Get().camera_auto_center) == 1 && std::atomic<bool>::is_always_lock_free);
+    return &TlgSettings::Get().camera_auto_center;
+}
+
 extern "C" void tlggpu_input_settings(TlgGpuInputSettings* out) {
     const auto& s = TlgSettings::Get();
     out->mouse_enabled = s.mouse_enabled ? 1 : 0;

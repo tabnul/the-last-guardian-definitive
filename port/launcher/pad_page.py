@@ -80,6 +80,7 @@ TEXT = {
     'icons_kbm': 'Keyboard and mouse',
     'hide_hints': 'Hide button hints (the tutorial still runs, nothing is skipped)',
     'rumble_on': 'Rumble during the game',
+    'camera_center': 'Automatic camera movement',
     'credit': 'Drawing: RPCS3 DualShock 3 by HerrHulaHoop (GPL-2.0), made a DualShock 4 for this port.',
 }
 KINDS = {'ps3': 'DualShock 3 (PS3)', 'ps4': 'DualShock 4 (PS4)', 'ps5': 'DualSense (PS5)',
@@ -293,6 +294,13 @@ class ControllerPage:
         ttk.Checkbutton(left, text=self.t('rumble_on'), variable=self.rumble_on,
                         command=lambda: tlg_run.update_ini(tlg_run.user_dir() / 'tlg.ini',
                                                            {'rumble': int(self.rumble_on.get())})
+                        ).pack(anchor='w', pady=(4, 0))
+        # Camera auto-center (tlg.ini camera_auto_center, issue #220; mouse and controller; live, also from the in-game menu).
+        self.camera_center = tk.BooleanVar(value=tlg_run.read_ini(tlg_run.user_dir() / 'tlg.ini')
+                                           .get('camera_auto_center', '1') != '0')
+        ttk.Checkbutton(left, text=self.t('camera_center'), variable=self.camera_center,
+                        command=lambda: tlg_run.update_ini(tlg_run.user_dir() / 'tlg.ini',
+                                                           {'camera_auto_center': int(self.camera_center.get())})
                         ).pack(anchor='w', pady=(4, 0))
         self.status = ttk.Label(left, text='', foreground=self.ACCENT, wraplength=700)
         self.status.pack(anchor='w', pady=(4, 0))

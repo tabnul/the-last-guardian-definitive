@@ -280,6 +280,9 @@ struct Values {
     /// Controller rumble (tlg.ini rumble, issue #194; src/runtime_pad.c through tlggpu_rumble): off = the
     /// game's vibration never reaches the controller. Live from the menu.
     std::atomic<bool> rumble{true};
+    /// Camera auto-center (tlg.ini camera_auto_center, issue #220; src/camera_hold.h through
+    /// tlggpu_camera_auto_center): off = the camera stays where the player left it. Live from the menu.
+    std::atomic<bool> camera_auto_center{true};
     /// Controller button combos (Controls tab + launcher Controller page, tlg.ini pad_combo_*):
     /// PadCombo bits. Quit game (held 2 s, tlg_overlay.cpp), our menu (tlg_overlay.cpp) and the
     /// QA menu of level_select (tlg_lua.cpp) and photo mode on/off (tlg_overlay.cpp). Defaults are the combos the port always used.

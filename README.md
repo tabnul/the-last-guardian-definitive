@@ -463,6 +463,10 @@ trigger points, check for stick drift, and remap keyboard and mouse. See
 
 - **Rumble off:** untick **Rumble during the game** on the Controller page, or **Rumble** under
   Controls in the port's menu. It applies at once.
+- **Automatic camera movement off:** the camera only turns when you turn it, with mouse and
+  controller, and no longer turns to Trico by itself. The button to look at Trico keeps working.
+  Untick **Automatic camera movement** on the Controller page or under Controls in the port's menu.
+  It applies at once; cutscenes are not affected.
 - **Xbox button icons:** with an Xbox controller the game's button hints and its Controls screen
   (Options > Controls) show an Xbox pad, with the glow on the right button, and the launcher's
   Controller page draws one too. **Button icons**

@@ -15,6 +15,7 @@
 #include "app/tlggpu.h"
 #include "arico/binding/game_start.h"
 #include "input_timing.h"
+#include "camera_hold.h"
 #if !defined(__x86_64__) || !defined(__GNUC__)
 #error This prototype requires x86-64 GCC or Clang (including MinGW).
 #endif
@@ -2048,6 +2049,60 @@ mismatch:
     printf("Mouse camera: unavailable (code signature mismatch), right stick\n");
 }
 
+/* Camera auto-center off (issue #220): camera_hold.h. */
+static void install_camera_hold(Segment *segments, uint64_t count) {
+    static const struct { uint64_t at; const unsigned char *code; uint32_t n; } site[CAMERA_HOLD_SITES] = {
+        {0x6a59d4, camera_hold_code, CAMERA_HOLD_BYTES}, {0x6e70d9, camera_focus_code, CAMERA_FOCUS_BYTES},
+        {0x706f4d, camera_level_code, CAMERA_LEVEL_BYTES}, {0x6a763c, camera_reset_code, CAMERA_RESET_BYTES},
+        {0x709414, camera_follow_code, CAMERA_FOLLOW_BYTES},
+        {0x70b4a2, camera_obstacle_code, CAMERA_OBSTACLE_BYTES},
+        {0x6db9c8, camera_near_code, CAMERA_NEAR_BYTES}, {0x6dc57b, camera_squeeze_code, CAMERA_SQUEEZE_BYTES},
+        {0x6e7783, camera_aim_code, CAMERA_AIM_BYTES}};
+    enum { EXPIRED = 0x6a59f7,                            /* the wait has run out */
+           LEVEL = 0x706f6f,                              /* where a view that is not too high goes on */
+           RESET = 0x6a764f, NO_RESET = 0x6a76cb,         /* the reset of the wait, and behind it */
+           NO_SQUEEZE = 0x6dc5a6 };                       /* behind the check for a squeezed camera */
+    static const uint64_t names = 0x1716230;              /* the game's name table */
+    for (int i = 0; i < CAMERA_HOLD_SITES; ++i)
+        if (!mapped(segments, count, site[i].at, site[i].n) || memcmp(image + site[i].at, site[i].code, site[i].n)) {
+            printf("Camera auto-center setting: unavailable (code signature mismatch)\n");
+            return;
+        }
+    unsigned char *stub[CAMERA_HOLD_SITES];
+    stub[0] = allocate(page_size);
+    for (int i = 1; i < CAMERA_HOLD_SITES; ++i) stub[i] = stub[i - 1] + CAMERA_HOLD_STUB_MAX;
+    camera_hold_stub(stub[0], tlggpu_camera_auto_center(), (uintptr_t)image + EXPIRED,
+                     (uintptr_t)image + site[0].at + site[0].n);
+    camera_focus_stub(stub[1], tlggpu_camera_auto_center(), (uintptr_t)image + names,
+                      (uintptr_t)image + site[1].at + site[1].n);
+    camera_level_stub(stub[2], tlggpu_camera_auto_center(), (uintptr_t)image + LEVEL,
+                      (uintptr_t)image + site[2].at + site[2].n);
+    camera_reset_stub(stub[3], tlggpu_camera_auto_center(), (uintptr_t)image + RESET, (uintptr_t)image + NO_RESET,
+                      (uintptr_t)image + site[3].at + site[3].n);
+    camera_follow_stub(stub[4], tlggpu_camera_auto_center(), (uintptr_t)image + site[4].at + site[4].n);
+    camera_obstacle_stub(stub[5], tlggpu_camera_auto_center(), (uintptr_t)image + site[5].at + site[5].n);
+    camera_near_stub(stub[6], tlggpu_camera_auto_center(), (uintptr_t)image + site[6].at + site[6].n);
+    camera_squeeze_stub(stub[7], tlggpu_camera_auto_center(), (uintptr_t)image + NO_SQUEEZE,
+                        (uintptr_t)image + site[7].at + site[7].n);
+    camera_aim_stub(stub[8], tlggpu_camera_auto_center(), (uintptr_t)image + names,
+                    (uintptr_t)image + site[8].at + site[8].n);
+    int32_t relative[CAMERA_HOLD_SITES];
+    for (int i = 0; i < CAMERA_HOLD_SITES; ++i) {
+        const int64_t delta = (int64_t)(uintptr_t)stub[i] - (int64_t)(uintptr_t)(image + site[i].at + 5);
+        if (delta < INT32_MIN || delta > INT32_MAX) {
+            printf("Camera auto-center setting: unavailable (outside relative-jump range)\n");
+            return;
+        }
+        relative[i] = (int32_t)delta;
+    }
+    protect(stub[0], page_size, 5);
+    for (int i = 0; i < CAMERA_HOLD_SITES; ++i) {
+        image[site[i].at] = 0xe9; memcpy(image + site[i].at + 1, &relative[i], 4);
+        memset(image + site[i].at + 5, 0x90, site[i].n - 5u);
+    }
+    printf("Camera auto-center setting: ready\n");
+}
+
 /* PC Settings door: a "PC Settings" row in the game's own Options list (title screen and pause
  * menu) that opens the settings overlay. The row is a part of the game's menu manager
  * (OptionMenu_ITEM_PC2 title, _PC pause, _PC3 pause without Treasure: entries added to
@@ -3358,6 +3413,7 @@ int main(int argc, char **argv) {
     if (gpu_enabled) install_pause_quit(segments, ns);  /* Exit rows (#164): game menus */
     if (gpu_enabled) install_title_quit(segments, ns);
     if (gpu_enabled) install_mouse_camera(segments, ns);
+    if (gpu_enabled) install_camera_hold(segments, ns);
 #ifdef _WIN32
     printf("Guest TCB loads redirected to the TEB TLS slot: %" PRIu64 "\n", patch_tcb_loads(segments, ns));
 #endif

@@ -207,6 +207,8 @@ if [[ ${1:-} == --test ]]; then
     $out/pad-map-test
     "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror tests/test_mouse_stick.c -lm -o $out/mouse-stick-test
     $out/mouse-stick-test
+    "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -UNDEBUG tests/test_camera_hold.c -o $out/camera-hold-test
+    $out/camera-hold-test
     "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror "${includes[@]}" tests/test_deck_echo.c "${libraries[@]}" -o $out/deck-echo-test
     $out/deck-echo-test
     "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread "${includes[@]}" -I. -Isrc tests/test_runtime.c "${runtime[@]}" $out/libatrac9.a -lm "${gpu[@]}" "${libraries[@]}" -o $out/runtime-test

@@ -1444,6 +1444,13 @@ void ControlsTab() {
         ImGui::EndDisabled();
         ImGui::EndTable();
     }
+    ImGui::SeparatorText(TR("Camera"));
+    if (BeginRows("##camera")) {
+        CheckRow(TR("Automatic camera movement"), s.camera_auto_center,
+                 TR("Off: the camera only turns when you turn it. Cutscenes are not affected."),
+                 d.camera_auto_center);
+        ImGui::EndTable();
+    }
     ImGui::SeparatorText(TR("Controller"));
     if (BeginRows("##padicons")) {
         static const char* const icon_labels[] = {TR("Automatic"), "PlayStation", "Xbox", TR("Keyboard and mouse")};
