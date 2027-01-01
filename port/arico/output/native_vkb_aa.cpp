@@ -791,7 +791,7 @@ bool Record(vk::CommandBuffer cmd, const Input& frame, const Input& m, const Inp
         static u64 last_cut_run = 0;
         const u64 run = c_runs.load(std::memory_order_relaxed);
         if (run != last_cut_run + 1) { // the first frame of a run of cut frames (a paused or zero-step stretch is one run)
-            LOG_WARNING(Render_Vulkan, "vkb aa: camera cut at AA run {} (cut frames so far {})", run, cuts);
+            LOG_INFO(Render_Vulkan, "vkb aa: camera cut at AA run {} (cut frames so far {})", run, cuts); // the game asked for it: no fault
         }
         last_cut_run = run;
     }
