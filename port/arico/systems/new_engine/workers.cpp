@@ -35,7 +35,10 @@ extern "C" __declspec(dllimport) void __stdcall WakeByAddressSingle(void* addres
 #include <nlohmann/json.hpp>
 
 #include "base/log.h"
+#include "arico/binding/class_registry.h"
+#include "arico/binding/game_app.h"
 #include "arico/binding/native_guest.h"
+#include "arico/binding/world.h"
 #include "arico/systems/new_engine/engine.h"
 #include "arico/systems/new_engine/plan.h"
 
@@ -649,6 +652,18 @@ void Loop(u64 system, u64 tcb, s32 kind) {
     }
 }
 
+namespace {
+/// For the report of a step that hangs: who holds the two locks that most tasks meet at, the world's and the class table's
+std::string TheLocks() {
+    using namespace Binding;
+    const u64 app = R<u64>(Global(At::App)), world = app != 0 ? R<u64>(app + offsetof(GameApp, world)) : 0, classes = R<u64>(Global(At::ObjectManager));
+    if (world == 0 || classes == 0) {
+        return "no world";
+    }
+    return fmt::format("world: word {:x}, writer {:x} ({} deep), attachments lock {}; class lock: holder {:x} ({} deep)", R<u32>(world + offsetof(World, readers)), R<u64>(world + offsetof(World, writer_thread)),
+                       R<s32>(world + offsetof(World, write_depth)), R<u32>(world + offsetof(World, attachments.lock)), R<u64>(classes + offsetof(ClassRegistry, lock.holder)), R<u32>(classes + offsetof(ClassRegistry, lock.depth)));
+}
+} // namespace
 void HelpUntil(u64 system, bool (*done)()) {
     const u64 tcb = GuestTcb();
     t_seat = static_cast<s32>(MainSeat);
@@ -661,7 +676,7 @@ void HelpUntil(u64 system, bool (*done)()) {
         if (NowNs() - quiet_since > 3'000'000'000ull) { // (a step takes some 10 ms: this one hangs)
             quiet_since = NowNs();
             if (c_hangs.fetch_add(1, std::memory_order_relaxed) < 10) {
-                LOG_ERROR(Core, "NEW ENGINE: the main thread has waited 3 s for the step. {}; jobs aside: {}", Plan::WhatIsOpen(), WhatIsAside());
+                LOG_ERROR(Core, "NEW ENGINE: the main thread has waited 3 s for the step. {}; jobs aside: {}; {}", Plan::WhatIsOpen(), WhatIsAside(), TheLocks());
             }
         }
     }
