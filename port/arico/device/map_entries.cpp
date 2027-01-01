@@ -373,15 +373,23 @@ u64 PS4_SYSV_ABI LightWrites(u64 object, u64 source, u64 a2, u64 a3, u64 a4, u64
 /// and the input of the ray tests (4,096 bytes: 128 records of 32), from the arrays of the frame data. Both are announced whole (the buffers are small).
 void InstallUnmapSlot();
 
+/// The engine's camera cut of a frame, as the AA takes it: 2 (the targets were made again), or 1 (the culling saw a cut request **or a zero game step**) with a
+/// non-zero step. The scene code clears its history on any of them; above 30 fps zero-step frames come in normal play (about 1 in 10, run k4_spears2), where the
+/// image does not move: our AA resets only on a cut request or new targets
+bool FrameCameraCut(u64 frame_data) {
+    const u32 flag = Rd<u32>(frame_data, offsetof(Binding::FrameData, camera_cut));
+    return flag == 2 || (flag == 1 && Rd<float>(frame_data, offsetof(Binding::FrameData, frame_step)) != 0.0f);
+}
+
 u64 PS4_SYSV_ABI RecordingWrites(u64 device, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 ret, u64 caller_rsp) {
     (void)a1, (void)a2, (void)a3, (void)a4, (void)a5, (void)ret, (void)caller_rsp;
-    if (Core::Vkb::Aa::FgInputsWanted() && IsHeapPointer(a1)) { // F2b: frame generation takes the cut without an AA too
-        // the engine's camera cut for the frame that starts here. It is 1 when the culling saw a cut request
-        // **or a zero game step**, 2 when the targets were made again. The scene code clears its history
-        // on any of them; above 30 fps zero-step frames come in normal play (about 1 in 10, run k4_spears2), where the image does not move: our AA resets only on a cut
-        // request (flag with a non-zero step) or new targets (2)
-        const u32 cut_flag = Rd<u32>(a1, offsetof(Binding::FrameData, camera_cut));
-        Core::Vkb::Aa::NoteFrameCut(cut_flag == 2 || (cut_flag == 1 && Rd<float>(a1, offsetof(Binding::FrameData, frame_step)) != 0.0f));
+    // The engine calls BeginRecording twice a frame: on its render thread with the FrameData and a third argument 0, before it records that frame, and on a job
+    // worker with another object and 1 (that object holds no cut flag; its call once overwrote the frame's cut in a shared slot). Only the first one
+    // starts a frame, on its own thread (F2b: frame generation takes the cut without an AA too).
+    if ((a2 & 0xff) == 0 && IsHeapPointer(a1)) {
+        Core::Vkb::Aa::OpenFrame(&FrameCameraCut, a1);
+    } else {
+        Core::Vkb::Aa::StartWithoutFrame();
     }
     if (!IsHeapPointer(device)) {
         return 0;
