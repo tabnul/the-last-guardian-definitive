@@ -1,8 +1,8 @@
 {
  "counts": {
-  "all": 588,
+  "all": 589,
   "call": 292,
-  "mid": 230,
+  "mid": 231,
   "count": 34,
   "replace": 32
  },
@@ -290,6 +290,7 @@
   "FrameCountGrassSwayB": {"address": "0x01e67496", "mode": "mid", "handler": "grass_sway", "expect": "41898d04020000"},
   "FrameCountGrassFade": {"address": "0x01e6768f", "mode": "mid", "handler": "grass_fade", "expect": "c5fa58c1c4c17a11852c020000"},
   "FrameCountGroundDirection": {"address": "0x018102ff", "mode": "mid", "handler": "ground_direction", "expect": "c5fa109bfc000000"},
+  "FrameCountStillGround": {"address": "0x020794ac", "mode": "mid", "handler": "still_ground_limit", "expect": "c5f82e80a00f0000"},
   "FrameCountBoyTurn": {"address": "0x01bae214", "mode": "mid", "handler": "boy_turn", "expect": "c5fa10735c"},
   "FrameCountEdgeFollow": {"address": "0x013ecd90", "mode": "mid", "handler": "edge_follow_step", "expect": "c57a100ac5fa1031"},
   "FrameCountBatDirection": {"address": "0x01540057", "mode": "mid", "handler": "bat_direction_frames", "expect": "c5fa2ad8c5da5edb"},

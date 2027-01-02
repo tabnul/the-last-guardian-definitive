@@ -91,6 +91,13 @@ struct GroundFollower {
 };
 static_assert(offsetof(GroundFollower, direction_kept) == 0xfc);
 
+/// the correction that keeps a character's body at the right place above the ground
+struct BodyCorrection {
+    u8 unused_000[0x5e0];
+    float body_position[3]; ///< in the world
+};
+static_assert(offsetof(BodyCorrection, body_position) == 0x5e0);
+
 /// how the boy turns
 struct TurnSettings {
     u8 unused_000[0x5c];

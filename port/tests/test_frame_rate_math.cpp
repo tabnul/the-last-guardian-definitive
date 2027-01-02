@@ -164,6 +164,18 @@ int main() {
     }
     assert(!FrameRate::WaitIsDue(waits, 0x5000, 9, 10, 0.25f));
     assert(FrameRate::WaitIsDue(waits, 0x1000, 9, 10, 0.25f));
+
+    // still ground: the limit stays above what rounding alone makes of it, and is the game's own at 30 FPS and near the middle of the map
+    assert(FrameRate::StillLimit(0.0015f, 311.0f, 1.0f) == 0.0015f && FrameRate::StillLimit(0.0015f, 0.0f, 0.25f) == 0.0015f);
+    assert(FrameRate::StillLimit(0.0015f, 1.0f, 0.25f) == 0.0015f);
+    for (const float fps : {60.0f, 90.0f, 120.0f, 220.0f}) {
+        const float limit = FrameRate::StillLimit(0.0015f, -311.0f, FrameRate::Factor(1.0f / fps));
+        const float step = 1.0f / 32768.0f; // between two floats from 256 to 512
+        assert(limit > 3.9f * step * fps && limit < 4.1f * step * fps);
+        assert(limit < 0.03f); // ground that moves by 3 cm a second still counts as moving there
+    }
+    assert(FrameRate::StillLimit(0.0015f, std::nanf(""), 0.25f) == 0.0015f);
+    assert(FrameRate::StillLimit(0.0015f, 311.0f, 0.0f) == 0.0015f);
     std::puts("frame-rate-math-test: ok");
     return 0;
 }
