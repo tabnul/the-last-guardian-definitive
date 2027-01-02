@@ -32,7 +32,7 @@ inline u32 ScreenHeight() { static const auto value = u32(Number("TLG_INTERNAL_H
 /// TLG_VBLANK_HZ=0 (uncapped presets): vblank runs at 480 Hz so a finished frame is shown within ~2 ms instead of waiting for the next
 /// display-rate vblank (below the display rate frames alternated 10/20 ms at 100 Hz: judder), and FrameLimit() caps the rate at the display
 /// refresh, at most 120 (above ~120 FPS movement timing breaks: running slows). The launcher's unlocked mode (experimental) sets 1000 Hz and
-/// engine rate 1000: no limit. An explicit TLG_VBLANK_HZ is used as given; above the engine rate (240 Hz, the launcher's 30/60 FPS default) the
+/// engine rate 1000: that is its limit. An explicit TLG_VBLANK_HZ is used as given; above the engine rate (240 Hz, the launcher's 30/60 FPS default) the
 /// present thread limits to TLG_ENGINE_FPS (output/screen.cpp).
 inline u32 VblankRate() {
     static const u32 value = [] {

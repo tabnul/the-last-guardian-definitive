@@ -123,9 +123,8 @@ public:
         if (Core::Settings::VblankRate() == 480) {
             return Core::Settings::FrameLimit();
         }
-        // the launcher's 30 and 60 FPS modes run a 240 Hz refresh: the limit is the engine's rate
-        const u32 engine = u32(settings.applied_engine_fps.load());
-        return Core::Settings::VblankRate() > engine ? engine : 0u;
+        // the launcher's modes run a faster refresh than the engine (240 Hz; unlocked 1000 Hz): the limit is the engine's rate
+        return u32(TlgGraphics::UnlimitedPresentLimit(settings.applied_engine_fps, int(Core::Settings::VblankRate())));
     }
 
 private:

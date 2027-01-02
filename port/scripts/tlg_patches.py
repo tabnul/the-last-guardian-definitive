@@ -122,8 +122,8 @@ MODES = {
     'unlocked': ['flip_rate_60', 'cloth_null_guard'],
 }
 # The engine rate each mode presents at most (TLG_ENGINE_FPS: the overlay's frame limiter and
-# tlg_graphics.h PresentLimit). Unlocked is paced by the present thread (TLG_VBLANK_HZ=0).
-ENGINE_FPS = {'30': 30, '60': 60, '120': 120, 'unlocked': 240}
+# tlg_graphics.h PresentLimit). Unlocked: 1000, more than the game reaches in play.
+ENGINE_FPS = {'30': 30, '60': 60, '120': 120, 'unlocked': 1000}
 
 
 def normalize_mode(value):

@@ -42,6 +42,10 @@ int main() {
     // unlocked (experimental): no ceiling, a menu limit still applies
     assert(G::ParseAppliedEngineFps(1000) == 1000 && G::ParseEngineFps(1000) == 120);
     assert(G::PresentLimit(0, 1000) == 0 && G::PresentLimit(144, 1000) == 144);
+    // "Unlimited" in the launcher's modes: the engine's rate; unlocked 1000 and not 0 (0 waits for the next tick)
+    assert(G::UnlimitedPresentLimit(1000, 1000) == 1000 && G::UnlimitedPresentLimit(120, 240) == 120);
+    assert(G::UnlimitedPresentLimit(30, 240) == 30 && G::UnlimitedPresentLimit(60, 60) == 0);
+    assert(G::UnlimitedPresentLimit(1000, 60) == 0);  // a slower refresh paces the frames
     assert(G::ParseFramesQueued(2) == 2 && G::ParseFramesQueued(0) == 0 && G::ParseFramesQueued(5) == 1);
     assert(G::ClampColor(G::Gamma, 9.0f) == 2.0f && G::ClampColor(G::Contrast, 0.1f) == 0.5f);
     assert(G::ClampColor(G::Saturation, 0.0f / 0.0f) == 1.0f && G::ClampColor(G::Brightness, 0.25f) == 0.25f);
