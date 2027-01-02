@@ -3,8 +3,11 @@ import contextlib
 import io
 import re
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from paths import ROOT
 import run_all
@@ -30,6 +33,31 @@ class RunAllTests(unittest.TestCase):
     def test_every_test_file_is_in_the_run(self):
         self.assertEqual(sorted(run_all.test_files()), sorted(p.name for p in (ROOT / 'tests').glob('test*.py')))
         self.assertLessEqual(set(run_all.SLOW), set(run_all.test_files()))
+
+    def test_a_program_with_a_short_time_limit_runs_alone(self):
+        """Next to other files it is slowed down and can miss a limit it normally keeps with ease."""
+        short = {p.name for p in (ROOT / 'tests').glob('test*.py')
+                 if any(float(s) <= 15 for s in re.findall(r'subprocess\.run\([^\n]*timeout=([0-9.]+)',
+                                                           p.read_text(encoding='utf-8')))}
+        self.assertEqual(short, set(run_all.ALONE))
+
+    def test_the_files_that_run_alone_come_last_and_one_by_one(self):
+        running, most, order, lock = set(), {}, [], threading.Lock()
+
+        def run_file(name, _folder):
+            with lock:
+                running.add(name)
+                order.append(name)
+            time.sleep(0.02)
+            with lock:
+                most[name] = len(running)
+                running.discard(name)
+            return name, 0, 'Ran 1 test in 0.0s\n\nOK\n', 0.0
+        with mock.patch.object(run_all, 'run_file', run_file):
+            done = [r[0] for r in run_all.results(run_all.test_files(), 4, run_all.TESTS)]
+        self.assertEqual(sorted(done), sorted(run_all.test_files()))
+        self.assertEqual(set(order[-len(run_all.ALONE):]), set(run_all.ALONE))
+        self.assertEqual({most[name] for name in run_all.ALONE}, {1})
 
     def test_passes_when_every_file_passes(self):
         code, out = self.suite(test_a='def test_x(self): pass', test_b='def test_x(self): self.skipTest("no")')
