@@ -26,18 +26,11 @@ inline bool CardKnown(bool inside_the_processor, int asked) {
     in_force.store(integrated ? Kind::Integrated : Kind::Dedicated);
     return integrated;
 }
-/// Parts of the new engine are compiled for AVX2 and BMI1. The game itself runs without them (src/cpu_check.c), so such a processor keeps the game's own order
-[[nodiscard]] inline bool ProcessorFits() {
-    static const bool fits = [] {
-        __builtin_cpu_init(); // (this may be asked before main)
-        return __builtin_cpu_supports("avx2") != 0 && __builtin_cpu_supports("bmi") != 0;
-    }();
-    return fits;
-}
-/// Our scheduler and our plan run the game step (arico/systems/new_engine). TLG_NEW_ENGINE=0 runs it the game's own way, to find a fault
+/// Our scheduler and our plan run the game step (arico/systems/new_engine). TLG_NEW_ENGINE=0 runs it the game's own way, to find a fault.
+/// It is compiled for AVX, which the game itself needs too (src/cpu_check.c); the one part that wants BMI1 looks for it itself (script_machine.cpp)
 [[nodiscard]] inline bool NewEngine() {
     static const char* const e = switch_raw(TLG_NEW_ENGINE);
-    return (e == nullptr || *e != '0') && ProcessorFits();
+    return e == nullptr || *e != '0';
 }
 [[nodiscard]] inline bool Integrated() { return in_force.load(std::memory_order_relaxed) == Kind::Integrated; }
 /// The game's workers sleep while the only jobs left wait for other jobs (the new engine has its own workers: it means nothing there)

@@ -10,7 +10,7 @@
 
 namespace Core::NewEngine::Turns {
 
-#define TURN_INLINE __attribute__((always_inline, target("avx2"))) inline
+#define TURN_INLINE __attribute__((always_inline, target("avx"))) inline
 
 using V = __m128;
 using One = AnimWork::Pose::One;
