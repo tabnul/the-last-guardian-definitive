@@ -1,8 +1,23 @@
 # Releasing
 
-A release is published by pushing an annotated tag named `vX.Y.Z-release`. CI builds Windows and
-Linux and publishes the release. The release text is the tag message followed by
+A release is published by pushing an annotated tag named `vX.Y.Z-release`. CI publishes the
+Windows and Linux packages as the release. The release text is the tag message followed by
 `.github/release-template.md` (Download, What you need).
+
+## Merge into integration first
+
+The same code is built and tested once, by the push to `integration`. The pull request to `master`
+and the release tag look for that build and take its packages (`port/packaging/reuse_build.py`):
+
+- The build still runs: they wait for it.
+- It failed, its packages are gone (kept for 30 days), or the code differs in anything but
+  `docs/` and the `.md` files at the top: they build and test everything themselves.
+
+So merge into `integration` first and open the pull request to `master` after that. The other way
+round there is no build to find yet, and the pull request makes its own.
+
+A release puts its own name and commit into the `VERSION` file of both packages; nothing else in
+them changes, and CI checks that.
 
 ## Tag message format
 
