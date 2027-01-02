@@ -682,14 +682,6 @@
         "0": "Illimitato"
       }
     },
-    "menu:slow_motion": {
-      "name": "Correzione blocco al rallentatore (60 FPS / sbloccato)",
-      "what": "Due momenti del gioco vanno al rallentatore: il salto verso la coda di Trico (s06_FallingBridge) e il ponte che crolla (s10_Pit). Girano alla tua frequenza di fotogrammi, senza scendere a 30 FPS. Oppure salta il rallentatore.",
-      "choices": {
-        "0": "Mantieni il rallentatore (consigliato)",
-        "1": "Salta il rallentatore"
-      }
-    },
     "menu:trico_drool": {
       "name": "La bava di Trico",
       "what": "Una funzione che gli sviluppatori hanno creato e poi disattivato poco prima dell'uscita: Trico sbava. Sempre: un filo di bava pende dal becco tutto il tempo. Come previsto dagli sviluppatori: cresce piano mentre Trico sente l'odore di qualcosa che vuole, un carrello con un vaso odoroso (s04_FirstAntenna e s10_Pit), e svanisce quando perde interesse (la boccetta d'odore del ragazzo è stata tagliata, quindi i carrelli sono l'unico innesco). Resta attiva tra salti, nuovi stage e Trico extra, e viene conservata per il prossimo avvio.",
@@ -1033,10 +1025,6 @@
     "1 (lowest latency)": "1 (latenza minima)",
     "Frames queued": "Frame in coda",
     "More frames queued: steadier FPS, slower response to input.": "Più frame in coda: FPS più stabili, risposta ai comandi più lenta.",
-    "Keep the slow motion (advised)": "Mantieni il rallentatore (consigliato)",
-    "Skip the slow motion": "Salta il rallentatore",
-    "Slow-motion freeze fix (60 FPS / unlocked)": "Correzione blocco al rallentatore (60 FPS / sbloccato)",
-    "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). Applies when the scene starts.": "Due momenti vanno al rallentatore: il salto verso la coda di Trico (s06_FallingBridge) e il ponte che crolla (s10_Pit). Vale dall'inizio della scena.",
     "Show overlay (F10)": "Mostra overlay (F10)",
     "The performance overlay in a corner of the screen.": "L'overlay delle prestazioni in un angolo dello schermo.",
     "What to show": "Cosa mostrare",

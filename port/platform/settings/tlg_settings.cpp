@@ -271,8 +271,6 @@ void Set(Values& v, const std::string& key, const std::string& value) {
     } else if (key == "nvidia_reflex") {
         // TLG_REFLEX's words too: 0 / off, 1 / on, boost
         v.nvidia_reflex = value == "boost" ? 2 : value == "on" ? 1 : i >= 0 && i <= 2 ? i : 0;
-    } else if (key == "slow_motion") {
-        v.slow_motion = i == 1 ? 1 : 0;
     } else if (key == "trico_fur") {
         v.trico_fur = std::clamp(i, 0, 500);
     } else if (key == "trico_drool") {
@@ -1014,7 +1012,6 @@ void Save() {
     for (const auto& [name, member] : EffectKeys)
         std::fprintf(file, "%s=%d\n", name, (v.*member).load());
     std::fprintf(file, "fov=%d\n", v.fov.load());
-    std::fprintf(file, "slow_motion=%d\n", v.slow_motion.load());
     const int pack = v.texture_pack;
     std::fprintf(file, "lod_bias=%d\naniso=%d\ntexture_pack=%s\n", v.lod_bias.load(), v.aniso.load(),
                  pack > 0 ? TexturePackNames()[pack - 1].c_str() : "off");

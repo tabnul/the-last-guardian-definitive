@@ -677,14 +677,6 @@
         "0": "Unbegrenzt"
       }
     },
-    "menu:slow_motion": {
-      "name": "Zeitlupen-Freeze-Fix (60 FPS / unbegrenzt)",
-      "what": "Zwei Momente des Spiels laufen in Zeitlupe: der Sprung zu Tricos Schwanz (s06_FallingBridge) und die einstürzende Brücke (s10_Pit). Sie laufen mit deiner Bildrate, ohne Abfall auf 30 FPS. Oder die Zeitlupe überspringen.",
-      "choices": {
-        "0": "Zeitlupe behalten (empfohlen)",
-        "1": "Zeitlupe überspringen"
-      }
-    },
     "menu:trico_drool": {
       "name": "Tricos Sabber",
       "what": "Eine Funktion, die die Entwickler gebaut und kurz vor dem Release abgeschaltet haben: Trico sabbert. Immer: Ein Sabberfaden hängt die ganze Zeit von seinem Schnabel. Wie von den Entwicklern geplant: Er wächst langsam, während Trico etwas riecht, das er will, einen Duftkarren (s04_FirstAntenna und s10_Pit), und verschwindet, wenn er das Interesse verliert (die Duftflasche des Jungen wurde gestrichen, also sind die Karren der einzige Auslöser). Bleibt über Sprünge, neue Abschnitte und zusätzliche Tricos hinweg an und wird für den nächsten Start behalten.",
@@ -1024,10 +1016,6 @@
     "1 (lowest latency)": "1 (geringste Latenz)",
     "Frames queued": "Gepufferte Bilder",
     "More frames queued: steadier FPS, slower response to input.": "Mehr gepufferte Bilder: stabilere FPS, langsamere Reaktion auf Eingaben.",
-    "Keep the slow motion (advised)": "Zeitlupe behalten (empfohlen)",
-    "Skip the slow motion": "Zeitlupe überspringen",
-    "Slow-motion freeze fix (60 FPS / unlocked)": "Zeitlupen-Freeze-Fix (60 FPS / unbegrenzt)",
-    "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). Applies when the scene starts.": "Zwei Momente laufen in Zeitlupe: der Sprung zu Tricos Schwanz (s06_FallingBridge) und die einstürzende Brücke (s10_Pit). Gilt, sobald die Szene beginnt.",
     "Show overlay (F10)": "Overlay anzeigen (F10)",
     "The performance overlay in a corner of the screen.": "Das Leistungs-Overlay in einer Bildschirmecke.",
     "What to show": "Was angezeigt wird",

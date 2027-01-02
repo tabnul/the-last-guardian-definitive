@@ -48,8 +48,6 @@
 
 // Set by src/probe.c once the physics world moves by the frame's exact time.
 extern "C" volatile unsigned char tlg_physics_exact = 0;
-// Set by arico/systems/native_game_time.cpp when its game step hook runs.
-extern "C" volatile unsigned char tlg_step_hook_live = 0;
 
 namespace {
 using LoadFn = int(__attribute__((sysv_abi))*)(void*, void*, const char*, uint64_t,
@@ -1643,29 +1641,6 @@ bool GameEdits(std::string& patched, std::string_view name) {
         changed |= after("ReleasePlayer = function( _entity, _child )", log("boy released'"));
         return changed;
     }
-    // Slow motion at 30 FPS (s06 tail catch, s10 collapsing bridge): _TLGSGS logs "slowmo on"
-    // (speed below 1) or "slowmo off" and then sets the speed; tlg_lua_load turns that into a
-    // 30 FPS cap (the credits lock switch) until the speed is back or the stage is left.
-    static constexpr std::string_view SlowMoWrapper =
-        "local function _TLGSGS(v,t) local f=(loadstring or load)("
-        "'--TLGLOG slowmo '..((tonumber(v) or 1)<1 and 'on' or 'off')) if f then f() end"
-        " return MS.SetGameSpeed(v,t) end ";
-    // Bridge fix: the GoldHEN "Collapsing Bridge Freeze Fix" (s10_Pit, cutscene pi_160_p04_A
-    // action_1). The slow motion while the bridge collapses can leave the game frozen above
-    // 30 FPS. Above 30 FPS it runs capped at 30 (start and end call only); at 30 the game's own
-    // slow motion stays (it works at 30, as on PS4).
-    static constexpr std::string_view SlowMotion = "MS.SetGameSpeed(0.10, 0.2)";
-    // Above 30 FPS, tlg.ini slow_motion (env TLG_SLOW_MOTION wins): 0 = cap at 30 (default),
-    // 1 = skip the slow motion (the v0.5.0 behaviour), 2 = the game's slow motion at the full
-    // frame rate, no cap (env only).
-    // Neither moment needs the cap when the slowed game takes the real frame time as its step (the
-    // step hook, every frame rate mode) and the physics moves by exactly that (both played
-    // 2026-12-08 on Unlocked), so 0 means full rate. TLG_SLOW_MOTION=0 forces the cap.
-    static const char* slow_env = Core::Diag::Raw("TLG_SLOW_MOTION");
-    const bool skip_slow = slow_env ? std::atoi(slow_env) == 1 : s.slow_motion.load() == 1;
-    const bool full_rate = slow_env && std::atoi(slow_env) == 2;
-    const bool slow_full_rate = full_rate || (!slow_env && !skip_slow && tlg_physics_exact != 0 &&
-                                              tlg_step_hook_live != 0);
     if (name == "data_trico/game/scripts/stages/s10_Pit/missionScript.lua") {
         // Log what ended the catch's slow motion: the boy in the mouth, or the game's 1.25 s timer.
         static constexpr std::string_view CatchEnd = "state.f_pi_160_trico = 2";
@@ -1677,77 +1652,13 @@ bool GameEdits(std::string& patched, std::string_view name) {
                            " kid in mouth '..tostring(PI_IsPlayerInAttachMouthVolume()))"
                            " if f then f() end end ");
         }
-        const size_t at = patched.find(SlowMotion);
-        if (at == std::string::npos) {
-            return logged;
-        }
-        if (s.applied_engine_fps.load() <= 30) {
-            std::printf("Lua: bridge fix off at 30 FPS (game's own slow motion)\n");
-            return logged;
-        }
-        if (slow_full_rate) {
-            std::printf("Lua: bridge: slow motion at the full frame rate\n");
-            return logged;
-        }
-        if (skip_slow) {
-            patched.insert(at, "--");
-            std::printf("Lua: bridge fix (slow motion skipped)\n");
-            return true;
-        }
-        // Only the start call: the 30 FPS cap stays past the speed reset until the cutscene
-        // pi_160_p04_A finishes (tlg_lua_load). Back to the full rate right at the reset, the
-        // game crashed at Trico's catch (pi_160_trico action_5, fault 0x2719aa) in a test.
-        patched.replace(at, std::string_view("MS.SetGameSpeed(").size(), "_TLGSGS(");
-        patched.insert(0, SlowMoWrapper);
-        std::printf("Lua: bridge fix (30 FPS during slow motion)\n");
-        return true;
-    }
-    // Tail catch fix: the same freeze on the falling bridge (s06_FallingBridge, mission
-    // FB_e02_Demo_003, cutscenes fb_050 action_3 + fb_110 action_1, issues #39/#40). The game
-    // rounds its slowed frame time to whole 1/360 s steps and parts of the scene step per frame,
-    // so its slow motion (15%) only works at 30 FPS: above that it is choppy, the catch can be
-    // missed and the game waits forever. Above 30 FPS every SetGameSpeed in this script goes
-    // through _TLGSGS, which caps the frame rate at 30 while the speed is below 1 (the same
-    // switch as the credits lock; the next mission scene also ends it).
-    if (slow_full_rate && name == "data_trico/game/scripts/stages/s06_FallingBridge/missionScript.lua") {
-        std::printf("Lua: tail catch: slow motion at the full frame rate\n");
-    }
-    if (!slow_full_rate && s.applied_engine_fps.load() > 30 &&
-        name == "data_trico/game/scripts/stages/s06_FallingBridge/missionScript.lua") {
-        if (skip_slow) {
-            static constexpr std::string_view TailJump =
-                "game/stages/s06_FallingBridge/demo/fb_110', 'action_1')";
-            static constexpr std::string_view TailSlowMotion = "MS.SetGameSpeed(0.15, 0.25)";
-            const size_t jump = patched.find(TailJump);
-            const size_t at = jump == std::string::npos ? jump : patched.find(TailSlowMotion, jump);
-            if (at == std::string::npos) {
-                return false;
-            }
-            patched.insert(at, "--");
-            std::printf("Lua: tail catch fix (slow motion skipped)\n");
-            return true;
-        }
-        static constexpr std::string_view Call = "MS.SetGameSpeed(";
-        if (patched.find(Call) == std::string::npos) {
-            return false;
-        }
-        for (size_t at = patched.find(Call); at != std::string::npos; at = patched.find(Call, at)) {
-            patched.replace(at, Call.size(), "_TLGSGS(");
-        }
-        patched.insert(0, SlowMoWrapper);
-        std::printf("Lua: tail catch fix (30 FPS during slow motion)\n");
-        return true;
+        return logged;
     }
     return false;
 }
 } // namespace
 
 extern "C" void tlg_pad_timeline(const char* event); // src/runtime_pad.c: the pad timeline (TLG_PAD_RECORD / TLG_PAD_TIMELINE)
-
-// Set while the slow-motion 30 FPS cap runs (s06 tail catch, s10 bridge): the replaced game step
-// (native_game_time.cpp) and the physics carry (probe.c) then stand aside, so the game runs its own
-// step in whole 1/360 s units as in the 30 FPS game (tabnul 2d019e33 / 241cf1c3, public issue 131).
-extern "C" volatile unsigned char tlg_slowmo_game_step = 0;
 
 // PC Settings row in the pause menu's Options list (src/probe.c, tlg_overlay.cpp): the overlay asks
 // for the pause to end; once the game menu is gone, probe.c lets the list draw again next time.
@@ -1808,21 +1719,6 @@ extern "C" __attribute__((sysv_abi)) int tlg_lua_load(void* L, void* options, co
         // the stage's own scenes: the game also enters helper scenes all the time ("_Worker ...",
         // "_tmp ...", "<stage> sub_...") and each of those would cut the report into fragments of
         // a tenth of a second.
-        // Tail catch fix: 30 FPS while the falling bridge's slow motion runs (see PatchChunk).
-        static bool slowmo = false;
-        if (text == "slowmo on" || text == "slowmo off") {
-            slowmo = text == "slowmo on";
-            TlgSettings::Get().credits_fps_lock = slowmo ? 30u : 0u;
-            tlg_slowmo_game_step = slowmo;
-        }
-        // Bridge fix (s10): the cap ends with the slow-motion cutscene, not the speed reset.
-        if (slowmo && text.starts_with("demo game/stages/s10_Pit/demo/pi_160_p04_A ") &&
-            text.find("finish") != std::string_view::npos) {
-            slowmo = false;
-            tlg_slowmo_game_step = 0;
-            TlgSettings::Get().credits_fps_lock = 0u;
-            std::printf("Lua: bridge fix: 30 FPS cap ends with pi_160_p04_A\n");
-        }
         if (!start_due_set && StartPoint() &&
             text.starts_with("demo game/stages/s01_OpeningA/demo/opA_010 titleScreen")) {
             start_due = std::chrono::steady_clock::now() + std::chrono::seconds(1);
@@ -1898,12 +1794,7 @@ extern "C" __attribute__((sysv_abi)) int tlg_lua_load(void* L, void* options, co
                                                                               : 30u;
                 const bool credits = scene.starts_with("s18_Ending ") &&
                                      scene.find("_Ending_StaffRoll") != std::string_view::npos;
-                // The slow motion spans mission scenes; only leaving the stage ends it.
-                if (!scene.starts_with("s06_FallingBridge ") && !scene.starts_with("s10_Pit ")) {
-                    slowmo = false;
-                    tlg_slowmo_game_step = 0;
-                }
-                TlgSettings::Get().credits_fps_lock = credits ? credits_fps : slowmo ? 30u : 0u;
+                TlgSettings::Get().credits_fps_lock = credits ? credits_fps : 0u;
             }
         }
         return original(L, options, Empty.data(), Empty.size(), name);

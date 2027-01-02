@@ -134,11 +134,6 @@ MENU = [
           'Caps the presented frames (never above the game frame rate chosen above).',
           choices=(('30', '30'), ('60', '60'), ('90', '90'), ('120', '120'), ('240', '240'),
                    ('0', 'Unlimited'))),
-    _menu('Performance', 'slow_motion', 'choice', '0', 'Slow-motion freeze fix (60 FPS / unlocked)',
-          ('Two moments of the game play in slow motion: the jump to Trico\'s tail (s06_FallingBridge) and the '
-           'collapsing bridge (s10_Pit). They run at your frame rate, with no drop to 30 FPS. Or skip the slow motion.'),
-          choices=(('0', 'Keep the slow motion (advised)'),
-                   ('1', 'Skip the slow motion'))),
     # Hack and fun (English only): the same text as the in-game Extras tab (tlg_fun.h DroolHelp).
     _menu('Fun', 'trico_drool', 'choice', '0', "Trico's drool",
           "A feature the developers built and then switched off just before release: Trico drools. Always: a string of drool hangs from his beak the whole time. As the developers planned: it slowly grows while Trico smells something he wants, a smell-pot cart (s04_FirstAntenna and s10_Pit), and fades away when he loses interest (the boy's smell bottle was cut, so the carts are the only trigger). Stays on through jumps, new stages and extra Tricos, and is kept for the next start.",
