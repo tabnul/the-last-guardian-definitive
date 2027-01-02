@@ -222,7 +222,7 @@ Each setting shows what the game originally used and what we recommend.
   Boost to keep the card's clock up). The game waits just long enough not to run ahead of the
   graphics card, so it answers your input sooner. Off by default, and always on while DLSS frame
   generation runs. In the launcher's Video page and the in-game menu; a change applies at once.
-- **Frame rate:** 30 (as on PS4), 60 or unlocked. On an RTX 5090 with a fast processor, unlocked runs at about 180-200 FPS.
+- **Frame rate:** 30 (as on PS4), 60 or unlocked. On an RTX 5090 with a fast processor, unlocked runs at up to 240 FPS.
   The frame rate limit in the port's menu caps it at 30, 60, 90, 120 or 240 (or Unlimited); 90 and
   up only matter in the unlocked mode. See [High frame rates](#high-frame-rates) for what the port
   corrects above 30 FPS.
@@ -301,7 +301,7 @@ rate. At a steady 30 FPS nothing is changed.
 
 | Graphics card | System | Settings | FPS |
 |---|---|---|---|
-| RTX 5090 | CachyOS, Windows 11 | 3840x1600, DLAA | 180-200 (with a Ryzen 7 9800X3D) |
+| RTX 5090 | CachyOS, Windows 11 | 3840x1600, DLAA | up to 240 (with a Ryzen 7 9800X3D) |
 | RTX 4090 | Windows | 4K | mostly above 140 * |
 | RX 9070 XT | SteamOS, Windows 11 | | 90-150 * |
 | RX 9060 XT | SteamOS, Windows 11 | 1920x1080, FSR 4 AA | 90-150 * |

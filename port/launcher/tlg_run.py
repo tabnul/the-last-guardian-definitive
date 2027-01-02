@@ -394,7 +394,7 @@ def load_settings():
     except (OSError, ValueError):
         pass
     # Once (2026-11-21): the old 'unlocked' (held at the display refresh, at most 120) becomes the
-    # stable 120 FPS mode; 'unlocked' is now the experimental mode without a limit, picked anew.
+    # stable 120 FPS mode; 'unlocked' is now the mode without a limit, picked anew.
     if not settings.get('frame_rate_2026_11'):
         if settings.get('frame_rate') == 'unlocked':
             settings['frame_rate'] = '120'

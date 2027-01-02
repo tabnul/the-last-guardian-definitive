@@ -116,7 +116,7 @@
     "launcher.monitor_main_tag": "主",
     "launcher.monitor_missing": "{name}（未連接）",
     "launcher.monitor_hint": "遊戲要在哪個螢幕上開啟：視窗會置中於該螢幕，無邊框視窗和全螢幕會填滿它。主螢幕是系統設為主螢幕的那一個。如果所選螢幕未連接，遊戲會在主螢幕上開啟。",
-    "launcher.frame_rate": "幀率（實驗性）",
+    "launcher.frame_rate": "幀率",
     "launcher.resolution": "解析度",
     "launcher.resolution_hint": "原生渲染；寬於 16:9 時可看到更多場景，HUD 會移到畫面邊緣",
     "launcher.resolution_custom": "自定義",

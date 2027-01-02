@@ -116,7 +116,7 @@
     "launcher.monitor_main_tag": "główny",
     "launcher.monitor_missing": "{name} (niepodłączony)",
     "launcher.monitor_hint": "Monitor, na którym otwiera się gra: okno jest na nim wyśrodkowane, a Okno bez ramki i Pełny ekran wypełniają go. Ekran główny to ten, który system oznacza jako główny. Jeśli wybrany monitor nie jest podłączony, gra otworzy się na ekranie głównym.",
-    "launcher.frame_rate": "Liczba klatek (eksperymentalne)",
+    "launcher.frame_rate": "Liczba klatek",
     "launcher.resolution": "Rozdzielczość",
     "launcher.resolution_hint": "Renderowana natywnie; szerszy niż 16:9 obraz pokazuje więcej sceny i przesuwa HUD do krawędzi",
     "launcher.resolution_custom": "Własne",

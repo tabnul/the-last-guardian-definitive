@@ -116,7 +116,7 @@
     "launcher.monitor_main_tag": "주",
     "launcher.monitor_missing": "{name} (연결 안 됨)",
     "launcher.monitor_hint": "게임이 열리는 모니터입니다. 창은 그 모니터 가운데에 열리고, 테두리 없는 창과 전체 화면은 모니터를 가득 채웁니다. 주 디스플레이는 시스템이 주 화면으로 지정한 모니터입니다. 선택한 모니터가 연결되어 있지 않으면 게임은 주 디스플레이에서 열립니다.",
-    "launcher.frame_rate": "프레임 레이트(실험적)",
+    "launcher.frame_rate": "프레임 레이트",
     "launcher.resolution": "해상도",
     "launcher.resolution_hint": "네이티브로 렌더링합니다. 16:9보다 넓으면 장면이 더 많이 보이고 HUD가 가장자리로 이동합니다",
     "launcher.resolution_custom": "사용자 지정",
