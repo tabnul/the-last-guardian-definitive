@@ -1,6 +1,7 @@
 # (Releases ship Linux and Windows; Linux reports: tabnul/the-last-guardian-definitive#1.)
-# Pushes to integration and pull requests to master build and test both packages (Linux and
-# Windows), kept as run artifacts for 3 days. Only a pushed tag vX.Y.Z-release (e.g. v0.15.0-release; issue #110) publishes a release, named after that tag and marked latest.
+# A push to integration builds and tests both packages (Linux and Windows), kept as run artifacts for
+# 30 days. A pull request to master and a release tag with the same code (documents aside) take those packages instead of
+# building again (job find); they build themselves only when there are none. Only a pushed tag vX.Y.Z-release (e.g. v0.15.0-release; issue #110) publishes a release, named after that tag and marked latest.
 # Every release is kept as version history. No game or console file is ever built in or uploaded.
 name: Build
 
@@ -12,22 +13,75 @@ on:
     # A push that only changes these documents starts no build. Release tags always build:
     # GitHub does not apply path filters to tags.
     paths-ignore: ['*.md', 'docs/**']
-  # Pull requests to master build the package (artifact only): the Release is left untouched.
+  # Pull requests to master need tested packages (artifact only): the Release is left untouched.
   pull_request:
     branches: [master]
   workflow_dispatch:
 
-concurrency:
-  group: build-${{ github.ref }}
-  cancel-in-progress: true
+# No concurrency group: a build that runs is never cancelled by a newer one. Each merge keeps its own
+# tested packages, which a pull request to master or a release can take.
 
 # Read-only by default; only the release job below can write (publish, delete old runs).
 permissions:
   contents: read
 
 jobs:
+  # Is this code already built and tested? Also the quick checks of a release tag, before anything else.
+  find:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      run: ${{ steps.find.outputs.run }}
+      built: ${{ steps.find.outputs.built }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            port/packaging/reuse_build.py
+            port/launcher/update_check.py
+            port/launcher/release_notes.py
+          sparse-checkout-cone-mode: false
+      # Issue #110: a release tag must be vX.Y.Z-release (a plain vX.Y.Z breaks older launchers).
+      # Checked first, so a wrong tag stops in a minute instead of after the build.
+      - name: Release tag form
+        if: startsWith(github.ref, 'refs/tags/')
+        run: python3 -I port/launcher/update_check.py --release-tag "$GITHUB_REF_NAME"
+      # Issue #162: the tag message must follow docs/releasing.md (checked again before publishing).
+      - name: Release notes format
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          set -euo pipefail
+          tag=$GITHUB_REF_NAME
+          git fetch -q --depth=1 origin "+refs/tags/$tag:refs/tags/$tag"
+          : > "$RUNNER_TEMP/changes.md"
+          if [[ $(git cat-file -t "$tag") == tag ]]; then
+            git tag -l --format='%(contents)' "$tag" | sed '/^-----BEGIN PGP SIGNATURE-----/,$d' > "$RUNNER_TEMP/changes.md"
+          fi
+          python3 -I port/launcher/release_notes.py --check "$RUNNER_TEMP/changes.md"
+      # A push to integration and a build started by hand always build.
+      - name: Look for a finished build of the same code
+        id: find
+        if: github.event_name == 'pull_request' || startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tree=$(git rev-parse 'HEAD^{tree}')
+          python3 -I port/packaging/reuse_build.py find --repo "$GITHUB_REPOSITORY" --tree "$tree" | tee -a "$GITHUB_OUTPUT"
+          run=$(sed -n 's/^run=//p' "$GITHUB_OUTPUT")
+          if [[ -n $run ]]; then
+            echo "The same code is already built and tested: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No finished build of this code: building it now." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
   # Linux: released next to Windows (reports: tabnul/the-last-guardian-definitive#1).
   linux:
+    needs: find
+    if: needs.find.outputs.run == ''
     runs-on: ubuntu-24.04
     defaults:
       run:
@@ -61,33 +115,7 @@ jobs:
             libdecor-0-dev libegl-dev libgl-dev libdrm-dev libgbm-dev libpulse-dev libasound2-dev \
             libpipewire-0.3-dev libudev-dev libdbus-1-dev libusb-1.0-0-dev libzstd-dev \
             libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxkbcommon-x11-0 \
-            libabsl-dev nlohmann-json3-dev make build-essential xvfb
-      # Issue #110: a release tag must be vX.Y.Z-release (a plain vX.Y.Z breaks older launchers).
-      # Checked first, so a wrong tag stops in a minute instead of after the build.
-      - name: Release tag form
-        if: startsWith(github.ref, 'refs/tags/')
-        run: python3 -I launcher/update_check.py --release-tag "$GITHUB_REF_NAME"
-      # Issue #162: the tag message must follow docs/releasing.md (checked again before publishing).
-      - name: Release notes format
-        if: startsWith(github.ref, 'refs/tags/')
-        run: |
-          set -euo pipefail
-          tag=$GITHUB_REF_NAME
-          git fetch -q --depth=1 origin "+refs/tags/$tag:refs/tags/$tag"
-          : > "$RUNNER_TEMP/changes.md"
-          if [[ $(git cat-file -t "$tag") == tag ]]; then
-            git tag -l --format='%(contents)' "$tag" | sed '/^-----BEGIN PGP SIGNATURE-----/,$d' > "$RUNNER_TEMP/changes.md"
-          fi
-          python3 -I launcher/release_notes.py --check "$RUNNER_TEMP/changes.md"
-      # Issue #110: the launcher window with a release notice, broken texts, offline, odd answers.
-      # A virtual screen (xvfb) so the window tests run; TLG_REQUIRE_TK=1 fails instead of skipping.
-      - name: Regression - launcher release check
-        env:
-          TLG_REQUIRE_TK: '1'
-        run: |
-          xvfb-run -a python3 -m unittest discover -s tests -p test_update_check.py -v
-          xvfb-run -a python3 -m unittest discover -s tests -p test_recomplauncher.py -v
-          xvfb-run -a python3 -m unittest discover -s tests -p test_tk_launcher_builds.py -v
+            libabsl-dev nlohmann-json3-dev make build-essential xvfb ccache
       - name: Clang 23 (reads the PGO profile recorded with Windows Clang 23)
         timeout-minutes: 15
         run: |
@@ -107,7 +135,33 @@ jobs:
         run: |
           sudo mkdir -p /opt/tlgdeps && sudo chown "$USER" /opt/tlgdeps
           bash packaging/linux/build_deps.sh
+      # ccache keeps every compiled file with a fingerprint of all that went into it, so a build compiles
+      # only what changed. The compiler is known by its packages (clang itself is a small program around
+      # its libraries) and the speed profile: a new one of either compiles everything again.
+      - name: Compiler cache settings
+        id: cc
+        run: |
+          packages=$(dpkg-query -W | grep -E '^(clang|libclang|libllvm|llvm|gcc|g\+\+|cpp)')
+          echo "$packages"
+          compiler=$( (echo "$packages"; cksum < pgo/tlggpu.profdata) | sha256sum | cut -c1-32)
+          {
+            echo "CCACHE_DIR=$CACHE"
+            echo "CCACHE_MAXSIZE=400M"
+            echo "CCACHE_COMPILERCHECK=string:$compiler"
+          } >> "$GITHUB_ENV"
+          echo "vulkan=$(cat /usr/include/vulkan/*.h* /usr/include/vk_video/*.h | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+        env:
+          CACHE: ${{ runner.temp }}/ccache
+      - name: Compiler cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ccache-linux-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-linux-
       - name: Build
+        env:
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
         run: |
           # Keep compilation progress visible while build.sh captures Ninja's full log.
           (while sleep 30; do
@@ -125,17 +179,43 @@ jobs:
       - name: Tests - C/C++
         env:
           TLG_TEST_NO_GPU: '1'
-        run: TLG_LTO=OFF bash build.sh --test
+        run: |
+          TLG_LTO=OFF bash build.sh --test
+          ccache -s
+      # Written by builds of a branch only (in practice integration), also when a test failed.
+      - name: Keep the compiler cache
+        if: ${{ !cancelled() && github.event_name != 'pull_request' && github.ref_type == 'branch' }}
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ccache-linux-${{ github.run_id }}-${{ github.run_attempt }}
+      # Issue #110: a newer release once broke the launcher's home page. The window tests must run: a
+      # virtual screen (xvfb), and TLG_REQUIRE_TK=1 fails instead of skipping.
       - name: Tests - Python
-        run: xvfb-run -a python3 -m unittest discover -s tests
+        env:
+          TLG_REQUIRE_TK: '1'
+        run: xvfb-run -a python3 tests/run_all.py
       # DLAA: the same pinned DLSS SDK as Windows; gpu/dlss_bridge built with GCC (libtlg_dlss.so).
+      # The finished bridge is kept until one of its files, the SDK version or the Vulkan headers change.
+      - name: Finished DLSS part
+        id: dlss
+        uses: actions/cache@v4
+        with:
+          path: |
+            port/out/libtlg_dlss.so
+            port/out/libnvidia-ngx-dlss.so.*
+            port/out/libnvidia-ngx-dlssg.so.*
+            port/out/NVIDIA-DLSS-LICENSE.txt
+          key: dlss-linux-v310.9.16-${{ steps.cc.outputs.vulkan }}-${{ hashFiles('port/gpu/dlss_bridge/**', 'port/arico/diag/switch_*', 'port/platform/switch_text.h', 'port/packaging/linux/build_dlss.sh') }}
       - name: DLSS SDK
+        if: steps.dlss.outputs.cache-hit != 'true'
         uses: actions/checkout@v4
         with:
           repository: NVIDIA/DLSS
           ref: v310.9.16
           path: dlss-sdk
       - name: DLSS bridge
+        if: steps.dlss.outputs.cache-hit != 'true'
         run: DLSS_SDK_ROOT="$GITHUB_WORKSPACE/dlss-sdk" bash packaging/linux/build_dlss.sh
       - name: Package
         env:
@@ -146,9 +226,11 @@ jobs:
           name: tlg-linux-x86_64
           path: port/dist/tlg-linux-x86_64.tar.gz
           if-no-files-found: error
-          retention-days: 3
+          retention-days: 30
 
   windows:
+    needs: find
+    if: needs.find.outputs.run == ''
     runs-on: windows-latest
     defaults:
       run:
@@ -166,19 +248,6 @@ jobs:
         id: python
         with:
           python-version: '3.12'
-      # Issue #110: a newer release once broke the launcher home page. The window tests must run
-      # (TLG_REQUIRE_TK=1 fails instead of skipping), with the Python the package ships.
-      - name: Regression - launcher release check
-        shell: pwsh
-        env:
-          TLG_REQUIRE_TK: '1'
-        run: |
-          & "${{ steps.python.outputs.python-path }}" -m unittest discover -s tests -p test_update_check.py -v
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & "${{ steps.python.outputs.python-path }}" -m unittest discover -s tests -p test_recomplauncher.py -v
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & "${{ steps.python.outputs.python-path }}" -m unittest discover -s tests -p test_tk_launcher_builds.py -v
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - uses: msys2/setup-msys2@v2
         with:
           msystem: CLANG64
@@ -195,11 +264,38 @@ jobs:
             mingw-w64-clang-x86_64-spirv-headers mingw-w64-clang-x86_64-spirv-cross
             mingw-w64-clang-x86_64-zstd
             mingw-w64-clang-x86_64-abseil-cpp mingw-w64-clang-x86_64-nlohmann-json
+            mingw-w64-clang-x86_64-ccache
+      # ccache keeps every compiled file with a fingerprint of all that went into it, so a build compiles
+      # only what changed. The compiler is known by its packages (clang itself is a small program around
+      # its libraries) and the speed profile: a new one of either compiles everything again.
+      - name: Compiler cache settings
+        id: cc
+        run: |
+          packages=$(pacman -Q | grep -E -- '-(clang|clang-libs|llvm-libs|compiler-rt|libc\+\+) ')
+          echo "$packages"
+          compiler=$( (echo "$packages"; cksum < pgo/tlggpu.profdata) | sha256sum | cut -c1-32)
+          {
+            echo "CCACHE_DIR=$CACHE"
+            echo "CCACHE_MAXSIZE=400M"
+            echo "CCACHE_COMPILERCHECK=string:$compiler"
+          } >> "$GITHUB_ENV"
+          echo "vulkan=$(cat /clang64/include/vulkan/*.h* /clang64/include/vk_video/*.h | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+        env:
+          CACHE: ${{ runner.temp }}/ccache
+      - name: Compiler cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ccache-windows-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-windows-
       - name: Build
         env:
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
           MSYS2_ROOT: ${{ runner.temp }}/msys64
         run: |
           export MSYS2_ROOT=$(cygpath -u "$MSYS2_ROOT")
+          export USERPROFILE=${USERPROFILE:-$(cygpath -w "$HOME")}   # ccache does not start without it
           # Keep compilation progress visible while build.sh captures Ninja's full log.
           (while sleep 30; do
             echo "Build running: $(date -u +%H:%M:%S) UTC"
@@ -216,23 +312,46 @@ jobs:
           MSYS2_ROOT: ${{ runner.temp }}/msys64
         run: |
           export MSYS2_ROOT=$(cygpath -u "$MSYS2_ROOT")
+          export USERPROFILE=${USERPROFILE:-$(cygpath -w "$HOME")}   # ccache does not start without it
           TLG_LTO=OFF bash build.sh --test
+          ccache -s
+      # Written by builds of a branch only (in practice integration), also when a test failed.
+      - name: Keep the compiler cache
+        if: ${{ !cancelled() && github.event_name != 'pull_request' && github.ref_type == 'branch' }}
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ccache-windows-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Tests - Python
         env:
+          TLG_REQUIRE_TK: '1'   # issue #110: a window test that cannot run fails instead of skipping
           MSYS2_ROOT: ${{ runner.temp }}/msys64
         run: |
           # The Python the package ships (with Tk), not the MSYS2 one; MSYS2_ROOT finds the clang
           # the fault recovery regression compiles with (kept as a Windows path for Windows Python).
-          "$(cygpath -u '${{ steps.python.outputs.python-path }}')" -m unittest discover -s tests
+          "$(cygpath -u '${{ steps.python.outputs.python-path }}')" tests/run_all.py
       # DLAA: NVIDIA's DLSS SDK (pinned release) and the MSVC bridge (gpu/dlss_bridge). The SDK
       # license allows shipping nvngx_dlss.dll with the application; NVIDIA's license text ships too.
+      # The finished bridge is kept until one of its files, the SDK version or the Vulkan headers change.
+      - name: Finished DLSS part
+        id: dlss
+        uses: actions/cache@v4
+        with:
+          path: |
+            port/out/tlg_dlss.dll
+            port/out/nvngx_dlss.dll
+            port/out/nvngx_dlssg.dll
+            port/out/NVIDIA-DLSS-LICENSE.txt
+          key: dlss-windows-v310.9.16-${{ steps.cc.outputs.vulkan }}-${{ hashFiles('port/gpu/dlss_bridge/**', 'port/arico/diag/switch_*', 'port/platform/switch_text.h', 'port/packaging/windows/build_dlss.sh') }}
       - name: DLSS SDK
+        if: steps.dlss.outputs.cache-hit != 'true'
         uses: actions/checkout@v4
         with:
           repository: NVIDIA/DLSS
           ref: v310.9.16
           path: dlss-sdk
       - name: DLSS bridge
+        if: steps.dlss.outputs.cache-hit != 'true'
         run: |
           DLSS_SDK_ROOT=$(cygpath -u "$GITHUB_WORKSPACE")/dlss-sdk \
           CMAKE_EXE="/c/Program Files/CMake/bin/cmake.exe" bash packaging/windows/build_dlss.sh
@@ -250,12 +369,16 @@ jobs:
           name: tlg-windows-x86_64
           path: port/dist/tlg-windows-x86_64.zip
           if-no-files-found: error
-          retention-days: 3
+          retention-days: 30
 
   release:
-    needs: [linux, windows]
+    needs: [find, linux, windows]
     # Only a pushed v* tag publishes; integration pushes and pull requests stop at the artifacts.
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    # With packages found, linux and windows are skipped; otherwise both must have passed.
+    if: >-
+      !cancelled() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+      && needs.find.result == 'success'
+      && (needs.find.outputs.run != '' || (needs.linux.result == 'success' && needs.windows.result == 'success'))
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -270,14 +393,33 @@ jobs:
             .github/release-template.md
             port/launcher/update_check.py
             port/launcher/release_notes.py
+            port/packaging/reuse_build.py
           sparse-checkout-cone-mode: false
       # Issue #110: never publish a plain vX.Y.Z as Latest; launchers v0.9.1..v0.14.0 break on it.
       - name: Release tag form
         run: python3 -I port/launcher/update_check.py --release-tag "$GITHUB_REF_NAME"
-      - uses: actions/download-artifact@v4
+      - name: Packages of this run
+        if: needs.find.outputs.run == ''
+        uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
+      - name: Packages of the finished build
+        if: needs.find.outputs.run != ''
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+          run-id: ${{ needs.find.outputs.run }}
+          github-token: ${{ github.token }}
+      # They were built before the tag existed: only their VERSION file gets the release's name and commit.
+      - name: Put the release version in
+        if: needs.find.outputs.run != ''
+        env:
+          BUILT: ${{ needs.find.outputs.built }}
+        run: |
+          python3 -I port/packaging/reuse_build.py stamp --dist dist \
+            --version "$GITHUB_REF_NAME" --commit "$GITHUB_SHA" --built "$BUILT"
       - name: Publish
         id: publish
         run: |
@@ -289,6 +431,8 @@ jobs:
           # The notes are .github/release-template.md, with {{CHANGES}} taken from the annotated
           # tag's message (git tag -a v0.15.0-release -m "..."). A lightweight tag leaves that part out.
           git fetch -q --depth=1 origin "+refs/tags/$tag:refs/tags/$tag"
+          # A tag that was moved while this ran has a run of its own: never publish the old commit under it.
+          [[ $(git rev-parse "$tag^{commit}") == "$GITHUB_SHA" ]] || { echo "::error::$tag now points to another commit"; exit 1; }
           : > changes.md
           if [[ $(git cat-file -t "$tag") == tag ]]; then
             # %(contents), not subject+body: git folds the subject paragraph onto one line (v0.20.0).
@@ -328,14 +472,17 @@ jobs:
           # The old rolling "nightly" release is gone: every build is now its own release.
           gh release delete nightly --cleanup-tag --yes 2>/dev/null || true
       - name: Delete older builds
-        # Only after the new release is live: the previous runs and their artifacts go, the
-        # current run (the one that produced this release) stays. Releases are not touched,
-        # apart from leftover nightly-staging drafts of failed runs.
+        # Only after the new release is live: the runs from before the build of this release go, with
+        # their artifacts. That build and everything newer stays: the next release may need it.
+        # Releases are not touched, apart from leftover nightly-staging drafts of failed runs.
         if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          BUILD_RUN: ${{ needs.find.outputs.run || github.run_id }}
         run: |
           set -uo pipefail
           gh release list --limit 100 --json tagName,isDraft \
             --jq '.[] | select(.isDraft and (.tagName | startswith("nightly-staging-"))) | .tagName' |
             while read -r t; do gh release delete "$t" --yes || true; done
+          # Run numbers only go up, so a smaller one is older.
           gh run list --workflow build.yml --status completed --limit 200 --json databaseId --jq '.[].databaseId' |
-            grep -vx "$GITHUB_RUN_ID" | xargs -r -n1 gh run delete || true
+            awk -v build="$BUILD_RUN" '$1 < build' | xargs -r -n1 gh run delete || true
