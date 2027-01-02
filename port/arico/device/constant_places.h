@@ -5,7 +5,7 @@
 
 #include "base/types.h"
 
-/// Constant buffers keep what was written into them for as long as it counts. TLG_CONSTANT_PLACES=0: the game's way, as described here.
+/// Constant buffers keep what was written into them for as long as it counts.
 ///
 /// The game writes the new contents of a constant buffer into the next block of its frame ring and never looks back: the ring starts over when it is full, whether a buffer still
 /// points to the block or not. At 30 pictures a second everything in use has been written again by then. With more pictures, in slow motion or while the game's step stands still it
@@ -15,8 +15,8 @@
 /// Any thread takes and gives places without a lock. An update without room and any other kind of buffer go the game's way.
 namespace Core::NativeDraw {
 
-/// How much memory behind the ring the places need; 0: switched off.
-u64 ConstantPlacesBytes();
+/// How much memory behind the ring the places need
+constexpr u64 ConstantPlacesBytes = 16ull << 20;
 /// The frame memory has moved to ours (vk/vk_card_memory.cpp), with the places' memory at `base`.
 void KeepConstantPlaces(u64 base);
 /// The recording of a picture starts (more than once in a picture is fine).

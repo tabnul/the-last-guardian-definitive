@@ -20,13 +20,11 @@
 #include "arico/device/place_pool.h"
 #include "arico/diag/native_debug_server.h"
 #include "arico/diag/ring_age.h"
-#include "arico/diag/switch_reader.h"
 
 namespace Core::NativeDraw {
 
 namespace {
 
-constexpr u64 AreaBytes = 16ull << 20;
 constexpr u32 SweepSteps = 256; ///< looked at in a picture, once a quarter of the area or less is left
 
 PlacePool* pool{}; // made once, never given back: any thread may have a desk at it
@@ -80,19 +78,14 @@ void Publish() {
         }
     }
     DebugServer::Publish("constant_places", {{"pictures", pool->Pictures()}, {"updates", updates}, {"no_room", no_room}, {"threads", threads}, {"deleted", deleted.load(std::memory_order_relaxed)},
-                                             {"found_again", pool->FoundAgain()}, {"area_bytes", AreaBytes}, {"area_used_bytes", (pool->Chunks() - pool->ChunksLeft()) * PlacePool::ChunkBytes}});
+                                             {"found_again", pool->FoundAgain()}, {"area_bytes", ConstantPlacesBytes}, {"area_used_bytes", (pool->Chunks() - pool->ChunksLeft()) * PlacePool::ChunkBytes}});
 }
 
 } // namespace
 
-u64 ConstantPlacesBytes() {
-    static const u64 bytes = Diag::On("TLG_CONSTANT_PLACES", true) ? AreaBytes : 0;
-    return bytes;
-}
-
 void KeepConstantPlaces(u64 base) {
-    if (ConstantPlacesBytes() != 0 && pool == nullptr) {
-        pool = new PlacePool{AreaBytes};
+    if (pool == nullptr) {
+        pool = new PlacePool{ConstantPlacesBytes};
         area.store(base, std::memory_order_release);
     }
 }
@@ -131,7 +124,7 @@ u64 NewConstantPlace(u64 buffer, u32 size) {
         CountOne(clerk.no_room);
         return 0;
     }
-    if (const u64 before = BlockOf(buffer) - base; before < AreaBytes) {
+    if (const u64 before = BlockOf(buffer) - base; before < ConstantPlacesBytes) {
         (void)clerk.desk.GiveBack(before, buffer);
     }
     if (RingAge::on.load(std::memory_order_relaxed)) [[unlikely]] {
@@ -162,7 +155,7 @@ void ForgetConstantPlace(u64 object) {
     if (base == 0 || !IsHeapPointer(object) || Rd<u32>(object, offsetof(Binding::GraphicsTexture, kind)) != 1) {
         return;
     }
-    if (const u64 offset = BlockOf(object) - base; offset < AreaBytes && pool->GiveBack(offset, object)) {
+    if (const u64 offset = BlockOf(object) - base; offset < ConstantPlacesBytes && pool->GiveBack(offset, object)) {
         deleted.fetch_add(1, std::memory_order_relaxed);
     }
 }

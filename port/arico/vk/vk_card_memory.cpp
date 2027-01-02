@@ -110,7 +110,7 @@ bool PlaceNow(u64 bytes, u64& base) {
     constexpr bool choose = false;
     constexpr u64 align = 1;
 #endif
-    const u64 behind = RingSlack + SteadyBytes + Core::NativeDraw::ConstantPlacesBytes();
+    const u64 behind = RingSlack + SteadyBytes + Core::NativeDraw::ConstantPlacesBytes;
     const VkBufferCreateInfo ci{.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
                                 .size = (bytes + behind + align - 1) / align * align,
                                 .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
