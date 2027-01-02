@@ -16,6 +16,9 @@
 //     the game's does; its place is in its call record, not in our frame, so either loop can go on with it.
 //   - an error inside a function of the game (or in the copy) jumps to whoever wants to catch it and never comes back: our frame is just dropped. It holds nothing to give back (no lock, no memory).
 //
+// Not on a processor without BMI1 (Intel before 2013): there src/isa_rewrite.c has put jumps in the place of the loop's BEXTR instructions. A copy would take them along with distances that
+// are wrong for it, and they come back into the game's loop, not into the copy. The part stays off then and the game's loop runs; the rest of the new engine does not mind.
+//
 // A command: bits 0-7 A, 8-16 C (bit 16: a constant), 17-24 B (bit 25, the lowest of the command's number, in the "BK" forms: a constant), 25-31 which. A value: type (32 bits, the low four count), then
 // 64 bits. The records of the machine (state, global part, table, function, call record) are in arico/binding/script.h.
 
@@ -44,6 +47,7 @@
 #include "arico/binding/native_hooks.h"
 #include "arico/binding/script.h"
 #include "arico/binding/script_clock_reads.h"
+#include "base/log.h"
 
 namespace Core::NewEngine::Machine {
 namespace {
@@ -123,6 +127,11 @@ u64 c_checked = 0, c_different = 0, c_runs = 0, c_game_runs = 0, c_calls = 0, c_
 std::array<u64, 6> first_different{};
 
 // ---- the copy of the game's loop ----
+/// BMI1 is there, and the game's loop still has its own BMI1 instructions (TLG_ISA_REWRITE replaces them on a processor that has it, as a test)
+bool LoopCanBeCopied() {
+    constexpr u8 Vex = 0xc4; // (how a BEXTR begins; a replaced one is a jump)
+    return __builtin_cpu_supports("bmi") != 0 && R<u8>(Global(At::ScriptExecuteFirstUnpack)) == Vex;
+}
 bool MakeCopy() {
     const u64 from = Global(Loop);
     std::vector<u8> code(LoopBytes);
@@ -1473,6 +1482,11 @@ void Switch(bool wanted) {
     }
     if (wanted && one.load() == nullptr) {
         if (!Built) {
+            failed.store(true);
+            return;
+        }
+        if (!LoopCanBeCopied()) {
+            LOG_INFO(Core, "the scripts run in the game's own loop: ours needs BMI1, which this processor lacks or TLG_ISA_REWRITE replaced");
             failed.store(true);
             return;
         }

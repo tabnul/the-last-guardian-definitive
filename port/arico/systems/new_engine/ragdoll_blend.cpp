@@ -55,7 +55,7 @@ struct Work {
     }
 };
 
-#define TURNS __attribute__((target("avx2")))
+#define TURNS __attribute__((target("avx")))
 
 TURNS Joint PoseJoint(const Work& w, u32 i) {
     Joint j;

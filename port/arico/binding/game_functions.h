@@ -913,6 +913,7 @@ inline constexpr u64 ScriptExecute = 0x024a8e80; ///< the script machine's loop
 inline constexpr u64 ScriptExecuteHead = 0x024a8fd0; ///< the script machine's loop: where it begins the next command
 inline constexpr u64 ScriptExecuteFetch = 0x024a9073; ///< the script machine's loop: where it fetches the command
 inline constexpr u64 ScriptExecuteTableDistance = 0x024a90ae; ///< the script machine's loop: the distance to ScriptExecuteCommandTable inside an instruction
+inline constexpr u64 ScriptExecuteFirstUnpack = 0x024a90dc; ///< the script machine's loop: its first BEXTR, a BMI1 instruction
 inline constexpr u64 ScriptExecuteCodeLimit = 0x024b0740; ///< the end of the script machine's loop as the task profile counts it
 inline constexpr u64 MspaceUsableSize = 0x024bd828;
 inline constexpr u64 DeleteTimerEvent = 0x024bd898;
