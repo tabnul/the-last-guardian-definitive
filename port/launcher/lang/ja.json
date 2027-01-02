@@ -137,7 +137,7 @@
     "launcher.monitor_main_tag": "メイン",
     "launcher.monitor_missing": "{name}（未接続）",
     "launcher.monitor_hint": "ゲームを開くモニター。ウィンドウはその中央に表示され、ボーダーレスウィンドウとフルスクリーンはその画面全体に表示されます。メインディスプレイはシステムがメインに設定している画面です。選んだモニターが接続されていない場合、ゲームはメインディスプレイで開きます。",
-    "launcher.frame_rate": "フレームレート（実験的）",
+    "launcher.frame_rate": "フレームレート",
     "launcher.resolution": "解像度",
     "launcher.resolution_hint": "ネイティブで描画します。16:9より横長にすると表示範囲が広がり、HUDが画面端に移動します",
     "launcher.resolution_custom": "カスタム",

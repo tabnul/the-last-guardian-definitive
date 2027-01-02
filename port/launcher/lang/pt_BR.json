@@ -135,7 +135,7 @@
     "launcher.monitor_main_tag": "principal",
     "launcher.monitor_missing": "{name} (não conectado)",
     "launcher.monitor_hint": "Em qual monitor o jogo abre: uma janela fica centralizada nele; Janela sem borda e Tela cheia o preenchem. Tela principal é a que o sistema marca como principal. Se o monitor escolhido não estiver conectado, o jogo abre na tela principal.",
-    "launcher.frame_rate": "Taxa de quadros (experimental)",
+    "launcher.frame_rate": "Taxa de quadros",
     "launcher.resolution": "Resolução",
     "launcher.resolution_hint": "Renderizado nativamente; mais largo que 16:9 mostra mais da cena e leva o HUD às bordas",
     "launcher.resolution_custom": "Personalizado",

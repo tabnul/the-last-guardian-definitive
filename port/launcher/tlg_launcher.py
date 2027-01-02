@@ -211,7 +211,7 @@ TEXT = {
                      'chosen monitor is not connected, the game opens on the main display.'),
     'gpu_hint': ('Which graphics card runs the game. On a PC with two cards, '
                  'pick the integrated one to test a weak-GPU problem. Automatic takes the card with the most video memory.'),
-    'frame_rate': 'Frame rate (experimental)',
+    'frame_rate': 'Frame rate',
     'resolution': 'Resolution',
     'resolution_hint': 'Rendered natively; wider than 16:9 shows more of the scene and moves the HUD out to the edges',
     'resolution_custom': 'Custom',
@@ -225,7 +225,6 @@ TEXT = {
     'fps_60': '60 FPS',
     'fps_120': '120 FPS',
     'fps_unlocked': 'Unlocked (up to the display)',
-    'fps_unlocked_warning': 'Warning: Unlocked breaks certain scenes. Only for testing and benchmarking.',
     'fps_hint': ('60/unlocked patch eboot 1.03 in memory. Unlocked lowers the base frame rate by about '
                  '10 FPS against 60 at the same spot; pick 60 unless your PC runs well above 60'),
     'skip_logos': 'Skip the boot logos',

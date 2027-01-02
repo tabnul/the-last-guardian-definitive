@@ -137,7 +137,7 @@
     "launcher.monitor_main_tag": "primär",
     "launcher.monitor_missing": "{name} (nicht verbunden)",
     "launcher.monitor_hint": "Auf welchem Monitor das Spiel startet: Ein Fenster wird darauf zentriert, Randloses Fenster und Vollbild füllen ihn aus. Hauptbildschirm ist der, den das System als Hauptbildschirm festlegt. Ist der gewählte Monitor nicht verbunden, startet das Spiel auf dem Hauptbildschirm.",
-    "launcher.frame_rate": "Bildrate (experimentell)",
+    "launcher.frame_rate": "Bildrate",
     "launcher.resolution": "Auflösung",
     "launcher.resolution_hint": "Nativ gerendert; breiter als 16:9 zeigt mehr von der Szene und rückt das HUD an die Ränder",
     "launcher.resolution_custom": "Eigene",
