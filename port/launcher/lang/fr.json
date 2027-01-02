@@ -148,6 +148,8 @@
     "launcher.fps_unlocked": "Illimité",
     "launcher.fps_hint": "Patch 60/illimité de l'eboot 1.03 en mémoire. Illimité réduit la fréquence de base d'environ 10 FPS par rapport à 60 au même endroit ; choisissez 60 sauf si votre PC tourne bien au-dessus de 60",
     "launcher.skip_logos": "Passer les logos de démarrage",
+    "launcher.fast_loading": "Chargement rapide",
+    "launcher.fast_loading_hint": "L'écran de chargement se ferme dès que tout est chargé. Pour cela, ses illustrations et ses fondus défilent quatre fois plus vite à la fin. Désactivé (par défaut) : le comportement normal du jeu, qui garde l'écran de chargement au moins 10 à 13 secondes. S'applique au prochain démarrage du jeu.",
     "launcher.debug": "Débogage (au démarrage)",
     "launcher.bench_title": "Benchmark",
     "launcher.bench_text": "Mesure la vitesse du jeu sur ce PC, scène par scène, tout seul : chaque scène est chargée depuis une sauvegarde propre, la caméra reste immobile et la fréquence d'images de chaque seconde est enregistrée. Vos propres sauvegardes sont d'abord mises de côté, puis remises en place ensuite.\n\nNe touchez à rien pendant l'exécution : le jeu s'ouvre en plein écran pour chaque scène, environ une minute chacune. Le résultat est un unique fichier de rapport .zip : joignez-le à une issue GitHub pour que les développeurs voient exactement comment chaque scène tourne sur votre PC.",

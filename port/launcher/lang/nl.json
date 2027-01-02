@@ -127,6 +127,8 @@
     "launcher.fps_unlocked": "Onbegrensd",
     "launcher.fps_hint": "60/onbegrensd-patch eboot 1.03 in het geheugen. Onbegrensd verlaagt de basisframerate met ongeveer 10 FPS ten opzichte van 60 op dezelfde plek; kies 60 tenzij je pc ruim boven de 60 draait",
     "launcher.skip_logos": "Opstartlogo's overslaan",
+    "launcher.fast_loading": "Snel laden",
+    "launcher.fast_loading_hint": "Het laadscherm sluit zodra alles geladen is. Daarvoor lopen de illustraties en overgangen aan het eind vier keer zo snel. Uit (standaard): het normale gedrag van het spel, dat het laadscherm minstens 10 tot 13 seconden laat staan. Geldt vanaf de volgende start van het spel.",
     "launcher.horns_built": "De hoornmodellen worden op deze pc gebouwd.",
     "launcher.foxtail_built": "Het vossenstaart-model is op deze pc gebouwd.",
     "launcher.horns_failed": "Kon de hoornmodellen niet bouwen: {error}",

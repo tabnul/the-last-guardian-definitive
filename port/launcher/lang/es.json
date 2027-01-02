@@ -148,6 +148,8 @@
     "launcher.fps_unlocked": "Desbloqueado",
     "launcher.fps_hint": "60/desbloqueado parchean el eboot 1.03 en memoria. Desbloqueado baja la tasa base unos 10 FPS frente a 60 en el mismo sitio; elige 60 salvo que tu PC vaya bastante por encima de 60",
     "launcher.skip_logos": "Saltar los logotipos de inicio",
+    "launcher.fast_loading": "Carga rápida",
+    "launcher.fast_loading_hint": "La pantalla de carga se cierra en cuanto todo está cargado. Para ello, sus ilustraciones y fundidos van cuatro veces más rápido al final. Desactivado (predeterminado): el comportamiento normal del juego, que mantiene la pantalla de carga al menos entre 10 y 13 segundos. Se aplica la próxima vez que inicies el juego.",
     "launcher.debug": "Depuración (al iniciar)",
     "launcher.bench_title": "Benchmark",
     "launcher.bench_text": "Mide lo rápido que va el juego en este PC, escena por escena, de forma automática: cada escena se carga desde una partida limpia, la cámara se queda quieta y se registra la tasa de fotogramas de cada segundo. Tus propias partidas guardadas se apartan antes y se restauran después.\n\nNo toques nada mientras se ejecuta: el juego se abre a pantalla completa para cada escena, aproximadamente un minuto cada una. El resultado es un único archivo de informe .zip: adjúntalo a una incidencia de GitHub para que los desarrolladores vean exactamente cómo va cada escena en tu PC.",
