@@ -19,6 +19,7 @@
 #include "arico/binding/game_image.h"
 #include "arico/binding/native_hooks.h"
 #include "arico/device/draw_entries.h"
+#include "arico/device/constant_places.h"
 #include "arico/device/copy_entries.h"
 #include "arico/device/work_counters.h"
 #include "arico/device/map_copies.h"
@@ -331,7 +332,7 @@ u64 PS4_SYSV_ABI TextureUpdateSubresource(u64 context, u64 resource, u64 subreso
             Core::Device::Hook::UpdateTexture(Rd<u64>(resource, offsetof(Binding::GraphicsTexture, id)), static_cast<u32>(subresource)); // V2e / review A3: that subresource of our image gets the contents again
             return 1ull << 63;
         }
-        return 0;
+        return UpdateInPlace(resource, data, Rd<u32>(context, offsetof(Binding::GraphicsContext, frame_stamp))) ? 1ull << 63 : 0; // a constant buffer
     }
     return 0; // a constant buffer: the engine's function runs (its new version is a frame-ring block the draws find through the buffer)
 }
@@ -365,7 +366,7 @@ u64 PS4_SYSV_ABI ComputeUpdateSubresource(u64 context, u64 resource, u64 subreso
             Core::Device::Hook::UpdateTexture(Rd<u64>(resource, offsetof(Binding::GraphicsTexture, id)), static_cast<u32>(subresource)); // V2e / review A3: that subresource of our image gets the contents again
             return 1ull << 63;
         }
-        return 0;
+        return UpdateInPlace(resource, data, Rd<u32>(context, offsetof(Binding::AsyncContext, frame_stamp))) ? 1ull << 63 : 0; // a constant buffer
     }
     return 0; // a constant buffer: the engine's function runs
 }

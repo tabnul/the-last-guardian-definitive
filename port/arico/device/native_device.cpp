@@ -44,6 +44,7 @@
 #include "arico/diag/native_invariant.h"
 #include "arico/device/native_image_desc.h"
 #include "arico/device/native_device.h"
+#include "arico/device/constant_places.h"
 #include "arico/device/work_counters.h"
 #include "arico/tracker/native_vkb_stream.h"
 #include "arico/diag/native_debug_server.h"
@@ -340,6 +341,7 @@ void NoteDelete(u64 object) {
     if (object == 0) {
         return;
     }
+    Core::NativeDraw::ForgetConstantPlace(object);
     {
         std::scoped_lock lock{tac_mutex};
         if (const auto it = tac_pending_by_object.find(object); it != tac_pending_by_object.end()) {

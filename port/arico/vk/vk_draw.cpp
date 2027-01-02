@@ -22,6 +22,7 @@
 #include "arico/device/shader_inputs.h"
 #include "arico/diag/native_framewalk.h"
 #include "arico/diag/native_marker.h"
+#include "arico/diag/ring_age.h"
 #include "arico/tracker/native_vkb.h"
 #include "arico/vk/native_vkb_graphics.h"
 #include "arico/vk/native_vkb_objects.h"
@@ -807,6 +808,7 @@ bool FindForRow(const Draw& draw, const Program& program, u64 group, Uses& uses,
 
 /// Through the global set, into the thread's open batch. Several threads draw like this at once: nothing here is shared between them.
 bool AddRow(const Draw& draw, const Program& program, const PassTargets& targets) {
+    const RingAge::Reader reader{{.first = program.vertex.hash, .second = program.has_pixel ? program.pixel.hash : 0, .draw = true}};
     Uses uses;
     RowDraw row;
     u64 group = OpenGroup(targets.pass);
@@ -836,6 +838,7 @@ bool AddRow(const Draw& draw, const Program& program, const PassTargets& targets
 }
 
 Result Alone(const Draw& draw, const Program& program, const PassTargets& targets, bool rows) {
+    const RingAge::Reader reader{{.first = program.vertex.hash, .second = program.has_pixel ? program.pixel.hash : 0, .draw = true}};
     auto job = std::make_unique<DrawJob>();
     job->work = Stream::Work::Draw;
     job->look = draw.MakeLook(program);

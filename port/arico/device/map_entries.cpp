@@ -38,6 +38,7 @@
 #include "arico/frame/native_zpass_gen.h"
 #include "arico/binding/game_image.h"
 #include "arico/binding/native_hooks.h"
+#include "arico/device/constant_places.h"
 #include "arico/device/map_copies.h"
 #include "arico/device/map_entries.h"
 #include "arico/device/resource_entries.h"
@@ -349,7 +350,7 @@ u64 PS4_SYSV_ABI LightWrites(u64 object, u64 source, u64 a2, u64 a3, u64 a4, u64
             if (memory == 0 || size == 0 || size > 0x1000) {
                 continue;
             }
-            const u64 block = LockedFrameAlloc(blocks.allocate, blocks.memory, size, 0x10);
+            const u64 place = NewConstantPlace(buffer, size), block = place != 0 ? place : LockedFrameAlloc(blocks.allocate, blocks.memory, size, 0x10);
             written[slots == SecondSlots] = {buffer, block != 0 ? block : memory, size};
             if (block == 0) {
                 continue;
@@ -392,6 +393,7 @@ u64 PS4_SYSV_ABI RecordingWrites(u64 device, u64 a1, u64 a2, u64 a3, u64 a4, u64
     if (!IsHeapPointer(device)) {
         return 0;
     }
+    NextPictureOfPlaces();
     NativeDevice::DrainDeferredFrees(); // the frees the engine asked for some frames ago (was reached through the writer announcements' frame start until 2026-11-20)
     InstallUnmapSlot();
     // The two buffers are one buffer each; the async dispatches of the frame read them through their views. For the length of the call the memory pointer, and until the next

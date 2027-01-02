@@ -323,6 +323,8 @@ Vulkan renderer, upscalers, presentation and GPU tools.
 | `TLG_RENDERDOC_AT` | present number, or a comma list (default unset) | debug | With TLG_RENDERDOC=1: captures the frame after each listed present. |
 | `TLG_RENDERDOC_DIR` | folder path of a portable RenderDoc (default unset) | debug | Where TLG_RENDERDOC=1 loads RenderDoc from; without it RenderDoc is not loaded. |
 | `TLG_RENDERDOC_TAG` | name (default `tlg`) | debug | File name prefix of RenderDoc captures: `user/log/rdc/<name>_frameX.rdc`. |
+| `TLG_CONSTANT_PLACES` | `0` = off (default on) | test | Each new contents of a constant buffer gets a place of its own behind the frame ring and keeps it until the next contents (arico/device/constant_places.h). Counts: `/stats` group `constant_places`. |
+| `TLG_RING_AGE` | `1` = on (default off) | debug | Looks for values in the frame ring that are used longer than their memory is kept: `/stats` group `ring_age` and the log name the programs (arico/diag/ring_age.h). |
 | `TLG_SCENE_CULL_VERIFY` | list of part names: init, planes, spawn, volume, skin, cascades (default none) | debug | Runs the engine's version of each named culling helper on a copy and compares it with ours. |
 | `TLG_SCENE_DRAW_VERIFY` | list of part names: lights, views (default none) | debug | Runs the engine's version of the named SceneDraw records into a scratch copy and compares them byte by byte with ours. |
 | `TLG_SCENE_PREPARE_VERIFY` | comma list: geometry, gather (default none) | debug | Checks our overlay geometry or scene gather against the engine's. |

@@ -22,6 +22,8 @@ FrameBlocks OpenFrameBlocks();
 void PointDescriptor(u64 object, u64 first_word, u64 address);
 /// The constant buffer `buffer` of `size` bytes reads its values from `block` from now on, as a new version.
 void PointConstantBuffer(const FrameBlocks& blocks, u64 buffer, u64 block, u32 size);
+/// Only the descriptor of it: `size` bytes at `block`.
+void DescribeConstantBuffer(u64 buffer, u64 block, u32 size);
 /// The buffer counts as a new one for everything that remembers versions.
 void NewBufferVersion(const FrameBlocks& blocks, u64 buffer);
 /// Memory the card reads like the frame memory, but that the game never gives out: whoever takes a place in it keeps it. False: the frame memory is not ours (yet).
