@@ -96,6 +96,18 @@ class TkLauncherBuilds(unittest.TestCase):
             if saved is not None:
                 os.environ['TLG_AUTO_START'] = saved
 
+    def test_fast_loading_reaches_the_game(self):
+        import tlg_run
+        saved = os.environ.pop('TLG_FAST_LOADING', None)
+        try:
+            self.assertFalse(tlg_run.DEFAULT_SETTINGS['fast_loading'])   # off = the game's own loading screen
+            self.assertNotIn('TLG_FAST_LOADING', tlg_run.build_env(dict(tlg_run.DEFAULT_SETTINGS)))
+            env = tlg_run.build_env({**tlg_run.DEFAULT_SETTINGS, 'fast_loading': True})
+            self.assertEqual(env.get('TLG_FAST_LOADING'), '1')
+        finally:
+            if saved is not None:
+                os.environ['TLG_FAST_LOADING'] = saved
+
 
 if __name__ == '__main__':
     unittest.main()

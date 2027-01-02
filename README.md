@@ -222,10 +222,13 @@ Each setting shows what the game originally used and what we recommend.
   Boost to keep the card's clock up). The game waits just long enough not to run ahead of the
   graphics card, so it answers your input sooner. Off by default, and always on while DLSS frame
   generation runs. In the launcher's Video page and the in-game menu; a change applies at once.
-- **Frame rate:** 30 (as on PS4), 60 or unlocked. On an RTX 5090, unlocked runs at about 140-200 FPS.
+- **Frame rate:** 30 (as on PS4), 60 or unlocked. On an RTX 5090 with a fast processor, unlocked runs at about 180-200 FPS.
   The frame rate limit in the port's menu caps it at 30, 60, 90, 120 or 240 (or Unlimited); 90 and
   up only matter in the unlocked mode. See [High frame rates](#high-frame-rates) for what the port
   corrects above 30 FPS.
+- **Fast loading:** closes the loading screen as soon as everything is loaded, by running its artwork
+  and fades faster at the end. Off by default: the game itself keeps that screen up for at least
+  10 to 13 seconds. In the launcher under Settings.
 - **Steam Deck:** the **Steam Deck FSR 4** entry in the launcher's preset list,
   next to Stock and Recommended. It sets
   1280x800 with Quality upscaling, a 30 FPS lock, no frame generation, lighter shadows,
@@ -298,15 +301,18 @@ rate. At a steady 30 FPS nothing is changed.
 
 | Graphics card | System | Settings | FPS |
 |---|---|---|---|
-| RTX 5090 | CachyOS, Windows 11 | 3840x1600, DLAA | 140-200 |
-| RTX 4090 | Windows | 4K | mostly above 130 * |
-| RX 9070 XT | SteamOS, Windows 11 | | 80-140 * |
-| RX 9060 XT | SteamOS, Windows 11 | 1920x1080, FSR 4 AA | 80-140 * |
+| RTX 5090 | CachyOS, Windows 11 | 3840x1600, DLAA | 180-200 (with a Ryzen 7 9800X3D) |
+| RTX 4090 | Windows | 4K | mostly above 140 * |
+| RX 9070 XT | SteamOS, Windows 11 | | 90-150 * |
+| RX 9060 XT | SteamOS, Windows 11 | 1920x1080, FSR 4 AA | 90-150 * |
 | RX 6600 | SteamOS | 1920x1080, FSR 3.1 AA, 60 FPS cap | mostly 60 |
 | RX 580 | Windows | 1920x1080 | steady 30 (capped) in the starting area; not measured further |
-| Steam Deck | SteamOS | Steam Deck FSR 4 entry (1280x800, Quality upscaling) | 30 (capped) in most scenes; the heaviest can dip just below |
+| Steam Deck | SteamOS | Steam Deck FSR 4 entry (1280x800, Quality upscaling) | 30 (capped) in most scenes; the heaviest can dip just below. Without the cap, ten heavy scenes average about 38 |
 
-\* Estimate: measured on an older version, plus the roughly 33% that the port has gained since.
+\* Estimate: measured on an older version, plus a cautious estimate of what the port has gained since.
+
+These numbers are a guide, not a promise: the processor, memory, resolution, settings and scene all
+make a difference, and the table mostly names only the graphics card.
 
 <details>
 <summary>Screenshots: stock vs the port</summary>

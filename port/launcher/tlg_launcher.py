@@ -230,6 +230,10 @@ TEXT = {
                  '10 FPS against 60 at the same spot; pick 60 unless your PC runs well above 60'),
     'skip_logos': 'Skip the boot logos',
     'auto_continue': 'Auto continue (skip the title screen, load the last save)',
+    'fast_loading': 'Fast loading',
+    'fast_loading_hint': ('The loading screen closes as soon as everything is loaded. For that, its artwork and fades '
+                          'run four times as fast at the end. Off (default): the normal behavior of the game, which '
+                          'keeps the loading screen up for at least 10 to 13 seconds. Applies the next time you start the game.'),
     'horns_built': 'The horn models are built on this PC.',
     'horns_failed': 'Could not build the horn models: {error}',
     'foxtail_built': 'The foxtail model is built on this PC.',
@@ -2317,6 +2321,8 @@ class Launcher:
         self.build_ui_language(lang, 1)
         self.check(lang, 2, 'skip_logos')
         self.check(lang, 3, 'auto_continue')
+        self.check(lang, 4, 'fast_loading')
+        self.hint(lang, 4, 3, 'fast_loading_hint')
         launcher = section(right, self.t('launcher_section'))
         launcher.grid(sticky='ew', pady=(0, 8))
         # The check box on a line of its own: next to the two buttons it ran past the column's

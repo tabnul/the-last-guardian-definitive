@@ -127,6 +127,8 @@
     "launcher.fps_unlocked": "Sınırsız",
     "launcher.fps_hint": "60/sınırsız, eboot 1.03'ü bellekte yamalar. Sınırsız, aynı noktada 60'a göre temel kare hızını yaklaşık 10 FPS düşürür; bilgisayarınız 60'ın çok üstünde çalışmıyorsa 60'ı seçin",
     "launcher.skip_logos": "Açılış logolarını atla",
+    "launcher.fast_loading": "Hızlı yükleme",
+    "launcher.fast_loading_hint": "Her şey yüklenir yüklenmez yükleme ekranı kapanır. Bunun için ekrandaki çizimler ve geçişler sonda dört kat hızlı oynar. Kapalı (varsayılan): oyunun normal davranışı; yükleme ekranı en az 10-13 saniye açık kalır. Oyunu bir sonraki başlatışınızda geçerli olur.",
     "launcher.horns_built": "Boynuz modelleri bu bilgisayarda oluşturuldu.",
     "launcher.foxtail_built": "Tilki kuyruğu modeli bu bilgisayarda oluşturuldu.",
     "launcher.horns_failed": "Boynuz modelleri oluşturulamadı: {error}",

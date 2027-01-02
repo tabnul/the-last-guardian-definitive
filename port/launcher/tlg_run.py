@@ -282,6 +282,7 @@ DEFAULT_SETTINGS = {
     'ui_language': 'en',           # language pack for launcher + in-game menu: en | auto (system) | pack code
     'skip_logos': False,           # scripts/tlg_patches.py --skip-logos; TLG_SKIP_LOGOS=1 too
     'auto_continue': False,        # TLG_AUTO_START=1 (src/runtime_pad.c): passes the title screen and picks Continue
+    'fast_loading': False,         # TLG_FAST_LOADING=1 (native_systems.cpp OvLoading): the loading screen ends once all is loaded
     'display_mode': 'Windowed',    # Windowed | Borderless | Fullscreen (tlg.ini)
     'vsync': True,
     'level_select': False,         # tlg.ini; tlg_lua.cpp
@@ -1341,6 +1342,9 @@ def build_env(settings, extra=None):
     # Auto continue: past the title screen to Continue without a key press (TLG_AUTO_START set outside wins).
     if settings.get('auto_continue'):
         env.setdefault('TLG_AUTO_START', '1')
+    # Fast loading: the loading screen ends as soon as everything is loaded (TLG_FAST_LOADING set outside wins).
+    if settings.get('fast_loading'):
+        env.setdefault('TLG_FAST_LOADING', '1')
     # Headless test runs (TLG_HEADLESS, development) never restart: a game that asks for one
     # (sceSystemServiceLoadExec, e.g. after its engine gave up at start) just ends, instead of
     # relaunching in a loop.

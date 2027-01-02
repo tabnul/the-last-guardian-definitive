@@ -148,6 +148,8 @@
     "launcher.fps_unlocked": "Unbegrenzt",
     "launcher.fps_hint": "60/Unbegrenzt-Patch für eboot 1.03 im Speicher. Unbegrenzt senkt die Grund-Bildrate an derselben Stelle um etwa 10 FPS gegenüber 60; wähle 60, außer dein PC schafft deutlich mehr als 60",
     "launcher.skip_logos": "Boot-Logos überspringen",
+    "launcher.fast_loading": "Schnelles Laden",
+    "launcher.fast_loading_hint": "Der Ladebildschirm schließt sich, sobald alles geladen ist. Dafür laufen seine Bilder und Überblendungen am Ende viermal so schnell. Aus (Standard): das normale Verhalten des Spiels, das den Ladebildschirm mindestens 10 bis 13 Sekunden zeigt. Gilt ab dem nächsten Start des Spiels.",
     "launcher.debug": "Debug (beim Start)",
     "launcher.bench_title": "Benchmark",
     "launcher.bench_text": "Misst ganz von selbst, wie schnell das Spiel auf diesem PC läuft, Szene für Szene: Jede Szene wird aus einem sauberen Spielstand geladen, die Kamera steht still, und die Bildrate jeder Sekunde wird aufgezeichnet. Deine eigenen Spielstände werden vorher beiseitegelegt und danach zurückgelegt.\n\nFinger weg, solange es läuft: Das Spiel öffnet sich für jede Szene im Vollbild, je etwa eine Minute. Das Ergebnis ist eine einzelne .zip-Berichtsdatei — hänge sie an ein GitHub-Issue an, damit die Entwickler genau sehen, wie jede Szene auf deinem PC läuft.",

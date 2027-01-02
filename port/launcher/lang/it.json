@@ -127,6 +127,8 @@
     "launcher.fps_unlocked": "Sbloccato",
     "launcher.fps_hint": "60/sbloccato modificano in memoria l'eboot 1.03. Sbloccato abbassa il frame rate di base di circa 10 FPS rispetto a 60 nello stesso punto; scegli 60 a meno che il tuo PC non vada ben oltre i 60",
     "launcher.skip_logos": "Salta i loghi iniziali",
+    "launcher.fast_loading": "Caricamento rapido",
+    "launcher.fast_loading_hint": "La schermata di caricamento si chiude appena tutto è caricato. Per questo, le sue illustrazioni e dissolvenze scorrono quattro volte più veloci alla fine. Disattivato (predefinito): il comportamento normale del gioco, che mostra la schermata di caricamento per almeno 10-13 secondi. Vale dal prossimo avvio del gioco.",
     "launcher.horns_built": "I modelli delle corna sono stati creati su questo PC.",
     "launcher.foxtail_built": "Il modello di coda di volpe è stato creato su questo PC.",
     "launcher.horns_failed": "Impossibile creare i modelli delle corna: {error}",
