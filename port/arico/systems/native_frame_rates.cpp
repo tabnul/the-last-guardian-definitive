@@ -112,8 +112,14 @@ Group& WarpWait() {
     static Group g{"wait after a warp", "warp_wait", Diag::On("TLG_WARP_WAIT_STEP", true)};
     return g;
 }
+/// (no switch of its own)
+Group& StillGround() {
+    static Group g{"still ground under a character", "still_ground", true};
+    return g;
+}
 Group* AllGroups(u32 i) {
-    constexpr Group& (*Groups[])() = {&Plants, &WindSmoothing, &Particles, &Fur, &ForceSenders, &LightVolume, &Wetness, &Grass, &EdgeFollow, &BatFlying, &WarpWait};
+    constexpr Group& (*Groups[])() = {&Plants, &WindSmoothing, &Particles, &Fur, &ForceSenders, &LightVolume, &Wetness, &Grass, &EdgeFollow, &BatFlying, &WarpWait,
+                                      &StillGround};
     return i < std::size(Groups) ? &Groups[i]() : nullptr;
 }
 
@@ -482,6 +488,27 @@ u64 PS4_SYSV_ABI WarpWaitCount(GuestHooks::MidContext* context) {
     return 0;
 }
 
+// The ground under a character: the correction of the body's place works in one way on still ground and in another on ground that moves, and the game tells them
+// apart by the ground's speed. On still ground that speed is only rounding, and above 30 FPS it came over the limit in some frames and not in others: the
+// correction changed back and forth and the boy's body jerked while he walked slowly.
+/// Where the limit (xmm0) is compared with the ground's speed; r13 = the correction
+u64 PS4_SYSV_ABI StillGroundLimit(GuestHooks::MidContext* context) {
+    const float f = StillGround().Factor();
+    if (f >= 1.0f) {
+        return 0;
+    }
+    float farthest = 0.0f;
+    for (u32 axis = 0; axis < 3; ++axis) {
+        farthest = std::fmax(farthest, std::fabs(R<float>(context->r13 + offsetof(BodyCorrection, body_position) + axis * sizeof(float))));
+    }
+    const float limit = VectorLow(context, 0);
+    if (const float changed = FrameRate::StillLimit(limit, farthest, f); changed != limit) {
+        SetVectorLow(context, 0, changed);
+        StillGround().NoteChange(f);
+    }
+    return 0;
+}
+
 // Values that may never differ from the usual one (DataCheck)
 u64 PS4_SYSV_ABI GroundDirection(GuestHooks::MidContext* context) {
     // (this code runs only for a character whose data asks for it)
@@ -580,6 +607,9 @@ u64 FindHandler(const char* name) {
     }
     if (n == "warp_wait_count") {
         return reinterpret_cast<u64>(&WarpWaitCount);
+    }
+    if (n == "still_ground_limit") {
+        return reinterpret_cast<u64>(&StillGroundLimit);
     }
     if (n == "ground_direction") {
         return reinterpret_cast<u64>(&GroundDirection);

@@ -1832,6 +1832,13 @@
       "expect": "c5fa109bfc000000"
     },
     {
+      "name": "FrameCountStillGround",
+      "game_address": "0x20794ac",
+      "mode": "mid",
+      "handler": "still_ground_limit",
+      "expect": "c5f82e80a00f0000"
+    },
+    {
       "name": "FrameCountBoyTurn",
       "game_address": "0x1bae214",
       "mode": "mid",
