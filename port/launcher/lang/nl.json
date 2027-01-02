@@ -116,7 +116,7 @@
     "launcher.monitor_main_tag": "hoofdscherm",
     "launcher.monitor_missing": "{name} (niet aangesloten)",
     "launcher.monitor_hint": "Op welk beeldscherm de game opent: een venster komt in het midden, Randloos venster en Volledig scherm vullen het. Hoofdscherm is het scherm dat het systeem als hoofdscherm aanwijst. Is het gekozen scherm niet aangesloten, dan opent de game op het hoofdscherm.",
-    "launcher.frame_rate": "Framerate (experimenteel)",
+    "launcher.frame_rate": "Framerate",
     "launcher.resolution": "Resolutie",
     "launcher.resolution_hint": "Native gerenderd; breder dan 16:9 laat meer van de scène zien en schuift de HUD naar de randen",
     "launcher.resolution_custom": "Aangepast",

@@ -137,7 +137,7 @@
     "launcher.monitor_main_tag": "主",
     "launcher.monitor_missing": "{name}（未连接）",
     "launcher.monitor_hint": "游戏在哪台显示器上打开：窗口居中显示在其上，无边框窗口和全屏会占满该显示器。主显示器是系统设为主显示器的那台。如果所选显示器未连接，游戏会在主显示器上打开。",
-    "launcher.frame_rate": "帧率（实验性）",
+    "launcher.frame_rate": "帧率",
     "launcher.resolution": "分辨率",
     "launcher.resolution_hint": "原生渲染；宽于 16:9 时可看到更多场景，HUD 会移到画面边缘",
     "launcher.resolution_custom": "自定义",

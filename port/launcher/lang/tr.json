@@ -116,7 +116,7 @@
     "launcher.monitor_main_tag": "ana",
     "launcher.monitor_missing": "{name} (bağlı değil)",
     "launcher.monitor_hint": "Oyunun açılacağı monitör: pencere bu monitörde ortalanır, Kenarlıksız pencere ve Tam ekran onu doldurur. Ana ekran, sistemin ana ekran olarak belirlediği ekrandır. Seçilen monitör bağlı değilse oyun ana ekranda açılır.",
-    "launcher.frame_rate": "Kare hızı (deneysel)",
+    "launcher.frame_rate": "Kare hızı",
     "launcher.resolution": "Çözünürlük",
     "launcher.resolution_hint": "Yerel olarak işlenir; 16:9'dan geniş olanlar sahnenin daha fazlasını gösterir ve HUD'u kenarlara taşır",
     "launcher.resolution_custom": "Özel",

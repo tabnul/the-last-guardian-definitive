@@ -137,7 +137,7 @@
     "launcher.monitor_main_tag": "principal",
     "launcher.monitor_missing": "{name} (non connecté)",
     "launcher.monitor_hint": "L'écran sur lequel le jeu s'ouvre : une fenêtre y est centrée, Fenêtre sans bordure et Plein écran le remplissent. L'écran principal est celui que le système désigne comme principal. Si l'écran choisi n'est pas connecté, le jeu s'ouvre sur l'écran principal.",
-    "launcher.frame_rate": "Fréquence d'images (expérimental)",
+    "launcher.frame_rate": "Fréquence d'images",
     "launcher.resolution": "Résolution",
     "launcher.resolution_hint": "Rendu natif ; plus large que 16:9 montre davantage de la scène et déplace le HUD vers les bords",
     "launcher.resolution_custom": "Personnalisé",
