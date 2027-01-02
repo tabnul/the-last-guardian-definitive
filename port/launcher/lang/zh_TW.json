@@ -127,6 +127,8 @@
     "launcher.fps_unlocked": "不鎖幀",
     "launcher.fps_hint": "60/不鎖幀會在記憶體中修補 eboot 1.03。在同一位置，不鎖幀的基礎幀率比 60 低約 10 FPS；除非你的電腦能穩定遠超 60，否則請選擇 60",
     "launcher.skip_logos": "跳過開機標誌",
+    "launcher.fast_loading": "快速載入",
+    "launcher.fast_loading_hint": "所有內容載入完成後，載入畫面會立即關閉。為此，載入畫面的插圖和淡入淡出在最後會以四倍速度播放。關閉（預設）：遊戲的正常行為，載入畫面至少顯示 10 到 13 秒。下次啟動遊戲時生效。",
     "launcher.horns_built": "角的模型已在這臺電腦上生成。",
     "launcher.foxtail_built": "狗尾草模型已在這台電腦上產生。",
     "launcher.horns_failed": "無法生成角的模型：{error}",

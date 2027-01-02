@@ -29,18 +29,20 @@ it was made to, right up to the staff roll at the end.
 **Fast, on every PC.** It asks little of your processor. Weaker PCs benefit the most, but a high-end
 PC does too wherever the processor is the limit, such as on a high refresh rate screen.
 
-**The Steam Deck at 30 FPS.** The 10 heaviest scenes average 32.3 FPS on a Steam Deck, with the
+**The Steam Deck at 30 FPS.** The 10 heaviest scenes average 38.5 FPS on a Steam Deck, with the
 *Steam Deck FSR 4* preset and its 30 FPS lock taken off to show the real speed. The heaviest
 moments can still dip below 30.
 
 | Scenes | Steam Deck, FSR 4 |
 |---|---|
-| The 10 heaviest scenes, average | 32.3 FPS |
-| 10 lighter scenes, average | 40.7 FPS |
-| Trico's fight with the soldiers (`s04 _075_TricoAwakeBattle_001`) | 30 FPS |
-| Waterside garden (`s04 _110_WatersideGarden_001`) | 30 FPS |
-| The roof (`s15 _020_SF_CH_Roof`) | 34 FPS |
-| The Nest: into the ruins (`s12_TheNest _050_Run_into_Ruins`) | 46 FPS |
+| The 10 heaviest scenes, average | 38.5 FPS |
+| 10 lighter scenes, average | 40.7 FPS * |
+| Trico's fight with the soldiers (`s04 _075_TricoAwakeBattle_001`) | 34 FPS |
+| Waterside garden (`s04 _110_WatersideGarden_001`) | 37 FPS |
+| The roof (`s15 _020_SF_CH_Roof`) | 42 FPS |
+| The Nest: into the ruins (`s12_TheNest _050_Run_into_Ruins`) | 46 FPS * |
+
+\* Measured before the performance improvements of January 2027, and not measured again since.
 
 **Everything on board.** Upscaling, anti-aliasing, frame generation, HDR, sharpening, texture packs:
 it all works here.

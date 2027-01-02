@@ -146,6 +146,8 @@
     "launcher.fps_unlocked": "Livre",
     "launcher.fps_hint": "60/livre alteram o eboot 1.03 na memória. Livre reduz a taxa base em cerca de 10 FPS em relação a 60 no mesmo lugar; escolha 60, a não ser que seu PC rode bem acima de 60",
     "launcher.skip_logos": "Pular os logotipos de abertura",
+    "launcher.fast_loading": "Carregamento rápido",
+    "launcher.fast_loading_hint": "A tela de carregamento fecha assim que tudo estiver carregado. Para isso, suas ilustrações e transições passam quatro vezes mais rápido no final. Desligado (padrão): o comportamento normal do jogo, que mantém a tela de carregamento por pelo menos 10 a 13 segundos. Vale a partir da próxima vez que você iniciar o jogo.",
     "launcher.debug": "Depuração (ao iniciar)",
     "launcher.bench_title": "Benchmark",
     "launcher.bench_text": "Mede a velocidade do jogo neste PC, cena por cena, sozinho: cada cena é carregada de um save limpo, a câmera fica parada e a taxa de quadros de cada segundo é registrada. Seus próprios saves são guardados antes e devolvidos depois.\n\nNão mexa enquanto roda: o jogo abre em tela cheia para cada cena, cerca de um minuto cada. O resultado é um único arquivo .zip — anexe-o a uma issue no GitHub para os desenvolvedores verem exatamente como cada cena roda no seu PC.",

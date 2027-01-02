@@ -127,6 +127,8 @@
     "launcher.fps_unlocked": "Odblokowane",
     "launcher.fps_hint": "Łatka 60/odblokowane dla eboot 1.03 w pamięci. Odblokowane obniża bazową liczbę klatek o około 10 FPS względem 60 w tym samym miejscu; wybierz 60, chyba że twój PC działa wyraźnie powyżej 60",
     "launcher.skip_logos": "Pomiń logo startowe",
+    "launcher.fast_loading": "Szybkie ładowanie",
+    "launcher.fast_loading_hint": "Ekran ładowania zamyka się, gdy tylko wszystko jest wczytane. W tym celu jego ilustracje i przejścia działają pod koniec cztery razy szybciej. Wyłączone (domyślnie): normalne zachowanie gry, która pokazuje ekran ładowania przez co najmniej 10–13 sekund. Działa od następnego uruchomienia gry.",
     "launcher.horns_built": "Modele rogów zostały zbudowane na tym PC.",
     "launcher.foxtail_built": "Model włośnicy jest zbudowany na tym PC.",
     "launcher.horns_failed": "Nie udało się zbudować modeli rogów: {error}",

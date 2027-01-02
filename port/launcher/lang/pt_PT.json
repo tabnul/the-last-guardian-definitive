@@ -127,6 +127,8 @@
     "launcher.fps_unlocked": "Livre",
     "launcher.fps_hint": "60/livre alteram o eboot 1.03 na memória. Livre reduz a taxa base em cerca de 10 FPS em relação a 60 no mesmo lugar; escolha 60, a não ser que o seu PC corra bem acima de 60",
     "launcher.skip_logos": "Saltar os logotipos de abertura",
+    "launcher.fast_loading": "Carregamento rápido",
+    "launcher.fast_loading_hint": "O ecrã de carregamento fecha assim que tudo estiver carregado. Para isso, as suas ilustrações e transições passam quatro vezes mais depressa no final. Desligado (predefinição): o comportamento normal do jogo, que mantém o ecrã de carregamento durante pelo menos 10 a 13 segundos. Aplica-se na próxima vez que iniciar o jogo.",
     "launcher.horns_built": "Os modelos dos chifres foram criados neste PC.",
     "launcher.foxtail_built": "O modelo de rabo-de-raposa foi criado neste PC.",
     "launcher.horns_failed": "Não foi possível criar os modelos dos chifres: {error}",

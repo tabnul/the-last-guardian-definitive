@@ -127,6 +127,8 @@
     "launcher.fps_unlocked": "제한 없음",
     "launcher.fps_hint": "eboot 1.03에 60/제한 없음 패치를 메모리에서 적용합니다. 제한 없음은 같은 장소에서 60 대비 기본 프레임 레이트가 약 10 FPS 낮아집니다. PC가 60을 훨씬 넘게 돌리지 않는다면 60을 선택하세요",
     "launcher.skip_logos": "부팅 로고 건너뛰기",
+    "launcher.fast_loading": "빠른 로딩",
+    "launcher.fast_loading_hint": "모두 불러오면 로딩 화면이 바로 닫힙니다. 이를 위해 마지막에 로딩 화면의 아트워크와 페이드가 4배 빠르게 재생됩니다. 끔(기본값): 게임의 원래 동작으로, 로딩 화면이 최소 10~13초 동안 표시됩니다. 다음에 게임을 시작할 때부터 적용됩니다.",
     "launcher.horns_built": "뿔 모델이 이 PC에서 생성되었습니다.",
     "launcher.foxtail_built": "강아지풀 모델을 이 PC에서 만들었습니다.",
     "launcher.horns_failed": "뿔 모델을 생성할 수 없습니다: {error}",
