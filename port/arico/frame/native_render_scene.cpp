@@ -290,8 +290,8 @@
 #include "arico/diag/native_c_path.h"
 #include "arico/binding/scene_stack.h"
 #include "arico/binding/game_image.h"
+#include "arico/device/constant_places.h"
 #include "arico/device/label_fence.h"
-#include "arico/device/long_lived_constants.h"
 #include "arico/binding/native_hooks.h"
 #include "arico/frame/native_render_scene.h"
 #include "arico/frame/native_scene_cull.h"
@@ -2209,8 +2209,8 @@ bool ConstantsDirect(u64 ctx, u64 buffer, u64 source) {
     std::atomic_ref<u64> versions{*reinterpret_cast<u64*>(system + offsetof(GraphicsDevice, constant_buffer_version))};
     const u64 early = copies ? versions.fetch_add(1) : 0;
     // (through the engine's entry: the hook there keeps the allocator's lock)
-    const u64 block = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64)>(Global(At::AllocateFrameMemory))(R<u64>(system + offsetof(GraphicsDevice, frame_memory)), size, copies ? 0x40 : 0x10);
-    Core::NativeDraw::NoteLongLived(buffer, block, size);
+    const u64 place = Core::NativeDraw::NewConstantPlace(buffer, size);
+    const u64 block = place != 0 ? place : reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64)>(Global(At::AllocateFrameMemory))(R<u64>(system + offsetof(GraphicsDevice, frame_memory)), size, copies ? 0x40 : 0x10);
     std::memcpy(reinterpret_cast<void*>(block), reinterpret_cast<const void*>(source), size);
     W<u32>(buffer + offsetof(ConstantBuffer, address_low), static_cast<u32>(block));
     W<u32>(buffer + offsetof(ConstantBuffer, address_high), (static_cast<u32>(block >> 32) & 0xfff) | 0x100000);

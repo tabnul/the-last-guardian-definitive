@@ -19,9 +19,9 @@
 #include "arico/binding/game_image.h"
 #include "arico/binding/native_hooks.h"
 #include "arico/device/draw_entries.h"
+#include "arico/device/constant_places.h"
 #include "arico/device/copy_entries.h"
 #include "arico/device/work_counters.h"
-#include "arico/device/long_lived_constants.h"
 #include "arico/device/map_copies.h"
 #include "arico/device/map_entries.h"
 #include "arico/device/resource_entries.h"
@@ -325,24 +325,16 @@ u64 PS4_SYSV_ABI TextureUpdateSubresource(u64 context, u64 resource, u64 subreso
             }
             return 1ull << 63;
         }
-        // a texture, or a constant buffer: the engine's function gives that one a new block of the frame ring, which the draws find through the buffer
-        if (static const u64 original = Core::GuestHooks::OriginalEntry("TextureUpdateSubresource"); original != 0) {
-            const bool texture = Rd<u32>(resource, offsetof(Binding::GraphicsTexture, kind)) != 1;
-            if (texture) {
-                Core::Vkb::WorkCensus::Note("update_texture", ret, static_cast<u64>(Rd<u32>(resource, offsetof(Binding::GraphicsTexture, width))) * Rd<u32>(resource, offsetof(Binding::GraphicsTexture, height))); // D2 census (debug): bytes = texels of the top level
-            }
+        if (static const u64 original = Core::GuestHooks::OriginalEntry("TextureUpdateSubresource"); original != 0 && Rd<u32>(resource, offsetof(Binding::GraphicsTexture, kind)) != 1) {
+            Core::Vkb::WorkCensus::Note("update_texture", ret, static_cast<u64>(Rd<u32>(resource, offsetof(Binding::GraphicsTexture, width))) * Rd<u32>(resource, offsetof(Binding::GraphicsTexture, height))); // D2 census (debug): bytes = texels of the top level
             Core::Vkb::WorkCensus::Scope scope{"UpdateSubresource"};
             reinterpret_cast<GuestFunction6>(original)(context, resource, subresource, box, data, 0);
-            if (texture) {
-                Core::Device::Hook::UpdateTexture(Rd<u64>(resource, offsetof(Binding::GraphicsTexture, id)), static_cast<u32>(subresource)); // V2e / review A3: that subresource of our image gets the contents again
-            } else {
-                NoteUpdatedConstants(resource);
-            }
+            Core::Device::Hook::UpdateTexture(Rd<u64>(resource, offsetof(Binding::GraphicsTexture, id)), static_cast<u32>(subresource)); // V2e / review A3: that subresource of our image gets the contents again
             return 1ull << 63;
         }
-        return 0;
+        return UpdateInPlace(resource, data, Rd<u32>(context, offsetof(Binding::GraphicsContext, frame_stamp))) ? 1ull << 63 : 0; // a constant buffer
     }
-    return 0; // the engine's function runs (its new version is a frame-ring block the draws find through the buffer)
+    return 0; // a constant buffer: the engine's function runs (its new version is a frame-ring block the draws find through the buffer)
 }
 
 /// N2: UpdateSubresource of the compute context, the twin of the function above: a constant buffer gets a new version
@@ -367,24 +359,16 @@ u64 PS4_SYSV_ABI ComputeUpdateSubresource(u64 context, u64 resource, u64 subreso
             }
             return 1ull << 63;
         }
-        // a texture, or a constant buffer: the engine's function gives that one a new block of the frame ring, which the draws find through the buffer
-        if (static const u64 original = Core::GuestHooks::OriginalEntry("ComputeUpdateSubresource"); original != 0) {
-            const bool texture = Rd<u32>(resource, offsetof(Binding::GraphicsTexture, kind)) != 1;
-            if (texture) {
-                Core::Vkb::WorkCensus::Note("update_texture", ret, static_cast<u64>(Rd<u32>(resource, offsetof(Binding::GraphicsTexture, width))) * Rd<u32>(resource, offsetof(Binding::GraphicsTexture, height))); // D2 census (debug): bytes = texels of the top level
-            }
+        if (static const u64 original = Core::GuestHooks::OriginalEntry("ComputeUpdateSubresource"); original != 0 && Rd<u32>(resource, offsetof(Binding::GraphicsTexture, kind)) != 1) {
+            Core::Vkb::WorkCensus::Note("update_texture", ret, static_cast<u64>(Rd<u32>(resource, offsetof(Binding::GraphicsTexture, width))) * Rd<u32>(resource, offsetof(Binding::GraphicsTexture, height))); // D2 census (debug): bytes = texels of the top level
             Core::Vkb::WorkCensus::Scope scope{"UpdateSubresource"};
             reinterpret_cast<GuestFunction6>(original)(context, resource, subresource, box, data, 0);
-            if (texture) {
-                Core::Device::Hook::UpdateTexture(Rd<u64>(resource, offsetof(Binding::GraphicsTexture, id)), static_cast<u32>(subresource)); // V2e / review A3: that subresource of our image gets the contents again
-            } else {
-                NoteUpdatedConstants(resource);
-            }
+            Core::Device::Hook::UpdateTexture(Rd<u64>(resource, offsetof(Binding::GraphicsTexture, id)), static_cast<u32>(subresource)); // V2e / review A3: that subresource of our image gets the contents again
             return 1ull << 63;
         }
-        return 0;
+        return UpdateInPlace(resource, data, Rd<u32>(context, offsetof(Binding::AsyncContext, frame_stamp))) ? 1ull << 63 : 0; // a constant buffer
     }
-    return 0; // the engine's function runs
+    return 0; // a constant buffer: the engine's function runs
 }
 
 u64 FindCopyHandler(const std::string& name) {

@@ -14,6 +14,7 @@
 #include "arico/diag/switch_reader.h"
 #include "arico/diag/native_debug_server.h"
 #include "arico/diag/native_marker.h"
+#include "arico/diag/ring_age.h"
 #include "arico/diag/native_test_delay.h"
 #include "arico/diag/trims.h"
 #include "arico/tracker/native_vkb.h"
@@ -476,6 +477,7 @@ Result Run(const Program& program, const DispatchState& state, const DispatchArg
         return Refuse(Refused::Arrays);
     }
     const bool indirect = arguments.is_indirect;
+    const RingAge::Reader reader{{.first = program.hash}};
     auto job = std::make_unique<DispatchJob>();
     Work& work = job->dispatch;
     work.pipeline = program.pipeline, work.layout = program.layout, work.hash = program.hash, work.shader = state.compute.shader.value, work.async = program.async;

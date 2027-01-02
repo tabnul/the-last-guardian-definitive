@@ -43,6 +43,9 @@ void NoteSubmitFlip();
 /// The end-of-pipe interrupt of a frame (the one the game's submit thread waits for) was raised
 void NoteEndOfPipe();
 
+/// How many submitted frames the GPU has not finished.
+u32 Unfinished();
+
 /// Depth 2: blocks until fewer than `Depth()` frames are unfinished (times out after 2 s, reported once as a rare event). Depth 0 and 1: returns at once.
 void WaitForSlot();
 /// Depth 0: blocks until every submitted frame has its end-of-pipe interrupt (times out like WaitForSlot).

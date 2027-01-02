@@ -38,7 +38,7 @@
 #include "arico/frame/native_zpass_gen.h"
 #include "arico/binding/game_image.h"
 #include "arico/binding/native_hooks.h"
-#include "arico/device/long_lived_constants.h"
+#include "arico/device/constant_places.h"
 #include "arico/device/map_copies.h"
 #include "arico/device/map_entries.h"
 #include "arico/device/resource_entries.h"
@@ -318,7 +318,7 @@ u64 PS4_SYSV_ABI LightWrites(u64 object, u64 source, u64 a2, u64 a3, u64 a4, u64
     (void)a2, (void)a3, (void)a4, (void)a5, (void)ret, (void)caller_rsp;
     // the light constants sit in a ring of three buffers that the game rewrites 4 submissions (about 2 frames) after a draw recorded them, while the raster thread
     // may still read them with the game two frames ahead (late read samples, 2026-11-04: record submit 597, slot rewritten at 601). The game runs here; the 160 bytes it wrote are then copied into a
-    // fresh block of the frame ring and the buffer's descriptor is pointed at the block, the way the game's UpdateSubresource does it for a dynamic constant buffer.
+    // fresh block of the frame ring (64 MB, lapped after about 50 frames) and the buffer's descriptor is pointed at the block, the way the game's UpdateSubresource does it for a dynamic constant buffer.
     static const u64 original = Core::GuestHooks::OriginalEntry("LightWrites");
     if (original == 0 || !IsHeapPointer(object)) {
         return 0;
@@ -350,12 +350,11 @@ u64 PS4_SYSV_ABI LightWrites(u64 object, u64 source, u64 a2, u64 a3, u64 a4, u64
             if (memory == 0 || size == 0 || size > 0x1000) {
                 continue;
             }
-            const u64 block = LockedFrameAlloc(blocks.allocate, blocks.memory, size, 0x10);
+            const u64 place = NewConstantPlace(buffer, size), block = place != 0 ? place : LockedFrameAlloc(blocks.allocate, blocks.memory, size, 0x10);
             written[slots == SecondSlots] = {buffer, block != 0 ? block : memory, size};
             if (block == 0) {
                 continue;
             }
-            NoteLongLived(buffer, block, size);
             std::memcpy(reinterpret_cast<void*>(block), reinterpret_cast<const void*>(memory), size);
             PointConstantBuffer(blocks, buffer, block, size);
         }
@@ -394,7 +393,7 @@ u64 PS4_SYSV_ABI RecordingWrites(u64 device, u64 a1, u64 a2, u64 a3, u64 a4, u64
     if (!IsHeapPointer(device)) {
         return 0;
     }
-    RenewLongLived();
+    NextPictureOfPlaces();
     NativeDevice::DrainDeferredFrees(); // the frees the engine asked for some frames ago (was reached through the writer announcements' frame start until 2026-11-20)
     InstallUnmapSlot();
     // The two buffers are one buffer each; the async dispatches of the frame read them through their views. For the length of the call the memory pointer, and until the next

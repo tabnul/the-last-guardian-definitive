@@ -10,11 +10,12 @@
 
 #include "arico/binding/game_addresses.h"
 #include "arico/binding/game_image.h"
+#include "arico/binding/frame_ring.h"
 #include "arico/binding/graphics_device.h"
 #include "arico/binding/graphics_view.h"
 #include "arico/binding/native_hooks.h"
 #include "arico/device/hook_calls.h"
-#include "arico/device/long_lived_constants.h"
+#include "arico/diag/ring_age.h"
 
 namespace Core::NativeDraw {
 
@@ -60,19 +61,24 @@ void NewBufferVersion(const FrameBlocks& blocks, u64 buffer) {
     Wr<s64>(buffer, offsetof(Binding::GraphicsTexture, version), version);
 }
 
-void PointConstantBuffer(const FrameBlocks& blocks, u64 buffer, u64 block, u32 size) {
+void DescribeConstantBuffer(u64 buffer, u64 block, u32 size) {
     // rows of 16 bytes, read as four floats
     Wr<u32>(buffer, offsetof(Binding::GraphicsTexture, buffer_descriptor[0]), static_cast<u32>(block));
     Wr<u32>(buffer, offsetof(Binding::GraphicsTexture, buffer_descriptor[1]), (static_cast<u32>(block >> 32) & 0xfffu) | 0x100000u);
     Wr<u32>(buffer, offsetof(Binding::GraphicsTexture, buffer_descriptor[2]), (size + 0xfu) >> 4);
     Wr<u32>(buffer, offsetof(Binding::GraphicsTexture, buffer_descriptor[3]), 0x20077facu);
+}
+void PointConstantBuffer(const FrameBlocks& blocks, u64 buffer, u64 block, u32 size) {
+    DescribeConstantBuffer(buffer, block, size);
     NewBufferVersion(blocks, buffer);
 }
 
 u64 LockedFrameAlloc(u64 original, u64 allocator, u64 size, u64 alignment) {
     std::scoped_lock lock{g_frame_alloc_mutex};
     const u64 block = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64)>(original)(allocator, size, alignment);
-    NoteFrameBlock(allocator, block);
+    if (RingAge::on.load(std::memory_order_relaxed)) [[unlikely]] {
+        RingAge::GivenOut(block, size, Rd<u32>(allocator, offsetof(Binding::FrameRing, frame_index)));
+    }
     return block;
 }
 

@@ -39,12 +39,12 @@
 #include "arico/binding/native_hooks.h"
 #include "arico/device/native_memory.h"
 #include "arico/device/hook_calls.h"
-#include "arico/device/long_lived_constants.h"
 #include "arico/binding/game_image.h"
 #include "arico/diag/native_log.h"
 #include "arico/diag/native_invariant.h"
 #include "arico/device/native_image_desc.h"
 #include "arico/device/native_device.h"
+#include "arico/device/constant_places.h"
 #include "arico/device/work_counters.h"
 #include "arico/tracker/native_vkb_stream.h"
 #include "arico/diag/native_debug_server.h"
@@ -341,7 +341,7 @@ void NoteDelete(u64 object) {
     if (object == 0) {
         return;
     }
-    Core::NativeDraw::ForgetLongLived(object);
+    Core::NativeDraw::ForgetConstantPlace(object);
     {
         std::scoped_lock lock{tac_mutex};
         if (const auto it = tac_pending_by_object.find(object); it != tac_pending_by_object.end()) {
