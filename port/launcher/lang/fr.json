@@ -803,15 +803,6 @@
       "name": "Ombres allégées",
       "what": "Supprime la plus proche des quatre couches d'ombre du jeu, comme le jeu le fait lui-même dans certaines zones. Quelques % de FPS en plus sur les CPU anciens et le Steam Deck ; les ombres proches de la caméra deviennent un peu plus douces. Désactivé est comme à la sortie."
     },
-    "menu:feather_count": {
-      "name": "Plumes",
-      "what": "Affiche toutes les plumes de Trico (et les autres fourrures), une sur deux ou une sur trois, à l’image et dans les ombres. Les autres bougent toujours, on ne les voit simplement pas. Pour un circuit graphique intégré au processeur ; Trico paraît moins touffu.",
-      "choices": {
-        "100": "Toutes",
-        "50": "La moitié",
-        "33": "Un tiers"
-      }
-    },
     "menu:fog_detail": {
       "name": "Détail du brouillard",
       "what": "Appliqué après un redémarrage. Finesse du calcul de la lumière et du brouillard sur l’image : les 128 x 72 du jeu ou la moitié des deux. La moitié est destinée à un circuit graphique intégré au processeur ; les rayons de lumière sont plus doux.",
@@ -1278,11 +1269,7 @@
     "%s could not start. Updating the graphics driver may help. Anti-aliasing is now set to FSR 3.1.": "%s n'a pas pu démarrer. Mettre à jour le pilote graphique peut aider. L'anticrénelage est maintenant réglé sur FSR 3.1.",
     "%s stopped working. FSR 3.1 is used until the game is restarted.": "%s a cessé de fonctionner. FSR 3.1 est utilisé jusqu'au redémarrage du jeu.",
     "Shadow timing": "Rythme des ombres",
-    "Feathers": "Plumes",
-    "All (default)": "Toutes (par défaut)",
     "Half": "La moitié",
-    "A third": "Un tiers",
-    "Draws every feather of Trico (and other fur), every second or every third, in the picture and in the shadows. The others still move, they are only not seen. For graphics inside the processor; Trico looks thinner.": "Affiche toutes les plumes de Trico (et les autres fourrures), une sur deux ou une sur trois, à l’image et dans les ombres. Les autres bougent toujours, on ne les voit simplement pas. Pour un circuit graphique intégré au processeur ; Trico paraît moins touffu.",
     "Fog detail": "Détail du brouillard",
     "Full (default)": "Complet (par défaut)",
     "Applies after a restart. How finely light and fog are worked out across the picture: the game's 128 x 72 or half of both. Half is for graphics inside the processor; light shafts get softer.": "Appliqué après un redémarrage. Finesse du calcul de la lumière et du brouillard sur l’image : les 128 x 72 du jeu ou la moitié des deux. La moitié est destinée à un circuit graphique intégré au processeur ; les rayons de lumière sont plus doux.",

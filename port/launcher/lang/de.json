@@ -803,15 +803,6 @@
       "name": "Leichte Schatten",
       "what": "Lässt die nächste der vier Schattenebenen des Spiels weg, wie es das Spiel in manchen Gebieten selbst tut. Ein paar % mehr FPS auf älteren CPUs und dem Steam Deck; Schatten nah an der Kamera werden etwas weicher. Aus ist wie ausgeliefert."
     },
-    "menu:feather_count": {
-      "name": "Federn",
-      "what": "Zeichnet jede Feder von Trico (und anderes Fell), jede zweite oder jede dritte, im Bild und in den Schatten. Die übrigen bewegen sich weiter, man sieht sie nur nicht. Für Grafik im Prozessor; Trico wirkt dünner.",
-      "choices": {
-        "100": "Alle",
-        "50": "Halb",
-        "33": "Ein Drittel"
-      }
-    },
     "menu:fog_detail": {
       "name": "Nebeldetails",
       "what": "Gilt nach einem Neustart. Wie fein Licht und Nebel über das Bild berechnet werden: die 128 x 72 des Spiels oder die Hälfte von beidem. Halb ist für Grafik im Prozessor; Lichtstrahlen werden weicher.",
@@ -1278,11 +1269,7 @@
     "%s could not start. Updating the graphics driver may help. Anti-aliasing is now set to FSR 3.1.": "%s konnte nicht starten. Ein Update des Grafiktreibers kann helfen. Kantenglättung ist jetzt auf FSR 3.1 gestellt.",
     "%s stopped working. FSR 3.1 is used until the game is restarted.": "%s funktioniert nicht mehr. Bis zum Neustart des Spiels wird FSR 3.1 verwendet.",
     "Shadow timing": "Schattentiming",
-    "Feathers": "Federn",
-    "All (default)": "Alle (Standard)",
     "Half": "Halb",
-    "A third": "Ein Drittel",
-    "Draws every feather of Trico (and other fur), every second or every third, in the picture and in the shadows. The others still move, they are only not seen. For graphics inside the processor; Trico looks thinner.": "Zeichnet jede Feder von Trico (und anderes Fell), jede zweite oder jede dritte, im Bild und in den Schatten. Die übrigen bewegen sich weiter, man sieht sie nur nicht. Für Grafik im Prozessor; Trico wirkt dünner.",
     "Fog detail": "Nebeldetails",
     "Full (default)": "Voll (Standard)",
     "Applies after a restart. How finely light and fog are worked out across the picture: the game's 128 x 72 or half of both. Half is for graphics inside the processor; light shafts get softer.": "Gilt nach einem Neustart. Wie fein Licht und Nebel über das Bild berechnet werden: die 128 x 72 des Spiels oder die Hälfte von beidem. Halb ist für Grafik im Prozessor; Lichtstrahlen werden weicher.",

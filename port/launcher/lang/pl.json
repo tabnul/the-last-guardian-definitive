@@ -808,15 +808,6 @@
       "name": "Lekkie cienie",
       "what": "Pomija najbliższą z czterech warstw cieni gry, tak jak gra sama robi w niektórych miejscach. Kilka % więcej FPS na starszych procesorach i Steam Decku; cienie blisko kamery są trochę bardziej miękkie. Wył. to gra jak w dniu premiery."
     },
-    "menu:feather_count": {
-      "name": "Pióra",
-      "what": "Rysuje wszystkie pióra Trico (i inne futro), co drugie lub co trzecie, na obrazie i w cieniach. Pozostałe nadal się poruszają, tylko ich nie widać. Dla grafiki w procesorze; Trico wygląda na rzadziej upierzonego.",
-      "choices": {
-        "100": "Wszystkie",
-        "50": "Połowa",
-        "33": "Jedna trzecia"
-      }
-    },
     "menu:fog_detail": {
       "name": "Szczegółowość mgły",
       "what": "Działa po ponownym uruchomieniu. Jak dokładnie liczone są światło i mgła na obrazie: 128 x 72 jak w grze albo połowa obu. Połowa jest dla grafiki w procesorze; snopy światła stają się łagodniejsze.",
@@ -1289,11 +1280,7 @@
     "%s could not start. Updating the graphics driver may help. Anti-aliasing is now set to FSR 3.1.": "Nie udało się uruchomić %s. Aktualizacja sterownika grafiki może pomóc. Wygładzanie krawędzi ustawiono teraz na FSR 3.1.",
     "%s stopped working. FSR 3.1 is used until the game is restarted.": "%s przestał działać. Do ponownego uruchomienia gry używany jest FSR 3.1.",
     "Shadow timing": "Taktowanie cieni",
-    "Feathers": "Pióra",
-    "All (default)": "Wszystkie (domyślnie)",
     "Half": "Połowa",
-    "A third": "Jedna trzecia",
-    "Draws every feather of Trico (and other fur), every second or every third, in the picture and in the shadows. The others still move, they are only not seen. For graphics inside the processor; Trico looks thinner.": "Rysuje wszystkie pióra Trico (i inne futro), co drugie lub co trzecie, na obrazie i w cieniach. Pozostałe nadal się poruszają, tylko ich nie widać. Dla grafiki w procesorze; Trico wygląda na rzadziej upierzonego.",
     "Fog detail": "Szczegółowość mgły",
     "Full (default)": "Pełna (domyślnie)",
     "Applies after a restart. How finely light and fog are worked out across the picture: the game's 128 x 72 or half of both. Half is for graphics inside the processor; light shafts get softer.": "Działa po ponownym uruchomieniu. Jak dokładnie liczone są światło i mgła na obrazie: 128 x 72 jak w grze albo połowa obu. Połowa jest dla grafiki w procesorze; snopy światła stają się łagodniejsze.",

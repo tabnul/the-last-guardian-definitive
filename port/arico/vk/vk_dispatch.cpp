@@ -482,11 +482,6 @@ Result Run(const Program& program, const DispatchState& state, const DispatchArg
     Work& work = job->dispatch;
     work.pipeline = program.pipeline, work.layout = program.layout, work.hash = program.hash, work.shader = state.compute.shader.value, work.async = program.async;
     work.x = arguments.x, work.y = arguments.y, work.z = arguments.z;
-    if (!indirect && work.x == 1 && work.y == 1 && work.z == 1) {
-        if (const vk::Pipeline fewer = Vkb::Compute::FewerFeathers(state.program.value); fewer) {
-            work.pipeline = fewer;
-        }
-    }
     TlgSettings::LeafAoLive(work.inputs.x_offset, work.inputs.y_offset);
 
     Finder finder{program, state.compute, work.x, indirect ? 0 : u64{work.x} * work.y * work.z, indirect, turn, work};

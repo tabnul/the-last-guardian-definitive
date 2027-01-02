@@ -801,15 +801,6 @@
       "name": "Sombras leves",
       "what": "Deixa de fora a mais próxima das quatro camadas de sombra do jogo, como o próprio jogo faz em algumas áreas. Alguns % a mais de FPS em CPUs antigas e no Steam Deck; as sombras perto da câmera ficam um pouco mais suaves. Desligado é como foi lançado."
     },
-    "menu:feather_count": {
-      "name": "Penas",
-      "what": "Desenha todas as penas do Trico (e outras pelagens), uma a cada duas ou uma a cada três, na imagem e nas sombras. As outras continuam se movendo, só não são vistas. Para gráficos integrados ao processador; o Trico fica mais ralo.",
-      "choices": {
-        "100": "Todas",
-        "50": "Metade",
-        "33": "Um terço"
-      }
-    },
     "menu:fog_detail": {
       "name": "Detalhe da névoa",
       "what": "Vale após reiniciar. Com que finura a luz e a névoa são calculadas na imagem: as 128 x 72 do jogo ou metade de ambas. Metade é para gráficos integrados ao processador; os feixes de luz ficam mais suaves.",
@@ -1272,11 +1263,7 @@
     "%s could not start. Updating the graphics driver may help. Anti-aliasing is now set to FSR 3.1.": "Não foi possível iniciar o %s. Atualizar o driver de vídeo pode ajudar. O antisserrilhamento agora está em FSR 3.1.",
     "%s stopped working. FSR 3.1 is used until the game is restarted.": "O %s parou de funcionar. O FSR 3.1 é usado até o jogo ser reiniciado.",
     "Shadow timing": "Ritmo das sombras",
-    "Feathers": "Penas",
-    "All (default)": "Todas (padrão)",
     "Half": "Metade",
-    "A third": "Um terço",
-    "Draws every feather of Trico (and other fur), every second or every third, in the picture and in the shadows. The others still move, they are only not seen. For graphics inside the processor; Trico looks thinner.": "Desenha todas as penas do Trico (e outras pelagens), uma a cada duas ou uma a cada três, na imagem e nas sombras. As outras continuam se movendo, só não são vistas. Para gráficos integrados ao processador; o Trico fica mais ralo.",
     "Fog detail": "Detalhe da névoa",
     "Full (default)": "Completo (padrão)",
     "Applies after a restart. How finely light and fog are worked out across the picture: the game's 128 x 72 or half of both. Half is for graphics inside the processor; light shafts get softer.": "Vale após reiniciar. Com que finura a luz e a névoa são calculadas na imagem: as 128 x 72 do jogo ou metade de ambas. Metade é para gráficos integrados ao processador; os feixes de luz ficam mais suaves.",

@@ -656,15 +656,6 @@
       "name": "Облегчённые тени",
       "what": "Пропускает ближайший из четырёх слоёв теней игры, как сама игра делает в некоторых местах. На несколько % больше FPS на старых процессорах и Steam Deck; тени возле камеры становятся немного мягче. Выкл. — как в оригинале."
     },
-    "menu:feather_count": {
-      "name": "Перья",
-      "what": "Рисует все перья Трико (и прочий мех), каждое второе или каждое третье, на экране и в тенях. Остальные по-прежнему двигаются, их просто не видно. Для графики, встроенной в процессор; Трико выглядит более редким.",
-      "choices": {
-        "100": "Все",
-        "50": "Половина",
-        "33": "Треть"
-      }
-    },
     "menu:fog_detail": {
       "name": "Детализация тумана",
       "what": "Действует после перезапуска. Насколько подробно рассчитываются свет и туман на экране: 128 x 72, как в игре, или половина по обеим сторонам. Половина — для графики, встроенной в процессор; лучи света становятся мягче.",
@@ -1285,11 +1276,7 @@
     "The tattoos on the boy's skin fade as the story goes on. None hides them, Full keeps them as they are at the start, Full and glowing adds the glow they get at times in the story, Faded shows them at their thinnest. Only his skin changes, his clothes stay as they are. These are the game's own tattoos, and your save keeps its own level. Stays on through new stages and loading a save, and is kept for the next start.": "Татуировки на коже мальчика бледнеют по ходу истории. «Нет» скрывает их, «Полностью» показывает их как в начале, «Полностью и светятся» добавляет свечение, которое иногда появляется в истории, «Бледные» показывает их самыми тонкими. Меняется только его кожа, одежда остаётся прежней. Это собственные татуировки игры, а сохранение хранит свой уровень. Сохраняется в новых этапах и при загрузке сохранения, а также запоминается до следующего запуска.",
     "Faded": "Бледные",
     "Shadow timing": "Тайминг теней",
-    "Feathers": "Перья",
-    "All (default)": "Все (по умолчанию)",
     "Half": "Половина",
-    "A third": "Треть",
-    "Draws every feather of Trico (and other fur), every second or every third, in the picture and in the shadows. The others still move, they are only not seen. For graphics inside the processor; Trico looks thinner.": "Рисует все перья Трико (и прочий мех), каждое второе или каждое третье, на экране и в тенях. Остальные по-прежнему двигаются, их просто не видно. Для графики, встроенной в процессор; Трико выглядит более редким.",
     "Fog detail": "Детализация тумана",
     "Full (default)": "Полная (по умолчанию)",
     "Applies after a restart. How finely light and fog are worked out across the picture: the game's 128 x 72 or half of both. Half is for graphics inside the processor; light shafts get softer.": "Действует после перезапуска. Насколько подробно рассчитываются свет и туман на экране: 128 x 72, как в игре, или половина по обеим сторонам. Половина — для графики, встроенной в процессор; лучи света становятся мягче.",

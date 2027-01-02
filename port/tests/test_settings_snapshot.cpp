@@ -72,7 +72,7 @@ const char* const Keys[] = {
     "restart_unconfirmed", "fsr4_auto_exposure", "fsr4_invert_jitter",
     "mouse_enabled", "mouse_invert_y", "mouse_sensitivity", "not_a_key",
     "mouse_smoothing" /* removed (issue #136): old files keep it, Load ignores it */,
-    "trico_feathers", "boy_wind", "tree_wind", "wind_reset", "shadow_distance", "grass_smooth", "wind_skip", "slow_motion" /* removed: old files keep them, Load ignores them */};
+    "trico_feathers", "boy_wind", "tree_wind", "wind_reset", "shadow_distance", "grass_smooth", "wind_skip", "slow_motion", "feather_count" /* removed: old files keep them, Load ignores them */};
 
 const char* const ConfigPath = "settings-snapshot-test.ini";
 

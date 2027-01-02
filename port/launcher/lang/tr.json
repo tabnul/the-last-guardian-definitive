@@ -808,15 +808,6 @@
       "name": "Hafif gölgeler",
       "what": "Oyunun dört gölge katmanından kameraya en yakın olanı çıkarır; oyun bazı bölgelerde bunu zaten kendisi yapar. Eski CPU'larda ve Steam Deck'te birkaç % daha fazla FPS; kameraya yakın gölgeler biraz yumuşar. Kapalı, oyunun çıktığı hâlidir."
     },
-    "menu:feather_count": {
-      "name": "Tüyler",
-      "what": "Trico'nun tüylerinin (ve diğer postların) tümünü, ikide birini veya üçte birini görüntüde ve gölgelerde çizer. Diğerleri hareket etmeye devam eder, yalnızca görünmez. İşlemciye tümleşik grafikler içindir; Trico daha seyrek görünür.",
-      "choices": {
-        "100": "Tümü",
-        "50": "Yarısı",
-        "33": "Üçte biri"
-      }
-    },
     "menu:fog_detail": {
       "name": "Sis ayrıntısı",
       "what": "Yeniden başlattıktan sonra geçerli olur. Işık ve sisin görüntü üzerinde ne kadar ince hesaplandığı: oyunun 128 x 72 değeri veya ikisinin de yarısı. Yarısı, işlemciye tümleşik grafikler içindir; ışık huzmeleri yumuşar.",
@@ -1289,11 +1280,7 @@
     "%s could not start. Updating the graphics driver may help. Anti-aliasing is now set to FSR 3.1.": "%s başlatılamadı. Ekran kartı sürücüsünü güncellemek yardımcı olabilir. Kenar yumuşatma artık FSR 3.1 olarak ayarlandı.",
     "%s stopped working. FSR 3.1 is used until the game is restarted.": "%s çalışmayı durdurdu. Oyun yeniden başlatılana kadar FSR 3.1 kullanılıyor.",
     "Shadow timing": "Gölge zamanlaması",
-    "Feathers": "Tüyler",
-    "All (default)": "Tümü (varsayılan)",
     "Half": "Yarısı",
-    "A third": "Üçte biri",
-    "Draws every feather of Trico (and other fur), every second or every third, in the picture and in the shadows. The others still move, they are only not seen. For graphics inside the processor; Trico looks thinner.": "Trico'nun tüylerinin (ve diğer postların) tümünü, ikide birini veya üçte birini görüntüde ve gölgelerde çizer. Diğerleri hareket etmeye devam eder, yalnızca görünmez. İşlemciye tümleşik grafikler içindir; Trico daha seyrek görünür.",
     "Fog detail": "Sis ayrıntısı",
     "Full (default)": "Tam (varsayılan)",
     "Applies after a restart. How finely light and fog are worked out across the picture: the game's 128 x 72 or half of both. Half is for graphics inside the processor; light shafts get softer.": "Yeniden başlattıktan sonra geçerli olur. Işık ve sisin görüntü üzerinde ne kadar ince hesaplandığı: oyunun 128 x 72 değeri veya ikisinin de yarısı. Yarısı, işlemciye tümleşik grafikler içindir; ışık huzmeleri yumuşar.",

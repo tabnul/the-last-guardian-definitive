@@ -43,10 +43,6 @@ void NoteTimed(u64 shader, u64 hash, u32 stamp, u32 x, u32 y, u32 z, bool indire
 /// takes it. For stages without an image with a dynamic mip index (that one needs the dispatch's user data). False: it could not be made
 bool Warm(const Core::Program::StageInfo& info, std::vector<u32> spv);
 
-/// The player's setting for fewer feathers (feather_count): the culling program that visits only every second or third one, always the same ones, in the game's own order (it runs as the
-/// one group the game asks for). Null: this program is not the culling one, or all feathers are drawn.
-[[nodiscard]] vk::Pipeline FewerFeathers(u64 program);
-
 /// What was noted of the constants of a particle dispatch the game makes now (nothing: another program)
 [[nodiscard]] Core::Device::ParticleConstants::Given NotedFor(const Core::Device::Dispatches::Program& program, const Core::Device::StageBindings& stage);
 

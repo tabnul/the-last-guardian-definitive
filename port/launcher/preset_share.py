@@ -45,9 +45,10 @@ CLASSIC_ITEMS = frozenset((
     'TLG_READBACK_LINEAR', 'TLG_STALE_READBACK', 'TLG_GC_BATCH_DOWNLOAD', 'TLG_ASYNC_FENCES'))
 # Settings that are gone (the three wind strengths: the wind moves as on the PS4 at every frame rate;
 # the shadow distance: under 100% shadows only appeared close in front of the camera;
-# the grass animation: grass always moves every frame).
+# the grass animation: grass always moves every frame;
+# the feather count: the game sets Trico's feathers itself, chapter by chapter).
 # Older preset files still carry them: they are skipped without a warning.
-REMOVED_KEYS = frozenset(('boy_wind', 'tree_wind', 'trico_feathers', 'shadow_distance', 'grass_smooth'))
+REMOVED_KEYS = frozenset(('boy_wind', 'tree_wind', 'trico_feathers', 'shadow_distance', 'grass_smooth', 'feather_count'))
 SETTING_DEFAULTS = {'show_fps': False, **gfxlogic.SETTING_DEFAULTS}
 
 # ------------------------------------------------------------------ in-game graphics presets
@@ -58,7 +59,7 @@ GAME_RECOMMENDED = {'dlaa': '1', 'smaa': '0', 'sharpen': '1', 'sharpness': '1.75
                     'shadow_scale': '1', 'fov': '70', 'bloom': '100', 'dof': '100',
                     'motion_blur': '100', 'vignette_add': '0', 'ssao': '100', 'ssr': '100',
                     'game_sharpen': '100', 'fog_distance': '100', 'haze_fringe': '0',
-                    'shadow_lite': '0', 'shadow_stagger': '0', 'feather_count': '100', 'fog_detail': '100',
+                    'shadow_lite': '0', 'shadow_stagger': '0', 'fog_detail': '100',
                     'color_adjust': '1', 'color_brightness': '0.00', 'color_contrast': '1.00',
                     'color_saturation': '1.00', 'color_gamma': '1.00', 'lod_bias': '-4', 'aniso': '16',
                     'texture_pack': 'off'}
