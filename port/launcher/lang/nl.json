@@ -682,14 +682,6 @@
         "0": "Onbeperkt"
       }
     },
-    "menu:slow_motion": {
-      "name": "Fix voor bevriezen bij slow motion (60 FPS / onbegrensd)",
-      "what": "Twee momenten in het spel spelen in slow motion: de sprong naar Trico's staart (s06_FallingBridge) en de instortende brug (s10_Pit). Ze draaien op jouw beeldsnelheid, zonder terug te vallen naar 30 FPS. Of sla de slow motion over.",
-      "choices": {
-        "0": "Slow motion behouden (aangeraden)",
-        "1": "Slow motion overslaan"
-      }
-    },
     "menu:trico_drool": {
       "name": "Trico's kwijl",
       "what": "Een functie die de ontwikkelaars bouwden en vlak voor de release uitzetten: Trico kwijlt. Altijd: er hangt de hele tijd een sliert kwijl aan zijn snavel. Zoals de ontwikkelaars het bedoelden: het groeit langzaam terwijl Trico iets ruikt wat hij wil, een kar met geurpotten (s04_FirstAntenna en s10_Pit), en verdwijnt als hij zijn interesse verliest (het geurflesje van de jongen is geschrapt, dus de karren zijn de enige trigger). Blijft aan bij sprongen, nieuwe stages en extra Trico's, en wordt bewaard voor de volgende start.",
@@ -1024,10 +1016,6 @@
     "1 (lowest latency)": "1 (laagste latency)",
     "Frames queued": "Frames in de wachtrij",
     "More frames queued: steadier FPS, slower response to input.": "Meer frames in de wachtrij: stabielere FPS, tragere reactie op invoer.",
-    "Keep the slow motion (advised)": "Slow motion behouden (aangeraden)",
-    "Skip the slow motion": "Slow motion overslaan",
-    "Slow-motion freeze fix (60 FPS / unlocked)": "Fix voor bevriezen bij slow motion (60 FPS / onbegrensd)",
-    "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). Applies when the scene starts.": "Twee momenten spelen in slow motion: de sprong naar Trico's staart (s06_FallingBridge) en de instortende brug (s10_Pit). Geldt zodra de scène begint.",
     "Show overlay (F10)": "Overlay tonen (F10)",
     "The performance overlay in a corner of the screen.": "De prestatie-overlay in een hoek van het scherm.",
     "What to show": "Wat tonen",

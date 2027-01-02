@@ -1315,14 +1315,6 @@ void PerformanceTab() {
         static const char* const queued_labels[] = {TR("1 (lowest latency)"), "2", TR("Unlimited")};
         ChoiceRow(TR("Frames queued"), s.frames_queued, queued_labels, G::FramesQueued.data(),
                   int(G::FramesQueued.size()), TR("More frames queued: steadier FPS, slower response to input."), d.frames_queued);
-        static const char* const slow_labels[] = {TR("Keep the slow motion (advised)"),
-                                                  TR("Skip the slow motion")};
-        static const int slow_values[] = {0, 1};
-        ChoiceRow(TR("Slow-motion freeze fix (60 FPS / unlocked)"),
-                  s.slow_motion, slow_labels, slow_values, 2,
-                  TR("Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the "
-                     "collapsing bridge (s10_Pit). Applies when the scene starts."),
-                  d.slow_motion);
         // The shader store on disk, its pre-build from the shader list and the import of recorded shader
         // recipes (arico/vk/native_vkb_shader_prebuild.h).
         CheckRow(TR("Build shaders ahead"), s.shader_prebuild,

@@ -1768,9 +1768,7 @@ static void install_height_pull_fix(Segment *segments, uint64_t count) {
  * When the exact step cannot be installed: whole units, the dropped rest carried into the next frame (the world then
  * moves 0 or 1 unit on frames shorter than a unit: slow motion at a high frame rate stalled and
  * launched the boy). */
-/* Set while the slow-motion 30 FPS cap runs (tlg_lua.cpp): the game's own step, no carry. */
-extern volatile unsigned char tlg_slowmo_game_step;
-extern volatile unsigned char tlg_physics_exact;   /* tlg_lua.cpp: the tail catch runs uncapped with it */
+extern volatile unsigned char tlg_physics_exact;   /* tlg_lua.cpp; native_game_time.cpp takes the real frame time in slow motion with it */
 static float *physics_unit_cells;      /* [0] seconds per unit, [1] units per second; NULL = no exact step */
 static void physics_unit_length(float units) {
     if (!physics_unit_cells) return;
@@ -1789,12 +1787,6 @@ static ABI int32_t physics_units(float scaled, const void *world) {   /* scaled 
     int i = 0;
     while (i < 4 && slot[i].world != world) i++;
     if (i == 4) { i = (int)(next++ & 3); slot[i].world = world; slot[i].carry = 0.0f; }
-    if (tlg_slowmo_game_step) {
-        static int said;
-        if (!said++) printf("Physics step: no carry during the slow-motion cap (%d units this frame)\n", without);
-        slot[i].carry = 0.0f;
-        return without;
-    }
     if (physics_unit_cells) {
         if (fabsf(x - floorf(x + 0.5f)) < 0.01f) return without;  /* the game's own whole units */
         const int32_t subs = x < 1.5f ? 1 : (int32_t)floorf(x + 0.5f);   /* as many sub-steps as whole units */

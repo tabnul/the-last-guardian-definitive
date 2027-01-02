@@ -64,7 +64,7 @@ const char* const Keys[] = {
     "fog_distance", "haze_fringe", "shadow_lite", "fov", "lod_bias", "texture_pack",
     "aniso", "smaa", "color_adjust", "color_brightness", "color_contrast",
     "color_saturation", "color_gamma", "frames_queued", "frame_generation", "nvidia_reflex", "nvidia_reflex_supported",
-    "slow_motion", "trico_fur", "trico_drool", "trico_helmet", "boy_tattoos",
+    "trico_fur", "trico_drool", "trico_helmet", "boy_tattoos",
     "button_icons", "hide_hints", "trophy_popup", "trico_favourites", "trico_bar_group", "mod_treasures",
     "mod_horns", "mod_foxtail", "mod_mischief", "trust_meter", "mod_plays", "mod_throw_up", "mod_hints",
     "leaf_ao", "shader_prebuild",
@@ -72,7 +72,7 @@ const char* const Keys[] = {
     "restart_unconfirmed", "fsr4_auto_exposure", "fsr4_invert_jitter",
     "mouse_enabled", "mouse_invert_y", "mouse_sensitivity", "not_a_key",
     "mouse_smoothing" /* removed (issue #136): old files keep it, Load ignores it */,
-    "trico_feathers", "boy_wind", "tree_wind", "wind_reset", "shadow_distance", "grass_smooth", "wind_skip", "feather_count" /* removed: old files keep them, Load ignores them */};
+    "trico_feathers", "boy_wind", "tree_wind", "wind_reset", "shadow_distance", "grass_smooth", "wind_skip", "slow_motion", "feather_count" /* removed: old files keep them, Load ignores them */};
 
 const char* const ConfigPath = "settings-snapshot-test.ini";
 

@@ -42,11 +42,8 @@
 #include "arico/diag/native_timeline.h"
 #include "arico/binding/native_guest.h"
 
-// app/tlg_lua.cpp: set while a game fix's slow-motion 30 FPS cap runs; the continuous step below then gives way to the game's own step.
-extern "C" volatile unsigned char tlg_slowmo_game_step;
-// app/tlg_lua.cpp: the physics world moves by the exact frame time (set by src/probe.c); the step hook below has run (the slow-motion fix then needs no cap).
+// app/tlg_lua.cpp: the physics world moves by the exact frame time (set by src/probe.c).
 extern "C" volatile unsigned char tlg_physics_exact;
-extern "C" volatile unsigned char tlg_step_hook_live;
 
 namespace Core::NativeGameTime {
 using namespace Core::Binding;
@@ -122,7 +119,7 @@ float TargetFrameTime() {
     }();
     return t;
 }
-std::atomic<u64> c_continuous{0}, c_auto_raw_frames{0}, c_auto_switches{0}, c_slowmo_game_step{0}, c_slowed{0}, c_attach_pull{0};
+std::atomic<u64> c_continuous{0}, c_auto_raw_frames{0}, c_auto_switches{0}, c_slowed{0}, c_attach_pull{0};
 bool auto_raw = false; // (the game's main thread only)
 /// The game's own step is cut to whole 1/360 s: in slow motion above 30 FPS that is under a unit a frame and the boy cannot jump (60) or move (120). While the game is
 /// slowed (the clock's two time scales, + 0x1b0 and + 0x1b8, which the game's frame time function multiplies into the step; 0.10 and 0.15 are the game's own slow motions, far below is the
@@ -140,13 +137,6 @@ bool Slowed(const GuestHooks::MidContext* context) {
     return tlg_physics_exact != 0 && TargetFrameTime() < 1.0f / 45.0f && step > 0.0f && speed > 0.05f && speed < 0.9f;
 }
 u64 PS4_SYSV_ABI ContinuousStep(GuestHooks::MidContext* context) {
-    tlg_step_hook_live = 1;
-    if (tlg_slowmo_game_step != 0) {
-        if (c_slowmo_game_step.fetch_add(1, std::memory_order_relaxed) == 0) {
-            std::printf("Game step: the game's own step during the slow-motion cap\n");
-        }
-        return 0; // the game's own step while the slow-motion cap runs: the same whole 1/360 s units for every reader
-    }
     const bool slowed = Slowed(context);
     if (slowed && Mode() != StepMode::Raw) {
         if (c_slowed.fetch_add(1, std::memory_order_relaxed) == 0) {
@@ -603,8 +593,7 @@ void Report() {
                                        {"factor_max", f(max_factor_bits.load())},
                                        {"unreadable_or_implausible_frame_time", fallbacks.load()},
                                        {"continuous_step", {{"on", ContinuousStepOn()}, {"auto", Mode() == StepMode::Auto}, {"frames", c_continuous.load()},
-                                                            {"auto_raw_frames", c_auto_raw_frames.load()}, {"auto_switches", c_auto_switches.load()},
-                                                            {"slowmo_game_step_frames", c_slowmo_game_step.load()}, {"slowmo_keeps_game_step", true}}},
+                                                            {"auto_raw_frames", c_auto_raw_frames.load()}, {"auto_switches", c_auto_switches.load()}}},
                                        {"attach_pulls_spread", c_attach_pull.load()},
                                        {"frame_counts", {{"on", FrameCountsOn()}, {"foot_pin_calls", c_pin_calls.load()}, {"foot_pin_frames_restored", c_pin_restored.load()},
                                                          {"foot_pin_frames_taken", c_pin_frames.load()}, {"foot_pin_frames_game_would_take", c_pin_game_frames.load()},

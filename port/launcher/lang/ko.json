@@ -682,14 +682,6 @@
         "0": "제한 없음"
       }
     },
-    "menu:slow_motion": {
-      "name": "슬로 모션 멈춤 수정(60 FPS / 제한 없음)",
-      "what": "게임의 두 장면은 슬로 모션으로 진행됩니다: 트리코의 꼬리로 점프하는 장면(s06_FallingBridge)과 무너지는 다리(s10_Pit). 30 FPS로 낮추지 않고 사용 중인 프레임 속도로 실행됩니다. 슬로 모션을 건너뛸 수도 있습니다.",
-      "choices": {
-        "0": "슬로 모션 유지(권장)",
-        "1": "슬로 모션 건너뛰기"
-      }
-    },
     "menu:trico_drool": {
       "name": "트리코의 침",
       "what": "개발자들이 만들었다가 출시 직전에 꺼 버린 기능입니다: 트리코가 침을 흘립니다. 항상: 부리에서 침이 늘 늘어져 있습니다. 개발자 의도대로: 트리코가 원하는 냄새(냄새 항아리 수레, s04_FirstAntenna와 s10_Pit)를 맡는 동안 서서히 길어지고, 흥미를 잃으면 사라집니다(소년의 냄새 병은 삭제되어 수레만이 유일한 계기입니다). 점프, 새 스테이지, 추가 트리코에도 유지되며 다음 시작 때도 저장됩니다.",
@@ -1024,10 +1016,6 @@
     "1 (lowest latency)": "1(최저 지연)",
     "Frames queued": "대기 프레임 수",
     "More frames queued: steadier FPS, slower response to input.": "대기 프레임이 많을수록 FPS는 안정되지만 입력 반응이 느려집니다.",
-    "Keep the slow motion (advised)": "슬로 모션 유지(권장)",
-    "Skip the slow motion": "슬로 모션 건너뛰기",
-    "Slow-motion freeze fix (60 FPS / unlocked)": "슬로 모션 멈춤 수정(60 FPS / 제한 없음)",
-    "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). Applies when the scene starts.": "두 장면은 슬로 모션으로 진행됩니다: 트리코의 꼬리로 점프하는 장면(s06_FallingBridge)과 무너지는 다리(s10_Pit). 장면이 시작될 때 적용됩니다.",
     "Show overlay (F10)": "오버레이 표시(F10)",
     "The performance overlay in a corner of the screen.": "화면 구석의 성능 오버레이입니다.",
     "What to show": "표시 항목",

@@ -677,14 +677,6 @@
         "0": "無制限"
       }
     },
-    "menu:slow_motion": {
-      "name": "スローモーションのフリーズ修正（60 FPS / 上限なし）",
-      "what": "ゲーム中の2つの場面はスローモーションになります：トリコの尻尾へのジャンプ（s06_FallingBridge）と崩れる橋（s10_Pit）。30 FPSに落とさず、お使いのフレームレートのまま動きます。スローモーションをスキップすることもできます。",
-      "choices": {
-        "0": "スローモーションを残す（推奨）",
-        "1": "スローモーションをスキップ"
-      }
-    },
     "menu:trico_drool": {
       "name": "トリコのよだれ",
       "what": "開発者が作り、発売直前にオフにした機能：トリコがよだれを垂らします。「常に」：くちばしからずっとよだれが垂れ下がります。「開発者の構想どおり」：トリコが欲しいもの（においつぼの台車、s04_FirstAntenna と s10_Pit）のにおいを嗅いでいる間にゆっくり伸び、興味を失うと消えていきます（少年のにおいびんはカットされたため、台車が唯一のきっかけです）。ジャンプ、新しいステージ、追加のトリコでも維持され、次回起動時にも引き継がれます。",
@@ -1015,10 +1007,6 @@
     "1 (lowest latency)": "1（最小遅延）",
     "Frames queued": "フレームキュー",
     "More frames queued: steadier FPS, slower response to input.": "キューのフレームが多いほどFPSは安定しますが、入力への反応が遅くなります。",
-    "Keep the slow motion (advised)": "スローモーションを残す（推奨）",
-    "Skip the slow motion": "スローモーションをスキップ",
-    "Slow-motion freeze fix (60 FPS / unlocked)": "スローモーションのフリーズ修正（60 FPS / 上限なし）",
-    "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). Applies when the scene starts.": "2つの場面はスローモーションになります：トリコの尻尾へのジャンプ（s06_FallingBridge）と崩れる橋（s10_Pit）。場面の開始時に適用されます。",
     "Show overlay (F10)": "オーバーレイを表示（F10）",
     "The performance overlay in a corner of the screen.": "画面の隅に表示するパフォーマンスオーバーレイです。",
     "What to show": "表示する項目",

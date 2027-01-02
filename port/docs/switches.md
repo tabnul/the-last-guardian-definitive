@@ -196,7 +196,6 @@ Most of these override a tlg.ini key for one launch; the in-game menu and the la
 | `TLG_SHADOW_LITE` | number 0..400, meant 0/1 (0) | player | Overrides tlg.ini `shadow_lite`: 1 leaves out the closest of four sun shadow layers. |
 | `TLG_SHADOW_STAGGER` | `0` \| `1` (tlg.ini `shadow_stagger`, default 0) | player | Overrides tlg.ini `shadow_stagger` (menu "Shadow timing"): redraws the far sun shadow maps less often (nearest every frame, next every 2nd, far ones every 3rd). The Steam Deck entries turn it on. |
 | `TLG_SHOW_FPS` | 0/1 (0) | player | Overrides tlg.ini `show_fps`: performance overlay (F10 toggles). |
-| `TLG_SLOW_MOTION` | 0 = cap at 30 FPS, 1 = skip (tlg.ini `slow_motion`, default 0) | test | How slow-motion scenes are handled; wins over the tlg.ini value. |
 | `TLG_SMAA` | 0/1 (0) | player | Overrides tlg.ini `smaa`: SMAA 1x on the final picture, HUD included. |
 | `TLG_START_POINT` | `<stage>:<area>` (unset = normal start) | test | Warps to this point a second after the title screen. Launcher "Start at..." and benchmark set it. |
 | `TLG_TEXPACK_DIR` | folder path (`texpack`) | player | Root folder of the texture pack. Launcher sets it. |

@@ -700,14 +700,6 @@
         "0": "Без ограничения"
       }
     },
-    "menu:slow_motion": {
-      "name": "Исправление зависания в замедлении (60 FPS / без ограничения)",
-      "what": "Два момента игры идут в замедлении: прыжок на хвост Трико (s06_FallingBridge) и обрушение моста (s10_Pit). Они идут с вашей частотой кадров, без падения до 30 FPS. Или пропускать замедление.",
-      "choices": {
-        "0": "Сохранять замедление (рекомендуется)",
-        "1": "Пропускать замедление"
-      }
-    },
     "menu:trico_drool": {
       "name": "Слюна Трико",
       "what": "Функция, которую разработчики сделали и отключили перед самым релизом: у Трико течёт слюна. «Всегда»: нитка слюны всё время свисает с его клюва. «Как задумали разработчики»: она медленно растёт, пока Трико чует то, чего хочет, — тележку с горшком запаха (s04_FirstAntenna и s10_Pit), и исчезает, когда он теряет интерес (бутылочку с запахом у мальчика вырезали, так что тележки — единственный повод). Сохраняется при прыжках, новых этапах и дополнительных Трико и запоминается до следующего запуска.",
@@ -1027,10 +1019,6 @@
     "1 (lowest latency)": "1 (минимальная задержка)",
     "Frames queued": "Кадров в очереди",
     "More frames queued: steadier FPS, slower response to input.": "Больше кадров в очереди: стабильнее FPS, медленнее отклик на ввод.",
-    "Keep the slow motion (advised)": "Сохранять замедление (рекомендуется)",
-    "Skip the slow motion": "Пропускать замедление",
-    "Slow-motion freeze fix (60 FPS / unlocked)": "Исправление зависания в замедлении (60 FPS / без ограничения)",
-    "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). Applies when the scene starts.": "Два момента идут в замедлении: прыжок на хвост Трико (s06_FallingBridge) и обрушение моста (s10_Pit). Применяется при начале сцены.",
     "Build shaders ahead": "Заранее собирать шейдеры",
     "At start, builds the shaders of the shader list that comes with the port in the background, so places you see for the first time stutter less. The first start after an update or after clearing the shader cache takes longer: loading a stage waits until the build is done. The list holds only build recipes, no game code. Applies at the next start. On by default.": "При запуске в фоне собирает шейдеры из списка, поставляемого с портом, чтобы места, которые вы видите впервые, меньше подтормаживали. Первый запуск после обновления или очистки кэша шейдеров длится дольше: загрузка этапа ждёт окончания сборки. Список содержит только рецепты сборки, без кода игры. Применяется при следующем запуске. По умолчанию включено.",
     "Show overlay (F10)": "Показывать оверлей (F10)",

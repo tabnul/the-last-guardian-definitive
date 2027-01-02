@@ -682,14 +682,6 @@
         "0": "Sınırsız"
       }
     },
-    "menu:slow_motion": {
-      "name": "Ağır çekim donma düzeltmesi (60 FPS / sınırsız)",
-      "what": "Oyunun iki anı ağır çekimde oynar: Trico'nun kuyruğuna atlayış (s06_FallingBridge) ve çöken köprü (s10_Pit). 30 FPS'ye düşmeden kendi kare hızınızda çalışırlar. İsterseniz ağır çekimi atlayın.",
-      "choices": {
-        "0": "Ağır çekimi koru (önerilir)",
-        "1": "Ağır çekimi atla"
-      }
-    },
     "menu:trico_drool": {
       "name": "Trico'nun salyası",
       "what": "Geliştiricilerin yapıp çıkıştan hemen önce kapattığı bir özellik: Trico salya akıtır. Her zaman: gagasından sürekli bir salya ipi sarkar. Geliştiricilerin planladığı gibi: Trico istediği bir şeyin kokusunu alırken, yani bir koku kabı arabası (s04_FirstAntenna ve s10_Pit), yavaşça uzar ve ilgisini kaybedince kaybolur (çocuğun koku şişesi oyundan çıkarıldı, bu yüzden tek tetikleyici arabalardır). Atlayışlar, yeni bölümler ve ek Tricolar boyunca açık kalır ve bir sonraki açılış için saklanır.",
@@ -1024,10 +1016,6 @@
     "1 (lowest latency)": "1 (en düşük gecikme)",
     "Frames queued": "Sıradaki kareler",
     "More frames queued: steadier FPS, slower response to input.": "Sırada daha fazla kare: daha kararlı FPS, girişe daha yavaş tepki.",
-    "Keep the slow motion (advised)": "Ağır çekimi koru (önerilir)",
-    "Skip the slow motion": "Ağır çekimi atla",
-    "Slow-motion freeze fix (60 FPS / unlocked)": "Ağır çekim donma düzeltmesi (60 FPS / sınırsız)",
-    "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). Applies when the scene starts.": "İki an ağır çekimde oynar: Trico'nun kuyruğuna atlayış (s06_FallingBridge) ve çöken köprü (s10_Pit). Sahne başladığında uygulanır.",
     "Show overlay (F10)": "Göstergeyi göster (F10)",
     "The performance overlay in a corner of the screen.": "Ekranın bir köşesindeki performans göstergesi.",
     "What to show": "Gösterilecekler",

@@ -677,14 +677,6 @@
         "0": "Sin límite"
       }
     },
-    "menu:slow_motion": {
-      "name": "Arreglo del bloqueo en cámara lenta (60 FPS / desbloqueado)",
-      "what": "Dos momentos del juego se ven a cámara lenta: el salto a la cola de Trico (s06_FallingBridge) y el puente que se derrumba (s10_Pit). Van a tu frecuencia de imagen, sin bajar a 30 FPS. O salta la cámara lenta.",
-      "choices": {
-        "0": "Mantener la cámara lenta (aconsejado)",
-        "1": "Saltar la cámara lenta"
-      }
-    },
     "menu:trico_drool": {
       "name": "Babas de Trico",
       "what": "Una función que los desarrolladores crearon y luego desactivaron justo antes del lanzamiento: Trico babea. Siempre: un hilo de baba cuelga de su pico todo el tiempo. Como lo planearon los desarrolladores: crece poco a poco mientras Trico huele algo que quiere, un carro con vasija de olor (s04_FirstAntenna y s10_Pit), y desaparece cuando pierde el interés (el frasco de olor del niño se eliminó, así que los carros son lo único que lo activa). Se mantiene tras saltos, nuevas fases y Tricos extra, y se conserva para el próximo inicio.",
@@ -1015,10 +1007,6 @@
     "1 (lowest latency)": "1 (mínima latencia)",
     "Frames queued": "Fotogramas en cola",
     "More frames queued: steadier FPS, slower response to input.": "Más fotogramas en cola: FPS más estables, respuesta más lenta a la entrada.",
-    "Keep the slow motion (advised)": "Mantener la cámara lenta (aconsejado)",
-    "Skip the slow motion": "Saltar la cámara lenta",
-    "Slow-motion freeze fix (60 FPS / unlocked)": "Arreglo del bloqueo en cámara lenta (60 FPS / desbloqueado)",
-    "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). Applies when the scene starts.": "Dos momentos se ven a cámara lenta: el salto a la cola de Trico (s06_FallingBridge) y el puente que se derrumba (s10_Pit). Se aplica al empezar la escena.",
     "Show overlay (F10)": "Mostrar superposición (F10)",
     "The performance overlay in a corner of the screen.": "La superposición de rendimiento en una esquina de la pantalla.",
     "What to show": "Qué mostrar",
