@@ -1147,10 +1147,6 @@ void ImageTab() {
         static const int stagger_values[] = {0, 1};
         ChoiceRow(TR("Shadow timing"), s.shadow_stagger, stagger_labels, stagger_values, 2,
                   TR("Redraws the far shadow maps less often: the nearest every frame, the next every 2nd frame, the far ones every 3rd. A few FPS more on the Steam Deck; far shadows can trail moving objects by a frame. Every frame is as shipped."), d.shadow_stagger, 0);
-        static const char* const feather_labels[] = {TR("All (default)"), TR("Half"), TR("A third")};
-        static const int feather_values[] = {100, 50, 33};
-        ChoiceRow(TR("Feathers"), s.feather_count, feather_labels, feather_values, 3,
-                  TR("Draws every feather of Trico (and other fur), every second or every third, in the picture and in the shadows. The others still move, they are only not seen. For graphics inside the processor; Trico looks thinner."), d.feather_count, 100);
         static const char* const fog_labels[] = {TR("Full (default)"), TR("Half")};
         static const int fog_values[] = {100, 50};
         ChoiceRow(TR("Fog detail"), s.fog_detail, fog_labels, fog_values, 2,

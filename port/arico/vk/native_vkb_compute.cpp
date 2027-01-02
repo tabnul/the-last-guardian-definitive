@@ -19,7 +19,6 @@
 #include "arico/vk/vk_common.h"
 
 #include <algorithm>
-#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -37,7 +36,6 @@
 #include <nlohmann/json.hpp>
 
 #include "base/log.h"
-#include "platform/settings/tlg_settings.h"
 #include "arico/device/guest_memory.h"
 #include "arico/device/shader_inputs.h"
 #include "arico/device/native_desc.h"
@@ -88,9 +86,6 @@ struct Variant {
     bool ok{};
     const Core::Program::RateRules::Program* rate{}; ///< set for a feather or grass program whose module has the corrections for frame rates above 30
     std::vector<Core::Program::WriteWindow::Window> windows; ///< per buffer binding, the range one dispatch can write
-    std::vector<u32> plain;                  ///< the culling loop's module as it was translated, for FewerFeathers
-    std::array<vk::Pipeline, 2> every{};     ///< the same program for every 2nd and every 3rd item (made when first asked for)
-    std::array<bool, 2> every_tried{};
     std::unique_ptr<Core::Device::Dispatches::Program> handed; ///< the same for the draw path (ProgramOf; none until it first asks)
 };
 
@@ -100,140 +95,6 @@ bool WriteWindowsOn() {
     return on;
 }
 std::atomic<u64> c_window_narrowed{0}, c_window_whole{0}, c_window_empty{0};
-
-/// The program that picks which feathers and plants are drawn: one group of 64 threads walks the list ("i = global id; i += workgroup size"). It runs as the game wrote it. Split over
-/// many groups it is a little cheaper, but the picked list comes out in another order every time, and where feathers lie at the same depth the last one drawn wins: they flickered.
-constexpr u64 ListCullShader = 0xa3c4525b;
-
-/// The SPIR-V patch of the setting feather_count: exactly one loop counter `phi = OpIAdd(phi, local size x)` that starts at `workgroup id x * local size x + ...` (our recompiler's
-/// global thread id): start and step become `every` times as large, so the loop visits only every second, third ... item, always the same ones. Anything else leaves the module as it is (false).
-bool VisitEvery(std::vector<u32>& spv, u32 every) {
-    constexpr u32 OpEntryPoint = 15, OpExecutionMode = 16, OpConstant = 43, OpFunction = 54, OpLoad = 61, OpDecorate = 71, OpCompositeExtract = 81, OpIAdd = 128, OpIMul = 132,
-                  OpPhi = 245;
-    constexpr u32 DecorationBuiltIn = 11, WorkgroupId = 26;
-    if (spv.size() < 5 || spv[0] != 0x07230203u) {
-        return false;
-    }
-    struct Ins {
-        size_t at;
-        u32 op, wc;
-    };
-    std::vector<Ins> ins;
-    for (size_t i = 5; i < spv.size();) {
-        const u32 wc = spv[i] >> 16;
-        if (wc == 0 || i + wc > spv.size()) {
-            return false;
-        }
-        ins.push_back({i, spv[i] & 0xffffu, wc});
-        i += wc;
-    }
-    std::unordered_map<u32, size_t> def;
-    u32 wg_var = 0, entries = 0, local_x = 0;
-    for (size_t k = 0; k < ins.size(); ++k) {
-        const u32* w = &spv[ins[k].at];
-        const u32 op = ins[k].op, wc = ins[k].wc;
-        if (op == OpDecorate && wc >= 4 && w[2] == DecorationBuiltIn && w[3] == WorkgroupId) {
-            wg_var = w[1];
-        } else if (op == OpEntryPoint) {
-            ++entries;
-        } else if (op == OpExecutionMode && wc >= 6 && w[2] == 17) { // LocalSize
-            local_x = (w[4] == 1 && w[5] == 1) ? w[3] : 0;
-        } else if ((op == OpConstant || op == OpLoad || op == OpIAdd || op == OpIMul || op == OpCompositeExtract || op == OpPhi) && wc >= 3) {
-            def[w[2]] = k;
-        }
-    }
-    if (wg_var == 0 || entries != 1 || local_x == 0) {
-        return false;
-    }
-    const auto op_of = [&](u32 id) -> const u32* {
-        const auto it = def.find(id);
-        return it == def.end() ? nullptr : &spv[ins[it->second].at];
-    };
-    const auto is_op = [&](const u32* w, u32 op) { return w != nullptr && (w[0] & 0xffffu) == op; };
-    const auto is_local_x = [&](u32 id) {
-        const u32* c = op_of(id);
-        return is_op(c, OpConstant) && (c[0] >> 16) == 4 && c[3] == local_x;
-    };
-    // the start: workgroup id x * local size x + (something): the group's own items
-    const auto starts_at_group = [&](u32 id) {
-        const u32* a = op_of(id);
-        if (!is_op(a, OpIAdd)) {
-            return false;
-        }
-        for (const u32 term : {a[3], a[4]}) {
-            const u32* m = op_of(term);
-            if (!is_op(m, OpIMul)) {
-                continue;
-            }
-            for (int s = 0; s < 2; ++s) {
-                const u32 x = s == 0 ? m[3] : m[4], c = s == 0 ? m[4] : m[3];
-                const u32* e = op_of(x);
-                if (!is_local_x(c) || !is_op(e, OpCompositeExtract) || (e[0] >> 16) != 5 || e[4] != 0) {
-                    continue;
-                }
-                const u32* l = op_of(e[3]);
-                if (is_op(l, OpLoad) && l[3] == wg_var) {
-                    return true;
-                }
-            }
-        }
-        return false;
-    };
-    size_t add_k = ~size_t{0}, start_k = ~size_t{0}, function_k = ~size_t{0};
-    u32 add_slot = 0;
-    for (size_t k = 0; k < ins.size() && function_k == ~size_t{0}; ++k) {
-        function_k = ins[k].op == OpFunction ? k : function_k;
-    }
-    for (size_t k = 0; k < ins.size(); ++k) {
-        if (ins[k].op != OpPhi || ins[k].wc != 7) { // a counter: one start value, one step value
-            continue;
-        }
-        const u32* w = &spv[ins[k].at];
-        for (int j = 0; j < 2; ++j) {
-            const u32 step_id = w[3 + 2 * j], start_id = w[3 + 2 * (1 - j)];
-            const u32* a = op_of(step_id);
-            if (!is_op(a, OpIAdd) || (a[0] >> 16) != 5) {
-                continue;
-            }
-            const u32 slot = a[3] == w[2] ? 4 : a[4] == w[2] ? 3 : 0;
-            if (slot == 0 || !is_local_x(a[slot])) {
-                continue;
-            }
-            if (!starts_at_group(start_id)) {
-                return false; // a loop by the local size that does not start at the group's items: not the shape this patch knows
-            }
-            if (add_k != ~size_t{0}) {
-                return false; // two such loops: not the shape this patch knows
-            }
-            add_k = def[step_id], add_slot = slot, start_k = def[start_id];
-        }
-    }
-    if (add_k == ~size_t{0} || function_k == ~size_t{0} || spv[ins[start_k].at + 1] != spv[ins[add_k].at + 1]) {
-        return false;
-    }
-    const u32 uint_type = spv[ins[add_k].at + 1];
-    const u32 bound = spv[3];
-    const u32 times = bound, stride = bound + 1, first = bound + 2;
-    std::vector<u32> out(spv.begin(), spv.begin() + 5);
-    out[3] = bound + 3;
-    out.reserve(spv.size() + 16);
-    for (size_t k = 0; k < ins.size(); ++k) {
-        const u32* w = &spv[ins[k].at];
-        if (k == function_k) {
-            out.insert(out.end(), {(4u << 16) | OpConstant, uint_type, times, every, (4u << 16) | OpConstant, uint_type, stride, local_x * every});
-        }
-        const size_t at = out.size();
-        out.insert(out.end(), w, w + ins[k].wc);
-        if (k == start_k) { // the start gets a new name, its old one is the start times `every`: whoever reads it (a test before the loop too) sees the same item
-            out[at + 2] = first;
-            out.insert(out.end(), {(5u << 16) | OpIMul, uint_type, w[2], first, times});
-        } else if (k == add_k) {
-            out[at + add_slot] = stride;
-        }
-    }
-    spv = std::move(out);
-    return true;
-}
 
 std::mutex mutex;
 std::unordered_map<u64, std::unique_ptr<Variant>> variants; ///< by variant key
@@ -414,9 +275,6 @@ void Compile(u64 ctx, u64 shader, Variant& v) {
     binding = stored.end;
     std::vector<u32> spv = std::move(stored.spv);
     v.windows = std::move(stored.windows);
-    if ((v.info->pgm_hash & 0xffffffffull) == ListCullShader) {
-        v.plain = spv; // the setting feather_count
-    }
     Core::Vkb::ShaderDump::Keep(v.async ? Core::Vkb::ShaderDump::Stage::AsyncCompute : Core::Vkb::ShaderDump::Stage::Compute, v.info->pgm_hash, spv, params.code);
     for (const auto& image : v.info->images) {
         v.multi_binding |= Core::Device::PictureCount(image, *v.info) != 1;
@@ -786,38 +644,6 @@ const Core::Device::Dispatches::Program* ProgramOf(Core::Device::ProgramId id) {
     return it->second->handed.get(); // a variant stays for the whole run
 }
 
-namespace {
-std::atomic<u64> c_fewer_dispatches{0}, c_fewer_failed{0};
-} // namespace
-
-vk::Pipeline FewerFeathers(u64 program) {
-    const int percent = TlgSettings::Get().feather_count.load(std::memory_order_relaxed);
-    if (percent >= 100) {
-        return {};
-    }
-    const u32 every = percent >= 50 ? 2 : 3;
-    std::scoped_lock lock{mutex};
-    const auto it = variants.find(program);
-    if (it == variants.end() || !it->second->ok || it->second->plain.empty()) {
-        return {};
-    }
-    Variant& v = *it->second;
-    vk::Pipeline& made = v.every[every - 2];
-    if (!made && !std::exchange(v.every_tried[every - 2], true)) {
-        std::vector<u32> spv = v.plain;
-        if (VisitEvery(spv, every)) {
-            made = Make(*instance, *v.info, spv).pipeline; // (its layout is made of the same bindings as the program's own: they fit each other)
-        }
-        if (!made) {
-            c_fewer_failed.fetch_add(1, std::memory_order_relaxed);
-        }
-    }
-    if (made) {
-        c_fewer_dispatches.fetch_add(1, std::memory_order_relaxed);
-    }
-    return made;
-}
-
 Core::Device::ParticleConstants::Given NotedFor(const Core::Device::Dispatches::Program& program, const Core::Device::StageBindings& stage) {
     if (!Stream::IsLanternShader(program.hash) || program.buffers.empty() || program.buffers[0].slot.kind != Core::Device::SlotKind::Constant) {
         return {};
@@ -941,7 +767,6 @@ nlohmann::json Report() {
             {"shaders", shaders},
             {"most_variants_of_one_shader", most},
             {"compiled", compiled},
-            {"feathers", {{"fewer", c_fewer_dispatches.load()}, {"fewer_failed", c_fewer_failed.load()}}},
             {"failed", c_failed.load()},
             {"failed_unsupported_input_type", c_failed_unsupported_input.load()},
             {"failed_translation", c_failed_translation.load()},

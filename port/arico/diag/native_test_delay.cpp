@@ -727,9 +727,6 @@ nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
     if (const auto it = p.find("card_waves"); it != p.end()) {
         card_waves.store(it->second == "1", std::memory_order_relaxed);
     }
-    if (const auto it = p.find("feathers"); it != p.end()) { // (the setting feather_count: 100, 50, 33; not saved)
-        TlgSettings::Get().feather_count = std::clamp(std::atoi(it->second.c_str()), 0, 100);
-    }
     if (const auto it = p.find("window_mode"); it != p.end()) { // (0 window, 1 borderless, 2 exclusive full screen; the window follows it within a picture)
         TlgSettings::Get().display_mode = std::clamp(std::atoi(it->second.c_str()), 0, 2);
     }

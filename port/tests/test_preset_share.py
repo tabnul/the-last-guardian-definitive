@@ -128,13 +128,13 @@ class RoundTripTests(Base):
         preset_share.apply_preset(preset, other_settings, other_states)
         self.assertEqual(gfxlogic.matching_preset(other_settings, other_states), 'ps4')
 
-    def test_removed_wind_strengths_in_older_files_are_skipped(self):
+    def test_removed_settings_in_older_files_are_skipped(self):
         data = {'format': preset_share.FORMAT, 'version': 1, 'game': preset_share.GAME,
-                'items': {'menu:bloom': '60', 'menu:boy_wind': '50', 'menu:tree_wind': '30', 'menu:trico_feathers': '200'}}
+                'items': {'menu:bloom': '60', 'menu:boy_wind': '50', 'menu:tree_wind': '30', 'menu:trico_feathers': '200', 'menu:feather_count': '50'}}
         preset, problems = preset_share.parse_preset(data)
         self.assertEqual((preset['items'], problems), ({'menu:bloom': '60'}, []))
         with tempfile.TemporaryDirectory() as folder:
-            (Path(folder) / 'mine.ini').write_text('bloom=60\nboy_wind=100\ntree_wind=30\ntrico_feathers=200\n', encoding='utf-8')
+            (Path(folder) / 'mine.ini').write_text('bloom=60\nboy_wind=100\ntree_wind=30\ntrico_feathers=200\nfeather_count=50\n', encoding='utf-8')
             values = preset_share.game_presets(folder)[-1][1]
         self.assertEqual(values, {'bloom': '60'})
         self.assertTrue(preset_share.game_preset_matches({'bloom': '60', 'boy_wind': '50', 'wind_reset': '1'}, values))

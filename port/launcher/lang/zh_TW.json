@@ -816,15 +816,6 @@
       "name": "輕量陰影",
       "what": "去掉遊戲四層陰影中離鏡頭最近的一層,遊戲自己在某些區域也這樣做。在較舊的 CPU 和 Steam Deck 上 FPS 高幾個百分點;鏡頭附近的陰影會稍微柔和一些。關閉為發售時的原樣。"
     },
-    "menu:feather_count": {
-      "name": "羽毛",
-      "what": "在畫面與陰影中繪製 Trico 的每一根羽毛（及其他毛髮）、每兩根中的一根或每三根中的一根。其餘的照常活動，只是看不見。適用於處理器內建顯示晶片；Trico 會顯得稀疏一些。",
-      "choices": {
-        "100": "全部",
-        "50": "一半",
-        "33": "三分之一"
-      }
-    },
     "menu:fog_detail": {
       "name": "霧效細節",
       "what": "重新啟動後生效。畫面中光與霧的計算精細度：遊戲原本的 128 x 72，或兩者各減半。減半適用於處理器內建顯示晶片；光束會更柔和。",
@@ -1301,11 +1292,7 @@
     "%s could not start. Updating the graphics driver may help. Anti-aliasing is now set to FSR 3.1.": "%s 無法啟動。更新顯示卡驅動程式可能會有幫助。反鋸齒現已設為 FSR 3.1。",
     "%s stopped working. FSR 3.1 is used until the game is restarted.": "%s 已停止運作。在重新啟動遊戲前將使用 FSR 3.1。",
     "Shadow timing": "陰影時序",
-    "Feathers": "羽毛",
-    "All (default)": "全部（預設）",
     "Half": "一半",
-    "A third": "三分之一",
-    "Draws every feather of Trico (and other fur), every second or every third, in the picture and in the shadows. The others still move, they are only not seen. For graphics inside the processor; Trico looks thinner.": "在畫面與陰影中繪製 Trico 的每一根羽毛（及其他毛髮）、每兩根中的一根或每三根中的一根。其餘的照常活動，只是看不見。適用於處理器內建顯示晶片；Trico 會顯得稀疏一些。",
     "Fog detail": "霧效細節",
     "Full (default)": "完整（預設）",
     "Applies after a restart. How finely light and fog are worked out across the picture: the game's 128 x 72 or half of both. Half is for graphics inside the processor; light shafts get softer.": "重新啟動後生效。畫面中光與霧的計算精細度：遊戲原本的 128 x 72，或兩者各減半。減半適用於處理器內建顯示晶片；光束會更柔和。",

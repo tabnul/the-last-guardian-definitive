@@ -811,15 +811,6 @@
       "name": "Sombras ligeras",
       "what": "Omite la más cercana de las cuatro capas de sombra del juego, como hace el propio juego en algunas zonas. Unos pocos % más de FPS en CPU antiguas y en Steam Deck; las sombras cerca de la cámara quedan algo más suaves. Desactivado es como se lanzó."
     },
-    "menu:feather_count": {
-      "name": "Plumas",
-      "what": "Dibuja todas las plumas de Trico (y otro pelaje), una de cada dos o una de cada tres, en la imagen y en las sombras. Las demás siguen moviéndose, solo que no se ven. Para gráficos integrados en el procesador; Trico se ve menos tupido.",
-      "choices": {
-        "100": "Todas",
-        "50": "La mitad",
-        "33": "Un tercio"
-      }
-    },
     "menu:fog_detail": {
       "name": "Detalle de la niebla",
       "what": "Se aplica tras reiniciar. Con qué finura se calculan la luz y la niebla en la imagen: las 128 x 72 del juego o la mitad de ambas. La mitad es para gráficos integrados en el procesador; los rayos de luz se suavizan.",
@@ -1290,11 +1281,7 @@
     "%s could not start. Updating the graphics driver may help. Anti-aliasing is now set to FSR 3.1.": "%s no pudo iniciarse. Actualizar el controlador gráfico puede ayudar. El antialiasing ahora está en FSR 3.1.",
     "%s stopped working. FSR 3.1 is used until the game is restarted.": "%s ha dejado de funcionar. Se usa FSR 3.1 hasta que se reinicie el juego.",
     "Shadow timing": "Ritmo de sombras",
-    "Feathers": "Plumas",
-    "All (default)": "Todas (predeterminado)",
     "Half": "La mitad",
-    "A third": "Un tercio",
-    "Draws every feather of Trico (and other fur), every second or every third, in the picture and in the shadows. The others still move, they are only not seen. For graphics inside the processor; Trico looks thinner.": "Dibuja todas las plumas de Trico (y otro pelaje), una de cada dos o una de cada tres, en la imagen y en las sombras. Las demás siguen moviéndose, solo que no se ven. Para gráficos integrados en el procesador; Trico se ve menos tupido.",
     "Fog detail": "Detalle de la niebla",
     "Full (default)": "Completo (predeterminado)",
     "Applies after a restart. How finely light and fog are worked out across the picture: the game's 128 x 72 or half of both. Half is for graphics inside the processor; light shafts get softer.": "Se aplica tras reiniciar. Con qué finura se calculan la luz y la niebla en la imagen: las 128 x 72 del juego o la mitad de ambas. La mitad es para gráficos integrados en el procesador; los rayos de luz se suavizan.",

@@ -811,15 +811,6 @@
       "name": "軽量シャドウ",
       "what": "ゲームの4つの影レイヤーのうち、カメラに最も近いものを省きます。ゲーム自体も一部のエリアでそうしています。古いCPUやSteam DeckでFPSが数%上がり、カメラ近くの影が少しやわらかくなります。オフは発売時のままです。"
     },
-    "menu:feather_count": {
-      "name": "羽根",
-      "what": "トリコの羽根（ほかの毛も）を、すべて、2本に1本、または3本に1本、画面と影の両方に描きます。残りも動き続け、見えないだけです。プロセッサー内蔵グラフィックス向けで、トリコは少し薄く見えます。",
-      "choices": {
-        "100": "すべて",
-        "50": "半分",
-        "33": "3分の1"
-      }
-    },
     "menu:fog_detail": {
       "name": "霧の細かさ",
       "what": "再起動後に反映されます。画面上の光と霧を計算する細かさ：ゲーム本来の128 x 72、または縦横とも半分。半分はプロセッサー内蔵グラフィックス向けで、光の筋がやわらかくなります。",
@@ -1290,11 +1281,7 @@
     "%s could not start. Updating the graphics driver may help. Anti-aliasing is now set to FSR 3.1.": "%s を開始できませんでした。グラフィックドライバーを更新すると解決する場合があります。アンチエイリアスは FSR 3.1 に設定されました。",
     "%s stopped working. FSR 3.1 is used until the game is restarted.": "%s が動作しなくなりました。ゲームを再起動するまで FSR 3.1 を使用します。",
     "Shadow timing": "影のタイミング",
-    "Feathers": "羽根",
-    "All (default)": "すべて（標準）",
     "Half": "半分",
-    "A third": "3分の1",
-    "Draws every feather of Trico (and other fur), every second or every third, in the picture and in the shadows. The others still move, they are only not seen. For graphics inside the processor; Trico looks thinner.": "トリコの羽根（ほかの毛も）を、すべて、2本に1本、または3本に1本、画面と影の両方に描きます。残りも動き続け、見えないだけです。プロセッサー内蔵グラフィックス向けで、トリコは少し薄く見えます。",
     "Fog detail": "霧の細かさ",
     "Full (default)": "最大（標準）",
     "Applies after a restart. How finely light and fog are worked out across the picture: the game's 128 x 72 or half of both. Half is for graphics inside the processor; light shafts get softer.": "再起動後に反映されます。画面上の光と霧を計算する細かさ：ゲーム本来の128 x 72、または縦横とも半分。半分はプロセッサー内蔵グラフィックス向けで、光の筋がやわらかくなります。",

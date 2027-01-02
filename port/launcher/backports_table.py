@@ -106,10 +106,6 @@ MENU = [
           ('Redraws the far shadow maps less often: the nearest every frame, the next every 2nd '
            'frame, the far ones every 3rd. A few FPS more on the Steam Deck; far shadows can trail moving objects '
            'by a frame. Every frame is as shipped.')),
-    _menu('Effects', 'feather_count', 'choice', '100', 'Feathers',
-          ('Draws every feather of Trico (and other fur), every second or every third, in the picture and '
-           'in the shadows. The others still move, they are only not seen. For graphics inside the processor; Trico looks thinner.'),
-          choices=(('100', 'All'), ('50', 'Half'), ('33', 'A third'))),
     _menu('Effects', 'fog_detail', 'choice', '100', 'Fog detail',
           ("Applies after a restart. How finely light and fog are worked out across the picture: the game's "
            '128 x 72 or half of both. Half is for graphics inside the processor; light shafts get softer.'),

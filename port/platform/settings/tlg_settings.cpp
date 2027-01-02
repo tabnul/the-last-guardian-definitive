@@ -37,7 +37,7 @@ constexpr std::pair<const char*, Effect> EffectKeys[] = {
     {"game_sharpen", &Values::game_sharpen},
     {"fog_distance", &Values::fog_distance}, {"haze_fringe", &Values::haze_fringe},
     {"shadow_lite", &Values::shadow_lite},
-    {"shadow_stagger", &Values::shadow_stagger}, {"feather_count", &Values::feather_count}, {"fog_detail", &Values::fog_detail}};
+    {"shadow_stagger", &Values::shadow_stagger}, {"fog_detail", &Values::fog_detail}};
 
 std::atomic<int>* EffectSetting(Values& v, const std::string& key) {
     for (const auto& [name, member] : EffectKeys)
@@ -552,7 +552,7 @@ void Load() {
         {switch_raw(TLG_SHADOW_LITE), "shadow_lite"}, {switch_raw(TLG_SHADOW_STAGGER), "shadow_stagger"},
         {switch_raw(TLG_SHADOW_SCALE), "shadow_scale"},       {switch_raw(TLG_ANISO), "aniso"},
         {switch_raw(TLG_SHADER_PREBUILD), "shader_prebuild"}, {switch_raw(TLG_ENGINE_PRESET), "engine_preset"},
-        {switch_raw(TLG_FEATHER_COUNT), "feather_count"},     {switch_raw(TLG_FOG_DETAIL), "fog_detail"},
+        {switch_raw(TLG_FOG_DETAIL), "fog_detail"},
     };
     for (const auto& [value, key] : env_keys) {
         if (value && value[0]) {
