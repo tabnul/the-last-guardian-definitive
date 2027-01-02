@@ -1297,9 +1297,9 @@ def build_env(settings, extra=None):
     icon = window_icon()
     if icon:
         env.setdefault('TLG_WINDOW_ICON', str(icon))
-    # The present limiter never lets more frames through than the patched engine rate; unlocked
-    # flips as soon as a frame is ready (480 Hz vblank) up to the display refresh or the menu limit.
-    env['TLG_ENGINE_FPS'] = {'30': '30', '60': '60', '120': '120'}.get(applied_frame_rate, '240')
+    # The present limiter never lets more frames through than the patched engine rate. Unlocked: 1000
+    # (tlg_graphics.h UncappedEngineFps), so only the menu limit or vsync holds it lower.
+    env['TLG_ENGINE_FPS'] = {'30': '30', '60': '60', '120': '120'}.get(applied_frame_rate, '1000')
     # 30/60: a 240 Hz vblank shows a late frame ~4 ms late instead of a whole 60 Hz vblank later
     # (bench 2026-10-25: frames over 1.5x median 360 -> 13 in the garden); the limiter keeps the
     # flips at the engine rate (driver.cpp PresentThread).

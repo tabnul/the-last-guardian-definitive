@@ -145,4 +145,11 @@ inline int PresentLimit(int limit, int engine_fps) {
     return limit == 0 ? 0 : EffectiveFps(limit, engine_fps);
 }
 
+/// The present thread's frame limit when the menu says "Unlimited": the engine rate if the refresh ticks faster, else 0 (vblank paced).
+/// Unlocked ticks at its own engine rate (both 1000) and still gets a limit: with 0 a finished frame waits for the next tick.
+inline int UnlimitedPresentLimit(int engine_fps, int vblank_hz) {
+    const bool unlocked = engine_fps == UncappedEngineFps && vblank_hz >= engine_fps;
+    return unlocked || vblank_hz > engine_fps ? engine_fps : 0;
+}
+
 } // namespace TlgGraphics
