@@ -24,7 +24,7 @@ TLG_PGO=off TLG_LTO=OFF bash build.sh --test    # build and run the C/C++ tests
 From `port/`:
 
 ```
-python -m unittest discover -s tests            # Python tests (on Windows set MSYS2_ROOT first)
+python tests/run_all.py                         # Python tests (on Windows set MSYS2_ROOT first)
 python tools/migration/boundaries.py            # folder rules, order of the layers
 python tools/migration/copy_includes.py         # no includes of the shader translator
 python tools/migration/raw_offsets.py           # no raw offsets outside the binding folder

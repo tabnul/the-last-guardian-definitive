@@ -115,16 +115,7 @@ jobs:
             libdecor-0-dev libegl-dev libgl-dev libdrm-dev libgbm-dev libpulse-dev libasound2-dev \
             libpipewire-0.3-dev libudev-dev libdbus-1-dev libusb-1.0-0-dev libzstd-dev \
             libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxkbcommon-x11-0 \
-            libabsl-dev nlohmann-json3-dev make build-essential xvfb
-      # Issue #110: the launcher window with a release notice, broken texts, offline, odd answers.
-      # A virtual screen (xvfb) so the window tests run; TLG_REQUIRE_TK=1 fails instead of skipping.
-      - name: Regression - launcher release check
-        env:
-          TLG_REQUIRE_TK: '1'
-        run: |
-          xvfb-run -a python3 -m unittest discover -s tests -p test_update_check.py -v
-          xvfb-run -a python3 -m unittest discover -s tests -p test_recomplauncher.py -v
-          xvfb-run -a python3 -m unittest discover -s tests -p test_tk_launcher_builds.py -v
+            libabsl-dev nlohmann-json3-dev make build-essential xvfb ccache
       - name: Clang 23 (reads the PGO profile recorded with Windows Clang 23)
         timeout-minutes: 15
         run: |
@@ -144,7 +135,33 @@ jobs:
         run: |
           sudo mkdir -p /opt/tlgdeps && sudo chown "$USER" /opt/tlgdeps
           bash packaging/linux/build_deps.sh
+      # ccache keeps every compiled file with a fingerprint of all that went into it, so a build compiles
+      # only what changed. The compiler is known by its packages (clang itself is a small program around
+      # its libraries) and the speed profile: a new one of either compiles everything again.
+      - name: Compiler cache settings
+        id: cc
+        run: |
+          packages=$(dpkg-query -W | grep -E '^(clang|libclang|libllvm|llvm|gcc|g\+\+|cpp)')
+          echo "$packages"
+          compiler=$( (echo "$packages"; cksum < pgo/tlggpu.profdata) | sha256sum | cut -c1-32)
+          {
+            echo "CCACHE_DIR=$CACHE"
+            echo "CCACHE_MAXSIZE=400M"
+            echo "CCACHE_COMPILERCHECK=string:$compiler"
+          } >> "$GITHUB_ENV"
+          echo "vulkan=$(cat /usr/include/vulkan/*.h* /usr/include/vk_video/*.h | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+        env:
+          CACHE: ${{ runner.temp }}/ccache
+      - name: Compiler cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ccache-linux-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-linux-
       - name: Build
+        env:
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
         run: |
           # Keep compilation progress visible while build.sh captures Ninja's full log.
           (while sleep 30; do
@@ -162,17 +179,43 @@ jobs:
       - name: Tests - C/C++
         env:
           TLG_TEST_NO_GPU: '1'
-        run: TLG_LTO=OFF bash build.sh --test
+        run: |
+          TLG_LTO=OFF bash build.sh --test
+          ccache -s
+      # Written by builds of a branch only (in practice integration), also when a test failed.
+      - name: Keep the compiler cache
+        if: ${{ !cancelled() && github.event_name != 'pull_request' && github.ref_type == 'branch' }}
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ccache-linux-${{ github.run_id }}-${{ github.run_attempt }}
+      # Issue #110: a newer release once broke the launcher's home page. The window tests must run: a
+      # virtual screen (xvfb), and TLG_REQUIRE_TK=1 fails instead of skipping.
       - name: Tests - Python
-        run: xvfb-run -a python3 -m unittest discover -s tests
+        env:
+          TLG_REQUIRE_TK: '1'
+        run: xvfb-run -a python3 tests/run_all.py
       # DLAA: the same pinned DLSS SDK as Windows; gpu/dlss_bridge built with GCC (libtlg_dlss.so).
+      # The finished bridge is kept until one of its files, the SDK version or the Vulkan headers change.
+      - name: Finished DLSS part
+        id: dlss
+        uses: actions/cache@v4
+        with:
+          path: |
+            port/out/libtlg_dlss.so
+            port/out/libnvidia-ngx-dlss.so.*
+            port/out/libnvidia-ngx-dlssg.so.*
+            port/out/NVIDIA-DLSS-LICENSE.txt
+          key: dlss-linux-v310.9.16-${{ steps.cc.outputs.vulkan }}-${{ hashFiles('port/gpu/dlss_bridge/**', 'port/arico/diag/switch_*', 'port/platform/switch_text.h', 'port/packaging/linux/build_dlss.sh') }}
       - name: DLSS SDK
+        if: steps.dlss.outputs.cache-hit != 'true'
         uses: actions/checkout@v4
         with:
           repository: NVIDIA/DLSS
           ref: v310.9.16
           path: dlss-sdk
       - name: DLSS bridge
+        if: steps.dlss.outputs.cache-hit != 'true'
         run: DLSS_SDK_ROOT="$GITHUB_WORKSPACE/dlss-sdk" bash packaging/linux/build_dlss.sh
       - name: Package
         env:
@@ -205,19 +248,6 @@ jobs:
         id: python
         with:
           python-version: '3.12'
-      # Issue #110: a newer release once broke the launcher home page. The window tests must run
-      # (TLG_REQUIRE_TK=1 fails instead of skipping), with the Python the package ships.
-      - name: Regression - launcher release check
-        shell: pwsh
-        env:
-          TLG_REQUIRE_TK: '1'
-        run: |
-          & "${{ steps.python.outputs.python-path }}" -m unittest discover -s tests -p test_update_check.py -v
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & "${{ steps.python.outputs.python-path }}" -m unittest discover -s tests -p test_recomplauncher.py -v
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & "${{ steps.python.outputs.python-path }}" -m unittest discover -s tests -p test_tk_launcher_builds.py -v
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - uses: msys2/setup-msys2@v2
         with:
           msystem: CLANG64
@@ -234,11 +264,38 @@ jobs:
             mingw-w64-clang-x86_64-spirv-headers mingw-w64-clang-x86_64-spirv-cross
             mingw-w64-clang-x86_64-zstd
             mingw-w64-clang-x86_64-abseil-cpp mingw-w64-clang-x86_64-nlohmann-json
+            mingw-w64-clang-x86_64-ccache
+      # ccache keeps every compiled file with a fingerprint of all that went into it, so a build compiles
+      # only what changed. The compiler is known by its packages (clang itself is a small program around
+      # its libraries) and the speed profile: a new one of either compiles everything again.
+      - name: Compiler cache settings
+        id: cc
+        run: |
+          packages=$(pacman -Q | grep -E -- '-(clang|clang-libs|llvm-libs|compiler-rt|libc\+\+) ')
+          echo "$packages"
+          compiler=$( (echo "$packages"; cksum < pgo/tlggpu.profdata) | sha256sum | cut -c1-32)
+          {
+            echo "CCACHE_DIR=$CACHE"
+            echo "CCACHE_MAXSIZE=400M"
+            echo "CCACHE_COMPILERCHECK=string:$compiler"
+          } >> "$GITHUB_ENV"
+          echo "vulkan=$(cat /clang64/include/vulkan/*.h* /clang64/include/vk_video/*.h | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+        env:
+          CACHE: ${{ runner.temp }}/ccache
+      - name: Compiler cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ccache-windows-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-windows-
       - name: Build
         env:
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
           MSYS2_ROOT: ${{ runner.temp }}/msys64
         run: |
           export MSYS2_ROOT=$(cygpath -u "$MSYS2_ROOT")
+          export USERPROFILE=${USERPROFILE:-$(cygpath -w "$HOME")}   # ccache does not start without it
           # Keep compilation progress visible while build.sh captures Ninja's full log.
           (while sleep 30; do
             echo "Build running: $(date -u +%H:%M:%S) UTC"
@@ -255,23 +312,46 @@ jobs:
           MSYS2_ROOT: ${{ runner.temp }}/msys64
         run: |
           export MSYS2_ROOT=$(cygpath -u "$MSYS2_ROOT")
+          export USERPROFILE=${USERPROFILE:-$(cygpath -w "$HOME")}   # ccache does not start without it
           TLG_LTO=OFF bash build.sh --test
+          ccache -s
+      # Written by builds of a branch only (in practice integration), also when a test failed.
+      - name: Keep the compiler cache
+        if: ${{ !cancelled() && github.event_name != 'pull_request' && github.ref_type == 'branch' }}
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ccache-windows-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Tests - Python
         env:
+          TLG_REQUIRE_TK: '1'   # issue #110: a window test that cannot run fails instead of skipping
           MSYS2_ROOT: ${{ runner.temp }}/msys64
         run: |
           # The Python the package ships (with Tk), not the MSYS2 one; MSYS2_ROOT finds the clang
           # the fault recovery regression compiles with (kept as a Windows path for Windows Python).
-          "$(cygpath -u '${{ steps.python.outputs.python-path }}')" -m unittest discover -s tests
+          "$(cygpath -u '${{ steps.python.outputs.python-path }}')" tests/run_all.py
       # DLAA: NVIDIA's DLSS SDK (pinned release) and the MSVC bridge (gpu/dlss_bridge). The SDK
       # license allows shipping nvngx_dlss.dll with the application; NVIDIA's license text ships too.
+      # The finished bridge is kept until one of its files, the SDK version or the Vulkan headers change.
+      - name: Finished DLSS part
+        id: dlss
+        uses: actions/cache@v4
+        with:
+          path: |
+            port/out/tlg_dlss.dll
+            port/out/nvngx_dlss.dll
+            port/out/nvngx_dlssg.dll
+            port/out/NVIDIA-DLSS-LICENSE.txt
+          key: dlss-windows-v310.9.16-${{ steps.cc.outputs.vulkan }}-${{ hashFiles('port/gpu/dlss_bridge/**', 'port/arico/diag/switch_*', 'port/platform/switch_text.h', 'port/packaging/windows/build_dlss.sh') }}
       - name: DLSS SDK
+        if: steps.dlss.outputs.cache-hit != 'true'
         uses: actions/checkout@v4
         with:
           repository: NVIDIA/DLSS
           ref: v310.9.16
           path: dlss-sdk
       - name: DLSS bridge
+        if: steps.dlss.outputs.cache-hit != 'true'
         run: |
           DLSS_SDK_ROOT=$(cygpath -u "$GITHUB_WORKSPACE")/dlss-sdk \
           CMAKE_EXE="/c/Program Files/CMake/bin/cmake.exe" bash packaging/windows/build_dlss.sh
