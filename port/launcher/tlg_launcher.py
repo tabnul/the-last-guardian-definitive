@@ -4039,7 +4039,7 @@ class Launcher:
         ttk.Button(bottom, text=self.t('reset'), command=reset).pack(side='left')
 
     def advanced_dialog(self):
-        """The slow-motion fix, building shaders ahead and the shader cache; graphics presets never set them."""
+        """Building shaders ahead and the shader cache; graphics presets never set them."""
         if getattr(self, 'advanced_window', None) and self.advanced_window.winfo_exists():
             self.advanced_window.lift()
             return
@@ -4047,38 +4047,10 @@ class Launcher:
         win.title(self.t('advanced_title'), self.t('advanced_hint'))
         frame = scroll_area(win)
         self.show_page('advanced')
-        columns = ttk.Frame(frame), ttk.Frame(frame)
-        for index, column in enumerate(columns):
-            column.grid(row=1, column=index, sticky='nw', padx=(0 if index == 0 else 10, 0 if index == 1 else 10))
-        rows = [0, 0]
-
-        def place(column):
-            rows[column] += 2
-            return columns[column], rows[column] - 2
-
-        resets = []
-        # Slow-motion freeze fix (tlg.ini slow_motion, read when a scene loads).
-        slow = next(item for item in backports_table.MENU if item.key == 'slow_motion')
-        parent, row = place(1)
-        ttk.Label(parent, text=slow.name).grid(row=row, column=0, sticky='w')
-        slow_values = [choice[0] for choice in slow.choices]
-        slow_box = ttk.Combobox(parent, values=[choice[1] for choice in slow.choices], state='readonly',
-                                width=28)
-        chosen = tlg_run.read_ini(tlg_run.USER_DIR / 'tlg.ini').get('slow_motion', slow.default)
-        slow_box.current(slow_values.index(chosen) if chosen in slow_values else slow_values.index(slow.default))
-        slow_box.grid(row=row, column=1, sticky='w', padx=6)
-
-        def slow_picked():
-            tlg_run.USER_DIR.mkdir(parents=True, exist_ok=True)
-            tlg_run.update_ini(tlg_run.USER_DIR / 'tlg.ini', {'slow_motion': slow_values[slow_box.current()]})
-            self.ini_stamp = self.ini_files_stamp()  # our own write: nothing to reload
-
-        slow_box.bind('<<ComboboxSelected>>', lambda _: slow_picked())
-        help_mark(parent, slow.what).grid(row=row, column=2, sticky='w', padx=(4, 0), pady=3)
-        resets.append(lambda: (slow_box.current(slow_values.index(slow.default)), slow_picked()))
+        parent, row = ttk.Frame(frame), 0
+        parent.grid(row=1, column=0, sticky='nw', padx=(0, 10))
         # Build shaders ahead (tlg.ini shader_prebuild, read at start), next to Clear shader cache below.
         prebuild = next(item for item in backports_table.MENU if item.key == 'shader_prebuild')
-        parent, row = place(0)
         prebuild_var = tk.BooleanVar(
             value=tlg_run.read_ini(tlg_run.USER_DIR / 'tlg.ini').get('shader_prebuild', prebuild.default) != '0')
 
@@ -4090,10 +4062,14 @@ class Launcher:
         prebuild_box = ttk.Checkbutton(parent, text=prebuild.name, variable=prebuild_var, command=prebuild_toggled)
         prebuild_box.grid(row=row, column=0, columnspan=2, sticky='w')
         help_mark(parent, prebuild.what, prebuild_box).grid(row=row, column=2, sticky='w', padx=(4, 0), pady=3)
-        resets.append(lambda: (prebuild_var.set(prebuild.default == '1'), prebuild_toggled()))
+
+        def reset():
+            prebuild_var.set(prebuild.default == '1')
+            prebuild_toggled()
+
         bottom = ttk.Frame(frame)
         bottom.grid(row=2, column=0, columnspan=2, sticky='ew', pady=(10, 0))
-        ttk.Button(bottom, text=self.t('reset'), command=lambda: [reset() for reset in resets]).pack(side='left')
+        ttk.Button(bottom, text=self.t('reset'), command=reset).pack(side='left')
         # The home screen's cache link, also here where a stuck start is looked into.
         ttk.Button(bottom, text=self.t('clear_cache'), command=self.clear_cache).pack(side='left', padx=(10, 0))
 

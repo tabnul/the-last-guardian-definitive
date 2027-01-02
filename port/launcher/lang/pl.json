@@ -682,14 +682,6 @@
         "0": "Bez limitu"
       }
     },
-    "menu:slow_motion": {
-      "name": "Poprawka zawieszenia w zwolnionym tempie (60 FPS / odblokowane)",
-      "what": "Dwa momenty w grze są w zwolnionym tempie: skok na ogon Trico (s06_FallingBridge) i walący się most (s10_Pit). Działają w twojej liczbie klatek, bez spadku do 30 FPS. Możesz też pominąć zwolnione tempo.",
-      "choices": {
-        "0": "Zachowaj zwolnione tempo (zalecane)",
-        "1": "Pomiń zwolnione tempo"
-      }
-    },
     "menu:trico_drool": {
       "name": "Ślina Trico",
       "what": "Funkcja, którą twórcy zbudowali, a potem wyłączyli tuż przed premierą: Trico się ślini. Zawsze: strużka śliny wisi mu z dzioba przez cały czas. Jak planowali twórcy: powoli rośnie, gdy Trico czuje coś, czego chce — wózek z garnkiem zapachowym (s04_FirstAntenna i s10_Pit) — i znika, gdy traci zainteresowanie (butelkę zapachową chłopca wycięto, więc wózki są jedynym wyzwalaczem). Działa dalej po skokach, nowych etapach i dodatkowych Trico i jest zachowywana na następne uruchomienie.",
@@ -1033,10 +1025,6 @@
     "1 (lowest latency)": "1 (najniższe opóźnienie)",
     "Frames queued": "Klatki w kolejce",
     "More frames queued: steadier FPS, slower response to input.": "Więcej klatek w kolejce: stabilniejszy FPS, wolniejsza reakcja na sterowanie.",
-    "Keep the slow motion (advised)": "Zachowaj zwolnione tempo (zalecane)",
-    "Skip the slow motion": "Pomiń zwolnione tempo",
-    "Slow-motion freeze fix (60 FPS / unlocked)": "Poprawka zawieszenia w zwolnionym tempie (60 FPS / odblokowane)",
-    "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). Applies when the scene starts.": "Dwa momenty są w zwolnionym tempie: skok na ogon Trico (s06_FallingBridge) i walący się most (s10_Pit). Działa od początku sceny.",
     "Show overlay (F10)": "Pokaż nakładkę (F10)",
     "The performance overlay in a corner of the screen.": "Nakładka wydajności w rogu ekranu.",
     "What to show": "Co pokazać",

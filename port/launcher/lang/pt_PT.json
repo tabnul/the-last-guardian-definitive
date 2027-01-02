@@ -682,14 +682,6 @@
         "0": "Sem limite"
       }
     },
-    "menu:slow_motion": {
-      "name": "Correção do bloqueio em câmara lenta (60 FPS / sem limite)",
-      "what": "Dois momentos do jogo passam em câmara lenta: o salto para a cauda do Trico (s06_FallingBridge) e a ponte que desaba (s10_Pit). Correm à sua taxa de fotogramas, sem descer para 30 FPS. Ou salte a câmara lenta.",
-      "choices": {
-        "0": "Manter a câmara lenta (recomendado)",
-        "1": "Saltar a câmara lenta"
-      }
-    },
     "menu:trico_drool": {
       "name": "A baba do Trico",
       "what": "Uma funcionalidade que os desenvolvedores criaram e desligaram pouco antes do lançamento: o Trico baba-se. Sempre: um fio de baba pende do bico dele o tempo todo. Como os desenvolvedores planearam: cresce devagar enquanto o Trico cheira algo que quer, um carrinho com pote de cheiro (s04_FirstAntenna e s10_Pit), e desaparece quando ele perde o interesse (o frasco de cheiro do rapaz foi cortado, por isso os carrinhos são o único gatilho). Mantém-se em saltos, novas fases e Tricos extra, e fica guardado para o próximo início.",
@@ -1033,10 +1025,6 @@
     "1 (lowest latency)": "1 (menor atraso)",
     "Frames queued": "Fotogramas na fila",
     "More frames queued: steadier FPS, slower response to input.": "Mais fotogramas na fila: FPS mais estável, resposta mais lenta.",
-    "Keep the slow motion (advised)": "Manter a câmara lenta (recomendado)",
-    "Skip the slow motion": "Saltar a câmara lenta",
-    "Slow-motion freeze fix (60 FPS / unlocked)": "Correção do bloqueio em câmara lenta (60 FPS / sem limite)",
-    "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). Applies when the scene starts.": "Dois momentos passam em câmara lenta: o salto para a cauda do Trico (s06_FallingBridge) e a ponte que desaba (s10_Pit). Aplica-se quando a cena começa.",
     "Show overlay (F10)": "Mostrar overlay (F10)",
     "The performance overlay in a corner of the screen.": "O overlay de desempenho num canto do ecrã.",
     "What to show": "O que mostrar",

@@ -682,14 +682,6 @@
         "0": "無限制"
       }
     },
-    "menu:slow_motion": {
-      "name": "慢動作卡死修復（60 FPS / 不鎖幀）",
-      "what": "遊戲中有兩個場面是慢動作：跳向大鷲尾巴（s06_FallingBridge）和崩塌的橋（s10_Pit）。它們以你的影格率運行，不會降到 30 FPS。也可以略過慢動作。",
-      "choices": {
-        "0": "保留慢動作（建議）",
-        "1": "跳過慢動作"
-      }
-    },
     "menu:trico_drool": {
       "name": "特里科的口水",
       "what": "開發者做好後又在發售前關閉的功能：特里科會流口水。總是：它的喙上一直掛著一縷口水。按開發者原計劃：當特里科聞到想要的東西——氣味罐推車（s04_FirstAntenna 和 s10_Pit）時口水會慢慢變長，失去興趣後逐漸消失（少年的氣味瓶被刪減了，所以推車是唯一的觸發條件）。跳轉、進入新關卡和額外的特里科都會保持開啟，並保留到下次啟動。",
@@ -1033,10 +1025,6 @@
     "1 (lowest latency)": "1（最低延遲）",
     "Frames queued": "排隊幀數",
     "More frames queued: steadier FPS, slower response to input.": "排隊幀數越多：FPS 越穩定，輸入響應越慢。",
-    "Keep the slow motion (advised)": "保留慢動作（建議）",
-    "Skip the slow motion": "跳過慢動作",
-    "Slow-motion freeze fix (60 FPS / unlocked)": "慢動作卡死修復（60 FPS / 不鎖幀）",
-    "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). Applies when the scene starts.": "有兩個場面是慢動作：跳向大鷲尾巴（s06_FallingBridge）和崩塌的橋（s10_Pit）。在場景開始時生效。",
     "Show overlay (F10)": "顯示疊加層（F10）",
     "The performance overlay in a corner of the screen.": "螢幕角落的效能疊加層。",
     "What to show": "顯示內容",

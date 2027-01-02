@@ -677,14 +677,6 @@
         "0": "Illimitée"
       }
     },
-    "menu:slow_motion": {
-      "name": "Correctif du blocage au ralenti (60 FPS / illimité)",
-      "what": "Deux moments du jeu passent au ralenti : le saut vers la queue de Trico (s06_FallingBridge) et le pont qui s'effondre (s10_Pit). Ils tournent à votre fréquence d'images, sans descendre à 30 FPS. Ou passez le ralenti.",
-      "choices": {
-        "0": "Garder le ralenti (conseillé)",
-        "1": "Passer le ralenti"
-      }
-    },
     "menu:trico_drool": {
       "name": "Bave de Trico",
       "what": "Une fonction que les développeurs ont créée puis désactivée juste avant la sortie : Trico bave. Toujours : un filet de bave pend de son bec en permanence. Comme prévu par les développeurs : il grandit lentement quand Trico sent quelque chose qu'il désire, un chariot à pot d'odeur (s04_FirstAntenna et s10_Pit), et disparaît quand il perd son intérêt (la fiole d'odeur du garçon a été supprimée, les chariots sont donc le seul déclencheur). Reste actif lors des sauts, des nouveaux niveaux et des Trico supplémentaires, et est conservé pour le prochain démarrage.",
@@ -1024,10 +1016,6 @@
     "1 (lowest latency)": "1 (latence minimale)",
     "Frames queued": "Images en file d'attente",
     "More frames queued: steadier FPS, slower response to input.": "Plus d'images en file : FPS plus stables, réponse plus lente aux commandes.",
-    "Keep the slow motion (advised)": "Garder le ralenti (conseillé)",
-    "Skip the slow motion": "Passer le ralenti",
-    "Slow-motion freeze fix (60 FPS / unlocked)": "Correctif du blocage au ralenti (60 FPS / illimité)",
-    "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). Applies when the scene starts.": "Deux moments passent au ralenti : le saut vers la queue de Trico (s06_FallingBridge) et le pont qui s'effondre (s10_Pit). S'applique au début de la scène.",
     "Show overlay (F10)": "Afficher l'overlay (F10)",
     "The performance overlay in a corner of the screen.": "L'overlay de performance dans un coin de l'écran.",
     "What to show": "Éléments à afficher",
