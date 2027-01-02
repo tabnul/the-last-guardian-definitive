@@ -53,6 +53,25 @@ void TestFirstUse() {
     assert(!into && retired == first.part.card && Use(t, 0x1000, 4).kind == Kind::InGameMemory);
 }
 
+/// Work that fills a placeholder of the stream later than its place there says
+void TestPlaces() {
+    Table t;
+    t.PutShared(0x1000, 0x1000, 1, true);
+    const Table::Answer first = Use(t, 0x1000, 4); // the first use is at the stream's end, and its filling job gets its place after it
+    assert(first.kind == Kind::FillFirst);
+    assert(Use(t, 0x1000, 4, {.place = 9}).kind == Kind::InGameMemory); // where that job stands is not known yet
+    t.FillPlaced(0x1000, first.part.card, 5);
+    assert(Use(t, 0x1000, 4, {.place = 4}).kind == Kind::InGameMemory && Use(t, 0x1000, 4, {.place = 6}).kind == Kind::OnCard && Use(t, 0x1000, 4).kind == Kind::OnCard);
+    assert(t.Filled(0x1000, first.part.card) && Use(t, 0x1000, 4, {.place = 4}).kind == Kind::OnCard);
+
+    // the filling job is in a placeholder itself: only the work in the same one is surely behind it
+    t.PutShared(0x3000, 0x1000, 2, true);
+    const Table::Answer inside = Use(t, 0x3000, 4, {.place = 7});
+    assert(inside.kind == Kind::FillFirst && Use(t, 0x3000, 4, {.place = 7}).kind == Kind::OnCard);
+    assert(Use(t, 0x3000, 4, {.place = 6}).kind == Kind::InGameMemory && Use(t, 0x3000, 4, {.place = 8}).kind == Kind::InGameMemory);
+    assert(t.Filled(0x3000, inside.part.card) && Use(t, 0x3000, 4, {.place = 6}).kind == Kind::OnCard);
+}
+
 void TestWorkers() {
     Table t;
     t.PutShared(0x1000, 0x1000, 1, true);
@@ -93,6 +112,7 @@ void TestParts() {
 int main() {
     TestOwn();
     TestFirstUse();
+    TestPlaces();
     TestWorkers();
     TestCardWrote();
     TestParts();

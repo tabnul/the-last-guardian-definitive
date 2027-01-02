@@ -4,6 +4,7 @@
 
 <p align="center">
   <a href="https://github.com/tabnul/the-last-guardian-definitive/releases/latest"><img src="https://img.shields.io/github/v/release/tabnul/the-last-guardian-definitive?label=download&style=for-the-badge&color=d9a441" alt="Latest release"></a>
+  <a href="https://discord.gg/pBWXCptNEU"><img src="https://img.shields.io/badge/discord-join%20us-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Join our Discord"></a>
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-2f6f4f?style=for-the-badge" alt="Windows and Linux">
   <a href="#verified-on"><img src="https://img.shields.io/badge/steam%20deck-30%20FPS%20profile-1a7f64?style=for-the-badge&logo=steamdeck&logoColor=white" alt="Steam Deck: 30 FPS profile"></a>
   <a href="port/LICENSE"><img src="https://img.shields.io/badge/license-GPL--2.0-555?style=for-the-badge" alt="GPL-2.0"></a>
@@ -14,7 +15,7 @@
 <p align="center"><i>A fan project, by fans, for fans.</i></p>
 
 An unofficial native PC port of The Last Guardian (PS4) for Windows and Linux. The game code runs
-directly on your CPU, and the [Arico Engine](#the-arico-engine) by @thearturord hands the game's
+directly on your CPU, and the [Arico Engine](docs/arico-engine.md) by @thearturord hands the game's
 drawing straight to your graphics card, without emulating the PS4's graphics chip. The port adds
 DLSS and FSR, frame generation, ultrawide support, an optional texture pack, an in-game graphics menu
 and a [photo mode](#photo-mode).
@@ -33,37 +34,16 @@ see [Cut and hidden content](#cut-and-hidden-content) and the [full guide](docs/
 
 No game files are included. You need your own copy, dumped from your own PS4.
 
-**Contents:** [The Arico Engine](#the-arico-engine) · [Features](#features) · [Get started](#get-started) · [Graphics](#graphics) · [Photo mode](#photo-mode) ·
+**Contents:** [Features](#features) · [Get started](#get-started) · [Graphics](#graphics) · [Photo mode](#photo-mode) ·
 [Cut and hidden content](#cut-and-hidden-content) · [Sound](#sound) · [Soundtrack](#soundtrack) ·
 [Controllers and languages](#controllers-and-languages) · [For testers](#for-testers) ·
 [Building](#building) · [Credits](#credits)
-
-## The Arico Engine
-
-<p align="center"><a href="docs/arico-engine.md"><img src="docs/screenshots/arico.jpg" alt="Trico in the armored helmet, horns glowing" width="480"></a></p>
-
-The Arico Engine draws the game. It is our own translation layer, built by @thearturord for this one
-game: it takes what the game wants to draw and hands it straight to your graphics card.
-
-- **Made for this game.** Arico knows how The Last Guardian draws. It listens in at more
-  than 500 places in the game, catches each drawing call where it is made, and passes it on in
-  Vulkan, the language your graphics card understands.
-- **Fast, on every PC.** With no emulated graphics chip in between, your processor is free for the
-  game. The 10 heaviest scenes average 32.3 FPS on a Steam Deck with FSR 4.
-- **The game as designed, at high frame rates.** Trico, the physics and the timers behave as they
-  should at 60 FPS and beyond, not only at 30. See [High frame rates](#high-frame-rates).
-- **Everything on board.** DLSS, FSR, XeSS, frame generation, HDR, ultrawide and texture packs all
-  work on it.
-- **Ready for more.** The engine draws every frame itself, so ray-traced shadows and real light
-  shafts are now within reach.
-
-> ### [Read more about the Arico Engine: how it works, the numbers and what comes next →](docs/arico-engine.md)
 
 ## Features
 
 **Made by us, not in any version of the game:**
 
-- **[Arico Engine](#the-arico-engine):** our own graphics engine, by @thearturord, made for this
+- **[Arico Engine](docs/arico-engine.md):** our own graphics engine, by @thearturord, made for this
   one game. Fast, true to the game at high frame rates, and built for the future.
 - **[Photo mode](#photo-mode):** freeze the world, fly a free camera anywhere and save lossless
   PNG screenshots at full render resolution.
@@ -150,7 +130,7 @@ game: it takes what the game wants to draw and hands it straight to your graphic
 
 - Windows and Linux builds
 - DLSS, FSR 4, FSR 3.1 and XeSS anti-aliasing and upscaling, and DLSS or FSR frame generation
-- Any resolution including 21:9 and 32:9 ultrawide, and 30, 60 or unlocked FPS
+- Resolutions up to 4K, 21:9 and 32:9 ultrawide, or your own width and height, and 30, 60 or unlocked FPS
 - An in-game settings menu (**Insert**, or **PC Settings** in the game's Options) with presets, shadows, field of view, effects, colour and HDR10
 - Shader recipes against stutter
 - [Made for high frame rates](#high-frame-rates): things the PS4 game counted per frame now follow real time
@@ -224,7 +204,8 @@ own Options list (title screen and pause menu); the launcher has the same settin
 
 Each setting shows what the game originally used and what we recommend.
 
-- **Resolution:** the game renders at your window size, 21:9 and 32:9 included. At 21:9 the menus
+- **Resolution:** pick a size from the list, 21:9 and 32:9 included, or Custom to type your own
+  width and height, for example for a phone or tablet you stream to (experimental). At 21:9 the menus
   and subtitles are laid out for the wider screen. At 32:9 some overlays and
   menus are still off.
 - **Anti-aliasing and upscaling:** DLSS, FSR 4, FSR 3.1 or Intel XeSS, using the game's own
@@ -237,6 +218,10 @@ Each setting shows what the game originally used and what we recommend.
 - **Frame generation:** DLSS (RTX 40 or newer) or FSR 3.1 (any card). It shows one generated frame
   between each pair of real ones, and works with any upscaler setting, the game's own (Built-in)
   included. It needs a game frame rate above 30, so it is off at 30 FPS. Off by default.
+- **NVIDIA Reflex:** with or without frame generation, on NVIDIA cards (On, or On +
+  Boost to keep the card's clock up). The game waits just long enough not to run ahead of the
+  graphics card, so it answers your input sooner. Off by default, and always on while DLSS frame
+  generation runs. In the launcher's Video page and the in-game menu; a change applies at once.
 - **Frame rate:** 30 (as on PS4), 60 or unlocked. On an RTX 5090, unlocked runs at about 140-200 FPS.
   The frame rate limit in the port's menu caps it at 30, 60, 90, 120 or 240 (or Unlimited); 90 and
   up only matter in the unlocked mode. See [High frame rates](#high-frame-rates) for what the port
@@ -501,6 +486,9 @@ own text and voices are a separate setting.
 
 ## For testers
 
+Questions, or want to show your best Trico pictures? Join our [Discord](https://discord.gg/pBWXCptNEU). Please report bugs on
+[GitHub](https://github.com/tabnul/the-last-guardian-definitive/issues), so they don't get lost in chat.
+
 - **Jump to any scene:** over 200 start points, from the first cave to the credits. Pick one on
   the launcher's **Start at…** page (your saves are copied first and put back afterwards), or in
   game under Extras > *Jump to a place*.
@@ -546,6 +534,9 @@ Thanks to everyone whose work this builds on.
   DLLs loaded in the PS4 address range ([SpartanPort #1076](https://github.com/FelipePrado0/SpartanPort/pull/1076)).
 - [LibAtrac9](https://github.com/Thealexbarney/LibAtrac9) for audio, and
   [vgmstream](https://github.com/vgmstream/vgmstream) for the sound bank layout.
+- The in-game menu's letters: [Liberation Sans](https://github.com/liberationfonts/liberation-fonts)
+  (SIL Open Font License 1.1) and [DejaVu Sans](https://dejavu-fonts.github.io/) (Bitstream Vera license),
+  licences in `port/gpu/third_party/fonts`.
 - [4x-UltraSharp](https://huggingface.co/Kim2091/UltraSharp) by Kim2091 (CC BY-NC-SA 4.0), the
   default texture upscale model, and Microsoft's [DirectXTex](https://github.com/microsoft/DirectXTex).
 - NVIDIA DLSS, under the NVIDIA DLSS license.

@@ -80,6 +80,7 @@ struct Pending {
     bool cut{}, valid{};
     std::shared_ptr<const FgCamera::Frame> camera; ///< F2b G2
     u64 value = 0; ///< the submission the combine was recorded in
+    u64 queued_ns = 0; ///< when the game queued the combine (DispatchNotes::queued_ns)
 };
 /// The newest combine recorded in submission `value` or before it; it and the older ones are taken (those of later submissions stay)
 [[nodiscard]] Pending TakePending(u64 value);
@@ -93,9 +94,9 @@ void UpscaleWorked();
 /// The AA of one frame: `frame` the colour (the HDR scene colour at the combine; issue 188: the game's finished 8-bit frame at its enlarge pass, `ldr`), `m` and
 /// `d` the motion pass's motion and depth at the render size `frame.width` x `frame.height`; the result (`ow` x `oh`) goes into `dest` (the scene colour itself at
 /// the combine, the enlarge pass's target). No `dest` (HDR upscale): the result stays in our output-size image (the output, or the sharpening image after an odd
-/// number of RCAS passes) and `kept` gets its view. False: nothing was written into `dest`
+/// number of RCAS passes) and `kept` gets its view. `queued_ns`: when the game queued the frame's combine (0: not known, now). False: nothing was written into `dest`
 bool Record(vk::CommandBuffer cmd, const Input& frame, const Input& m, const Input& d, u32 ow, u32 oh, bool ldr, vk::Image dest, std::array<float, 2> jitter,
-            bool camera_cut, std::shared_ptr<const FgCamera::Frame> fg_camera, vk::ImageView* kept = nullptr);
+            bool camera_cut, std::shared_ptr<const FgCamera::Frame> fg_camera, u64 queued_ns, vk::ImageView* kept = nullptr);
 
 // ---- the techniques: each records its own work for the frame `out`
 

@@ -38,6 +38,8 @@
 #include "arico/frame/native_zpass_gen.h"
 #include "arico/binding/game_image.h"
 #include "arico/binding/native_hooks.h"
+#include "arico/device/constant_places.h"
+#include "arico/device/map_copies.h"
 #include "arico/device/map_entries.h"
 #include "arico/device/resource_entries.h"
 #include "arico/device/texture_map.h"
@@ -65,6 +67,7 @@ namespace {
 
 void TakePendingDynamicMap() {
     Core::Device::FinishTextureMap(); // issue 259: a texture Map's block too
+    TakePendingMapCopies();           // and the copies of its other Maps
     if (t_dyn_map.resource == 0) [[likely]] {
         return;
     }
@@ -83,7 +86,7 @@ namespace {
 /// in the engine). The window is announced here, when the copy is done, not at the next frame start: until then an upload of the image sees the window's announcement lag behind its bytes.
 u64 PS4_SYSV_ABI DynTextureFill(u64 a0, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 ret) {
     (void)ret;
-    const u64 original = Core::GuestHooks::OriginalEntry("DynTextureFill");
+    static const u64 original = Core::GuestHooks::OriginalEntry("DynTextureFill");
     if (original != 0 && IsHeapPointer(a0)) [[unlikely]] {
         Core::Vkb::WorkCensus::Note("dyn_texture_fill", ret); // D2 census (debug)
         Core::Vkb::WorkCensus::Scope scope{"DynTextureFill"};
@@ -107,7 +110,7 @@ u64 PS4_SYSV_ABI RingDiscover(u64 allocator, u64 a1, u64 a2, u64 a3, u64 a4, u64
     u64 allocated = 0;
     bool ran = false;
     if (allocator != 0) {
-        if (const u64 original = Core::GuestHooks::OriginalEntry("AllocFrameGarlic"); original != 0) {
+        if (static const u64 original = Core::GuestHooks::OriginalEntry("AllocFrameGarlic"); original != 0) {
             allocated = LockedFrameAlloc(original, allocator, a1, a2);
             ran = true;
         }
@@ -347,7 +350,7 @@ u64 PS4_SYSV_ABI LightWrites(u64 object, u64 source, u64 a2, u64 a3, u64 a4, u64
             if (memory == 0 || size == 0 || size > 0x1000) {
                 continue;
             }
-            const u64 block = LockedFrameAlloc(blocks.allocate, blocks.memory, size, 0x10);
+            const u64 place = NewConstantPlace(buffer, size), block = place != 0 ? place : LockedFrameAlloc(blocks.allocate, blocks.memory, size, 0x10);
             written[slots == SecondSlots] = {buffer, block != 0 ? block : memory, size};
             if (block == 0) {
                 continue;
@@ -369,19 +372,28 @@ u64 PS4_SYSV_ABI LightWrites(u64 object, u64 source, u64 a2, u64 a3, u64 a4, u64
 /// and the input of the ray tests (4,096 bytes: 128 records of 32), from the arrays of the frame data. Both are announced whole (the buffers are small).
 void InstallUnmapSlot();
 
+/// The engine's camera cut of a frame, as the AA takes it: 2 (the targets were made again), or 1 (the culling saw a cut request **or a zero game step**) with a
+/// non-zero step. The scene code clears its history on any of them; above 30 fps zero-step frames come in normal play (about 1 in 10, run k4_spears2), where the
+/// image does not move: our AA resets only on a cut request or new targets
+bool FrameCameraCut(u64 frame_data) {
+    const u32 flag = Rd<u32>(frame_data, offsetof(Binding::FrameData, camera_cut));
+    return flag == 2 || (flag == 1 && Rd<float>(frame_data, offsetof(Binding::FrameData, frame_step)) != 0.0f);
+}
+
 u64 PS4_SYSV_ABI RecordingWrites(u64 device, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 ret, u64 caller_rsp) {
     (void)a1, (void)a2, (void)a3, (void)a4, (void)a5, (void)ret, (void)caller_rsp;
-    if (Core::Vkb::Aa::FgInputsWanted() && IsHeapPointer(a1)) { // F2b: frame generation takes the cut without an AA too
-        // the engine's camera cut for the frame that starts here. It is 1 when the culling saw a cut request
-        // **or a zero game step**, 2 when the targets were made again. The scene code clears its history
-        // on any of them; above 30 fps zero-step frames come in normal play (about 1 in 10, run k4_spears2), where the image does not move: our AA resets only on a cut
-        // request (flag with a non-zero step) or new targets (2)
-        const u32 cut_flag = Rd<u32>(a1, offsetof(Binding::FrameData, camera_cut));
-        Core::Vkb::Aa::NoteFrameCut(cut_flag == 2 || (cut_flag == 1 && Rd<float>(a1, offsetof(Binding::FrameData, frame_step)) != 0.0f));
+    // The engine calls BeginRecording twice a frame: on its render thread with the FrameData and a third argument 0, before it records that frame, and on a job
+    // worker with another object and 1 (that object holds no cut flag; its call once overwrote the frame's cut in a shared slot). Only the first one
+    // starts a frame, on its own thread (F2b: frame generation takes the cut without an AA too).
+    if ((a2 & 0xff) == 0 && IsHeapPointer(a1)) {
+        Core::Vkb::Aa::OpenFrame(&FrameCameraCut, a1);
+    } else {
+        Core::Vkb::Aa::StartWithoutFrame();
     }
     if (!IsHeapPointer(device)) {
         return 0;
     }
+    NextPictureOfPlaces();
     NativeDevice::DrainDeferredFrees(); // the frees the engine asked for some frames ago (was reached through the writer announcements' frame start until 2026-11-20)
     InstallUnmapSlot();
     // The two buffers are one buffer each; the async dispatches of the frame read them through their views. For the length of the call the memory pointer, and until the next
@@ -562,7 +574,7 @@ u64 PS4_SYSV_ABI TagMap(u64 ctx, u64 resource, u64 subresource, u64 type, u64 a4
             t_dyn_map = {};
         }
         // the engine's Map runs here; the pointer it hands out is the buffer's own memory (in place) or another block (the frame ring)
-        const u64 original_map = Core::GuestHooks::OriginalEntry("Map");
+        static const u64 original_map = Core::GuestHooks::OriginalEntry("Map");
         const u64 out_map = StackArgument<u64>(caller_rsp, 0);
         if (original_map != 0 && out_map != 0 && (out_map & 7) == 0) {
             const u64 result = reinterpret_cast<GuestMap7>(original_map)(ctx, resource, subresource, type, a4, size, out_map);
@@ -579,7 +591,7 @@ u64 PS4_SYSV_ABI TagMap(u64 ctx, u64 resource, u64 subresource, u64 type, u64 a4
         TextureUsage(resource) == 3) {
         // A staging texture mapped for reading (the CPU's auto-exposure reads a 16x16 R32F luminance texture this way every frame). The engine's Map runs and hands
         // out the texture's memory and row pitch; the result of our copy into it is written there before the caller reads it
-        const u64 original_map = Core::GuestHooks::OriginalEntry("Map");
+        static const u64 original_map = Core::GuestHooks::OriginalEntry("Map");
         const u64 out_map = StackArgument<u64>(caller_rsp, 0);
         if (original_map != 0 && out_map != 0 && (out_map & 7) == 0) {
             Core::Device::DriverWork::Held copies;
@@ -603,7 +615,7 @@ u64 PS4_SYSV_ABI TagMap(u64 ctx, u64 resource, u64 subresource, u64 type, u64 a4
         // the surface info) and records a GPU copy of that block into the texture in the game's command buffer, which nobody runs. The
         // game fills small dynamic textures this way every frame (the water height maps the wetness pass reads: without them every vertex under the water's rest
         // height turned wet). The engine's function runs; the block is copied into our image when the CPU is done with it (device/texture_map.h).
-        const u64 original_map = Core::GuestHooks::OriginalEntry("Map");
+        static const u64 original_map = Core::GuestHooks::OriginalEntry("Map");
         const u64 out_map = StackArgument<u64>(caller_rsp, 0);
         if (original_map != 0 && out_map != 0 && (out_map & 7) == 0) {
             Core::Device::DriverWork::Held copies;

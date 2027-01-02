@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cstring>
 #include <mutex>
+#include <span>
 #include <vector>
 
 #include "base/types.h"
@@ -30,6 +31,13 @@ public:
         u64 age{};              ///< frames it waited to be recorded
     };
     enum class Found { None, Whole, Part, Waiting };
+    /// As a landing's submission: it is written by a parcel that goes to the card by itself, out of the submissions' order (the physics question's). Only DeliverParcel brings it to the
+    /// game, or it is given a submission's number later (Recorded).
+    static constexpr u64 Parcel = ~0ull;
+    /// A landing of a parcel, and how many of its bytes count (from the front; a landing written in part always counts whole)
+    struct Piece {
+        u64 id{}, bytes{~0ull};
+    };
 
     static constexpr u64 BeforeAt(u64 whole) {
         return (whole + 255) / 256 * 256;
@@ -109,6 +117,43 @@ public:
         }
         list = std::move(left);
         count.store(list.size(), std::memory_order_release);
+    }
+    /// The card is done with a parcel: its landings `pieces` are copied into the game's memory, and what the submissions up to `completed` made. An older landing of the same memory comes
+    /// first: when the card has not finished that one and it is on its way (up to submission `sent`), its submission is returned, to wait for and ask again. 0: all are copied.
+    template <class F>
+    u64 DeliverParcel(std::span<const Piece> pieces, u64 completed, u64 sent, std::vector<Landing>& done, F&& visible) {
+        const std::scoped_lock lock{mutex};
+        std::vector<Landing> left;
+        u64 wait_for = 0;
+        for (const Landing& l : list) {
+            const auto piece = std::ranges::find(pieces, l.id, &Piece::id);
+            bool behind = false;
+            for (const Landing& o : left) {
+                if (l.address >= o.address + o.bytes || o.address >= l.address + l.bytes) {
+                    continue;
+                }
+                if (piece == pieces.end()) {
+                    behind = true;
+                } else if (o.submission != 0 && o.submission <= sent) { // (one that is not recorded or not on its way yet is not older work of the question's queue: that is all in front of the parcel)
+                    behind = true;
+                    wait_for = std::max(wait_for, o.submission);
+                }
+            }
+            if (behind || (piece == pieces.end() && (l.submission == 0 || l.submission > completed))) {
+                left.push_back(l);
+                continue;
+            }
+            visible(l);
+            if (l.partial) {
+                CopyChanged(l);
+            } else {
+                std::memcpy(l.game, l.host + l.rest, piece == pieces.end() ? l.bytes : std::min(l.bytes, piece->bytes));
+            }
+            done.push_back(l);
+        }
+        list = std::move(left);
+        count.store(list.size(), std::memory_order_release);
+        return wait_for;
     }
     /// Once a frame: work that was given up after its landing was made never records it. It would hold back every later one of the same range: it goes after this many frames.
     void DropAbandoned(u64 frames, std::vector<Landing>& dropped) {

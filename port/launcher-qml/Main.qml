@@ -552,6 +552,36 @@ ApplicationWindow {
 
                             SettingRow { label: "Display"; Seg { width: parent.width; key: "display_mode" } }
                             SettingRow { label: "Resolution"; Pick { width: parent.width; key: "resolution" } }
+                            // Resolution on Custom: the player's own width x height, stored as soon as it is a usable size
+                            SettingRow {
+                                label: "Custom size"
+                                visible: { launcher.revision; return launcher.value("resolution") === "custom" }
+                                onVisibleChanged: if (visible) sizeField.text = launcher.value("custom_size")
+                                TextField {
+                                    id: sizeField
+                                    width: 130
+                                    height: 34
+                                    text: launcher.value("custom_size")
+                                    color: theme.text
+                                    font.pixelSize: 13
+                                    leftPadding: 12
+                                    verticalAlignment: TextInput.AlignVCenter
+                                    selectByMouse: true
+                                    background: Rectangle { radius: 8; color: theme.bg; border.color: sizeField.activeFocus ? theme.accent : theme.line }
+                                    onTextEdited: launcher.setValue("custom_size", text)
+                                }
+                                Text {
+                                    anchors.left: sizeField.right
+                                    anchors.leftMargin: 10
+                                    anchors.right: parent.right
+                                    height: 34
+                                    verticalAlignment: Text.AlignVCenter
+                                    text: launcher.usableSize(sizeField.text) ? "Experimental" : "Not possible"
+                                    color: theme.dim
+                                    font.pixelSize: 12
+                                    elide: Text.ElideRight
+                                }
+                            }
                             SettingRow { label: "Frame rate"; Seg { width: parent.width; key: "frame_rate" } }
                             // the plain anti-aliasing (SMAA / TAA): off and greyed while an upscaler runs, the upscaler is the AA then
                             SettingRow { label: "Anti-aliasing"; Seg { width: parent.width; key: "aa"; enabled: upSeg.kind === "off" } }
@@ -575,10 +605,11 @@ ApplicationWindow {
                                 label: "Frame generation"
                                 Seg { width: parent.width; key: "frame_generation"; enabled: launcher.revision >= 0 && String(launcher.value("frame_rate")) !== "30" }
                             }
-                            // NVIDIA Reflex: the game waits so it does not run ahead of the GPU (less input delay); Auto = on with DLSS frame generation.
+                            // NVIDIA Reflex: the game waits so it does not run ahead of the GPU (less input delay); on in any case
+                            // while DLSS frame generation runs, which needs it. Shared with the in-game menu (tlg.ini nvidia_reflex).
                             SettingRow {
                                 label: "NVIDIA Reflex"
-                                Seg { width: parent.width; key: "reflex" }
+                                Seg { width: parent.width; key: "nvidia_reflex" }
                             }
                             SettingRow { label: "Language"; Pick { width: parent.width; key: "game_language" } }
 
@@ -683,6 +714,8 @@ ApplicationWindow {
                             SettingRow { label: "Graphics card"; Pick { width: parent.width; key: "gpu_id" } }
                             // shadows and textures together (tlg.ini); Custom shows when the in-game menu changed one of them
                             SettingRow { label: "Graphics quality"; Seg { width: parent.width; key: "graphics_quality" } }
+                            // how the engine spreads its work, by the graphics card or by hand (tlg.ini engine_preset, from the next start)
+                            SettingRow { label: "Engine mode"; Pick { width: parent.width; key: "engine_preset" } }
                             SettingRow { label: "Shadow resolution"; Seg { width: parent.width; key: "shadow_scale" } }
                             SettingRow { label: "Texture filtering"; Seg { width: parent.width; key: "aniso" } }
                             SettingRow { label: "VSync"; Toggle { width: parent.width; key: "vsync" } }

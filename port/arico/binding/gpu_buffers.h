@@ -16,7 +16,8 @@ struct MeshBuffer {
     u8 unused_040[0x8];
     u64 vertex_buffer; ///< address of a VertexBuffer
     u64 index_buffer; ///< address of its IndexInfo, 0 = drawn without indices
-    u8 unused_058[0x10];
+    u8 unused_058[0x8];
+    u64 entry_list; ///< address of entry_count addresses
     u32 entry_count;
     u8 unused_06c[0xc];
     u16 layout_word;
@@ -24,6 +25,7 @@ struct MeshBuffer {
 static_assert(offsetof(MeshBuffer, holder) == 0x38);
 static_assert(offsetof(MeshBuffer, vertex_buffer) == 0x48);
 static_assert(offsetof(MeshBuffer, index_buffer) == 0x50);
+static_assert(offsetof(MeshBuffer, entry_list) == 0x60);
 static_assert(offsetof(MeshBuffer, entry_count) == 0x68);
 static_assert(offsetof(MeshBuffer, layout_word) == 0x78);
 
@@ -94,7 +96,10 @@ struct MappedBufferHolder {
     u8 unused_000[0x20];
     u64 buffer; ///< the MappedBuffer
     u64 input_view; ///< what a shader reads the buffer through
+    u8 unused_030[0x8];
+    u64 upload_frame; ///< equal to the RenderDevice's frame_counter: nothing is uploaded again this frame
 };
+static_assert(offsetof(MappedBufferHolder, upload_frame) == 0x38);
 static_assert(offsetof(MappedBufferHolder, buffer) == 0x20);
 static_assert(offsetof(MappedBufferHolder, input_view) == 0x28);
 

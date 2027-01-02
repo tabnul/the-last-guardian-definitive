@@ -64,4 +64,22 @@ inline constexpr s64 PaintTricoValuesBelowFrame = 0x6c;
 inline constexpr s64 PaintSprayColoursBelowFrame = 0xb0;
 inline constexpr s64 PaintSprayValuesBelowFrame = 0xac;
 
+/// the loop that makes the additive difference of two poses: its weight, and the record of the pose stage it belongs to (its address)
+inline constexpr u64 PoseDifferenceWeightBelowFrame = 0x58;
+inline constexpr u64 PoseDifferenceCallBelowFrame = 0x88;
+/// the loop that mixes two poses with a weight for each joint: the record of the pose stage, the two poses and the result (addresses)
+inline constexpr u64 JointMixCallBelowFrame = 0x40;
+inline constexpr u64 JointMixTopPoseBelowFrame = 0x48;
+inline constexpr u64 JointMixResultBelowFrame = 0x50;
+inline constexpr u64 JointMixLowerPoseBelowFrame = 0x60;
+/// the loop over the ragdoll's bone rays: the solver, the cast request, where the request's last word comes from, the physics manager,
+/// and the object the answer holds
+inline constexpr u64 BoneRaySolverBelowFrame = 0x178;
+inline constexpr u64 BoneRayRequestBelowFrame = 0xf0;
+inline constexpr u64 BoneRayLastWordBelowFrame = 0x140;
+inline constexpr u64 BoneRayManagerBelowFrame = 0x170;
+inline constexpr u64 BoneRayHitObjectBelowFrame = 0x48;
+/// an animation layer node that hands the pin prediction over: the record of its tick call (its address)
+inline constexpr u64 PinCallBelowFrame = 0x40;
+
 } // namespace Core::Binding

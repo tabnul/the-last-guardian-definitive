@@ -20,7 +20,16 @@
 
 namespace Core::Vkb::Aa {
 namespace {
-std::atomic<bool> frame_cut{false}; ///< K4: the engine's camera-cut flag of the frame being recorded (render thread)
+/// K4: the frame this thread records (OpenFrame), and a cut of an earlier frame of this thread that no combine took
+struct RecordedFrame {
+    CutOf cut_of = nullptr;
+    u64 frame = 0;
+    bool combined = false;
+    bool cut_at_open = false;
+};
+thread_local RecordedFrame t_frame_recorded;
+thread_local bool t_cut_carried = false;
+std::atomic<u64> c_cut_frames{0}, c_cut_carried{0}, c_combines_outside_frame{0}, c_second_combines{0}, c_starts_without_frame{0};
 
 bool JitterWanted() {
     static const bool on = Core::Diag::On("TLG_VKB_AA_JITTER", true);
@@ -142,12 +151,33 @@ bool DrawJitter(u64 depth_view_id, bool depth_write, bool geometry, bool samples
     return on;
 }
 
-void NoteFrameCut(bool cut) {
-    frame_cut.store(cut, std::memory_order_relaxed);
+void OpenFrame(CutOf cut_of, u64 frame) {
+    RecordedFrame& last = t_frame_recorded;
+    if (last.cut_of != nullptr && !last.combined && last.cut_at_open) { // a cut frame without a combine (the AA did not run): the AA's next run still follows the cut
+        t_cut_carried = true;
+        c_cut_carried.fetch_add(1, std::memory_order_relaxed);
+    }
+    last = {.cut_of = cut_of, .frame = frame, .combined = false, .cut_at_open = cut_of(frame)};
+}
+
+void StartWithoutFrame() {
+    c_starts_without_frame.fetch_add(1, std::memory_order_relaxed);
 }
 
 bool TakeFrameCut() {
-    return frame_cut.exchange(false, std::memory_order_relaxed);
+    RecordedFrame& open = t_frame_recorded;
+    if (open.cut_of == nullptr) { // a combine on a thread that starts no frames: no frame to take the cut of (counted)
+        c_combines_outside_frame.fetch_add(1, std::memory_order_relaxed);
+        return std::exchange(t_cut_carried, false);
+    }
+    if (std::exchange(open.combined, true)) {
+        c_second_combines.fetch_add(1, std::memory_order_relaxed); // a second combine in one frame takes the frame's cut too
+    }
+    const bool cut = open.cut_of(open.frame) || std::exchange(t_cut_carried, false);
+    if (cut) {
+        c_cut_frames.fetch_add(1, std::memory_order_relaxed);
+    }
+    return cut;
 }
 
 std::array<float, 2> OnCombineQueued() {
@@ -190,6 +220,9 @@ void ReportJitter(nlohmann::json& report) {
     report["jittered_draws"] = c_jittered.load();
     report["jittered_mesh_redraws"] = c_jittered_meshes.load();
     report["scene_depth_notes_on_workers"] = c_depth_notes_on_workers.load();
+    report["camera_cut"] = {{"cut_frames", c_cut_frames.load()}, {"carried_to_next_combine", c_cut_carried.load()},
+                            {"combines_outside_a_frame", c_combines_outside_frame.load()}, {"second_combines_in_a_frame", c_second_combines.load()},
+                            {"starts_without_frame_data", c_starts_without_frame.load()}};
     report["mesh_key_index_data"] = MeshKeySwitch(); // issue 54
 }
 

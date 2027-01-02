@@ -22,6 +22,10 @@ Result DispatchFrom(QueueId queue, u64 context, bool async, const DispatchArgume
     static thread_local StageStorage storage;
     Vkb::Compute::Choice choice;
     if (!Vkb::Compute::Choose(context, async, arguments.x, arguments.y, arguments.z, arguments.is_indirect, user_words, choice)) {
+        if (async && choice.counters != 0) { // its program is still being built: the counters it starts from are written all the same, the draws after it read them
+            const DispatchState counters_only{.program = {}, .compute = ReadStage(AsyncTables(context), {}, choice.counters, storage)};
+            (void)Current().Dispatch(queue, counters_only, arguments);
+        }
         return Result::Done; // nothing to run: left out and counted with its reason there
     }
     DispatchState state{.program = choice.program,

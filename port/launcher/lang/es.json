@@ -37,6 +37,8 @@
     "launcher.flag_reinit_lock_hint": "Corrección del cierre al cargar del issue #19. Interruptor de prueba: desactivado es el comportamiento sin la corrección.",
     "launcher.flag_sema_fast": "Señales más rápidas entre hilos del juego",
     "launcher.flag_sema_fast_hint": "Corrección del issue #41: los hilos del juego se esperan menos entre sí, unos pocos por ciento más de FPS, sobre todo en CPU más lentas. Activado por defecto.",
+    "launcher.flag_new_engine": "Motor de velocidad",
+    "launcher.flag_new_engine_hint": "Más FPS: el trabajo del juego se reparte mejor entre los núcleos del procesador. Desactívalo solo para buscar un fallo: entonces el juego funciona a su manera original. Activado por defecto.",
     "launcher.flag_vk_validation": "Validación de Vulkan",
     "launcher.flag_vk_validation_hint": "Comprueba cada llamada gráfica. Muy lento y solo funciona con el Vulkan SDK instalado. Para desarrolladores.",
     "launcher.flags_game": "Pruebas",
@@ -138,6 +140,9 @@
     "launcher.frame_rate": "Tasa de fotogramas (experimental)",
     "launcher.resolution": "Resolución",
     "launcher.resolution_hint": "Renderizado nativo; más ancho que 16:9 muestra más de la escena y lleva el HUD hacia los bordes",
+    "launcher.resolution_custom": "Personalizado",
+    "launcher.resolution_custom_hint": "Tu propio tamaño de imagen, para una pantalla que no está en la lista, como un móvil o una tableta a la que transmites. Escribe el ancho y el alto de esa pantalla en píxeles, por ejemplo 2556 x 1179. Funcionan los formatos de 5:4 a 32:9, hasta 7680 x 2160. Los formatos que no están en la lista son experimentales.",
+    "launcher.resolution_custom_bad": "Este tamaño no se puede usar",
     "launcher.fps_30": "30 FPS (como en PS4)",
     "launcher.fps_60": "60 FPS",
     "launcher.fps_unlocked": "Desbloqueado",
@@ -537,7 +542,14 @@
     "launcher.classic_notice_title": "Arico Engine",
     "launcher.classic_notice": "El motor clásico ya no forma parte del port. El juego funciona ahora con Arico Engine. El resto de tus ajustes se quedan como estaban.\n\nSi algo se ve mal o va lento, informa del problema con el registro para que se pueda corregir. La última versión con el motor clásico es {version}.",
     "launcher.row_disabled": "desactivado",
-    "launcher.old_version": "Versión del juego {version}: instala la actualización 01.03, el juego no se inicia sin ella"
+    "launcher.old_version": "Versión del juego {version}: instala la actualización 01.03, el juego no se inicia sin ella",
+    "launcher.nvidia_reflex": "NVIDIA Reflex",
+    "launcher.nvidia_reflex_hint": "El juego espera justo lo necesario para no adelantarse a la tarjeta gráfica. Lee tu entrada más tarde, así la imagen responde antes. Activado + Boost además mantiene alta la frecuencia de la tarjeta. Solo tarjetas NVIDIA. Sigue activado mientras funciona la generación de fotogramas DLSS, que lo necesita. También se puede cambiar en el juego, al instante.",
+    "launcher.nvidia_reflex_off": "Desactivado",
+    "launcher.nvidia_reflex_on": "Activado",
+    "launcher.nvidia_reflex_boost": "Activado + Boost",
+    "launcher.nvidia_reflex_held": "Activado mientras funciona la generación de fotogramas DLSS: necesita NVIDIA Reflex. Tu elección se aplica cuando la generación de fotogramas está desactivada.",
+    "launcher.nvidia_reflex_none": "No disponible: el juego no encontró NVIDIA Reflex en esta tarjeta gráfica o controlador."
   },
   "items": {
     "menu:sharpen": {
@@ -797,6 +809,32 @@
       "name": "Sombras ligeras",
       "what": "Omite la más cercana de las cuatro capas de sombra del juego, como hace el propio juego en algunas zonas. Unos pocos % más de FPS en CPU antiguas y en Steam Deck; las sombras cerca de la cámara quedan algo más suaves. Desactivado es como se lanzó."
     },
+    "menu:feather_count": {
+      "name": "Plumas",
+      "what": "Dibuja todas las plumas de Trico (y otro pelaje), una de cada dos o una de cada tres, en la imagen y en las sombras. Las demás siguen moviéndose, solo que no se ven. Para gráficos integrados en el procesador; Trico se ve menos tupido.",
+      "choices": {
+        "100": "Todas",
+        "50": "La mitad",
+        "33": "Un tercio"
+      }
+    },
+    "menu:fog_detail": {
+      "name": "Detalle de la niebla",
+      "what": "Se aplica tras reiniciar. Con qué finura se calculan la luz y la niebla en la imagen: las 128 x 72 del juego o la mitad de ambas. La mitad es para gráficos integrados en el procesador; los rayos de luz se suavizan.",
+      "choices": {
+        "100": "Completo",
+        "50": "La mitad"
+      }
+    },
+    "menu:engine_preset": {
+      "name": "Modo del motor",
+      "what": "Se aplica tras reiniciar. Cómo reparte el motor su trabajo, nunca cómo se ve el juego. Automático se guía por la tarjeta gráfica en uso. Tarjeta dedicada hace más cosas a la vez y mantiene los hilos despiertos; Gráficos integrados ahorra la energía que comparten el procesador y el chip gráfico.",
+      "choices": {
+        "auto": "Automático",
+        "dedicated": "Tarjeta dedicada",
+        "integrated": "Gráficos integrados"
+      }
+    },
     "menu:leaf_ao": {
       "name": "Sombra realista de árboles",
       "what": "Las copas de los árboles se ven planas y demasiado claras: la luz en su interior no tiene sombra entre las capas de hojas. Esto oscurece la luz dentro de las copas.",
@@ -852,6 +890,15 @@
         "2": "Completos",
         "3": "Completos y brillantes",
         "4": "Desvanecidos"
+      }
+    },
+    "menu:nvidia_reflex": {
+      "name": "NVIDIA Reflex",
+      "what": "El juego espera justo lo necesario para no adelantarse a la tarjeta gráfica. Lee tu entrada más tarde, así la imagen responde antes. Activado + Boost además mantiene alta la frecuencia de la tarjeta. Solo tarjetas NVIDIA. Sigue activado mientras funciona la generación de fotogramas DLSS, que lo necesita. También se puede cambiar en el juego, al instante.",
+      "choices": {
+        "0": "Desactivado",
+        "1": "Activado",
+        "2": "Activado + Boost"
       }
     }
   },
@@ -1241,6 +1288,19 @@
     "%s could not start. Updating the graphics driver may help. Anti-aliasing is now set to FSR 3.1.": "%s no pudo iniciarse. Actualizar el controlador gráfico puede ayudar. El antialiasing ahora está en FSR 3.1.",
     "%s stopped working. FSR 3.1 is used until the game is restarted.": "%s ha dejado de funcionar. Se usa FSR 3.1 hasta que se reinicie el juego.",
     "Shadow timing": "Ritmo de sombras",
+    "Feathers": "Plumas",
+    "All (default)": "Todas (predeterminado)",
+    "Half": "La mitad",
+    "A third": "Un tercio",
+    "Draws every feather of Trico (and other fur), every second or every third, in the picture and in the shadows. The others still move, they are only not seen. For graphics inside the processor; Trico looks thinner.": "Dibuja todas las plumas de Trico (y otro pelaje), una de cada dos o una de cada tres, en la imagen y en las sombras. Las demás siguen moviéndose, solo que no se ven. Para gráficos integrados en el procesador; Trico se ve menos tupido.",
+    "Fog detail": "Detalle de la niebla",
+    "Full (default)": "Completo (predeterminado)",
+    "Applies after a restart. How finely light and fog are worked out across the picture: the game's 128 x 72 or half of both. Half is for graphics inside the processor; light shafts get softer.": "Se aplica tras reiniciar. Con qué finura se calculan la luz y la niebla en la imagen: las 128 x 72 del juego o la mitad de ambas. La mitad es para gráficos integrados en el procesador; los rayos de luz se suavizan.",
+    "Engine mode": "Modo del motor",
+    "Automatic (default)": "Automático (predeterminado)",
+    "Dedicated card": "Tarjeta dedicada",
+    "Integrated graphics": "Gráficos integrados",
+    "Applies after a restart. How the engine spreads its work, never how the game looks. Automatic goes by the graphics card in use. Dedicated card does more at the same time and keeps threads awake; Integrated graphics saves power that the processor and the graphics chip share.": "Se aplica tras reiniciar. Cómo reparte el motor su trabajo, nunca cómo se ve el juego. Automático se guía por la tarjeta gráfica en uso. Tarjeta dedicada hace más cosas a la vez y mantiene los hilos despiertos; Gráficos integrados ahorra la energía que comparten el procesador y el chip gráfico.",
     "Staggered (faster)": "Escalonado (más rápido)",
     "Redraws the far shadow maps less often: the nearest every frame, the next every 2nd frame, the far ones every 3rd. A few FPS more on the Steam Deck; far shadows can trail moving objects by a frame. Every frame is as shipped.": "Redibuja los mapas de sombras lejanos con menos frecuencia: el más cercano en cada fotograma, el siguiente cada 2 fotogramas y los lejanos cada 3. Unos FPS más en Steam Deck; las sombras lejanas pueden ir un fotograma por detrás de los objetos en movimiento. Cada fotograma es como venía de fábrica.",
     "It works on top of an anti-aliasing (DLAA, FSR or TAA) or an upscaler: it uses their depth and motion.": "Funciona sobre un suavizado (DLAA, FSR o TAA) o un reescalador: usa su profundidad y su movimiento.",
@@ -1250,8 +1310,20 @@
     "The size of the picture the game draws. Set at start: changing it needs Apply and restart (or applies at the next start). Smaller is faster; on a Steam Deck connected to a TV, 1280 x 720 (16:9) fits the TV and runs best. 21:9 and 32:9 widen the view; 32:9 is experimental.": "El tamaño de la imagen que dibuja el juego. Se fija al iniciar: cambiarlo requiere Aplicar y reiniciar (o se aplica en el próximo inicio). Más pequeño es más rápido; en una Steam Deck conectada a un televisor, 1280 x 720 (16:9) encaja con el televisor y funciona mejor. 21:9 y 32:9 amplían la vista; 32:9 es experimental.",
     "Now:": "Ahora:",
     "TLG_RESOLUTION is set outside the game and wins at the next start:": "TLG_RESOLUTION está definido fuera del juego y manda en el próximo inicio:",
+    "Your own picture size, for a screen that is not in the list, such as a phone or tablet you stream to. Type the width and height of that screen in pixels. Shapes from 5:4 to 32:9 work; a size outside the limits becomes the nearest one that fits. Shapes that are not in the list are experimental.": "Tu propio tamaño de imagen, para una pantalla que no está en la lista, como un móvil o una tableta a la que transmites. Escribe el ancho y el alto de esa pantalla en píxeles. Funcionan los formatos de 5:4 a 32:9; un tamaño fuera de los límites pasa al más cercano que sirva. Los formatos que no están en la lista son experimentales.",
+    "Custom width": "Ancho propio",
+    "Custom height": "Alto propio",
     "Older release": "Versión anterior",
     "The Arico Engine cannot run with this version of the game.\n\nUntil this is fixed you can play with an older release: %s is the last one with the Classic Engine.\n\nPlease report this, so it can be fixed: the Report button opens a form on GitHub.": "Arico Engine no funciona con esta versión del juego.\n\nHasta que se arregle puedes jugar con una versión anterior del port: %s es la última con el motor clásico.\n\nInforma de ello para que se pueda arreglar: el botón «Informar» abre un formulario en GitHub.",
-    "Report": "Informar"
+    "Report": "Informar",
+    "On": "Activado",
+    "On + Boost": "Activado + Boost",
+    "The game waits just long enough that it does not run ahead of the graphics card: it reads your input later, so the picture answers sooner. On + Boost also keeps the card's clock up. Changes apply at once.": "El juego espera justo lo necesario para no adelantarse a la tarjeta gráfica: lee tu entrada más tarde, así la imagen responde antes. Activado + Boost además mantiene alta la frecuencia de la tarjeta. Los cambios se aplican al instante.",
+    "NVIDIA Reflex": "NVIDIA Reflex",
+    "Not available": "No disponible",
+    "Not available here: it needs an NVIDIA graphics card and driver with NVIDIA Reflex.": "No disponible aquí: necesita una tarjeta gráfica NVIDIA y un controlador con NVIDIA Reflex.",
+    "On (frame generation)": "Activado (generación de fotogramas)",
+    "NVIDIA cards only.": "Solo tarjetas NVIDIA.",
+    "On now: DLSS frame generation needs it and keeps it on. Your choice Off applies again when frame generation is off.": "Activado ahora: la generación de fotogramas DLSS lo necesita y lo mantiene activado. Tu elección Desactivado vuelve a aplicarse cuando la generación de fotogramas está desactivada."
   }
 }

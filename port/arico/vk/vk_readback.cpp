@@ -65,7 +65,7 @@ Result Refuse(TextureId id, u32 subresource, const std::string& why) {
 }
 
 Copies::Memory Make(u64 bytes) {
-    const VkBufferCreateInfo ci{.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = bytes, .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT, .sharingMode = VK_SHARING_MODE_EXCLUSIVE};
+    const VkBufferCreateInfo ci{.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = bytes, .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT, .sharingMode = Vkb::Device::Instance().BufferSharing(), .queueFamilyIndexCount = Vkb::Device::Instance().BufferFamilyCount(), .pQueueFamilyIndices = Vkb::Device::Instance().BufferFamilies()};
     const VmaAllocationCreateInfo want{.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT, .usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST};
     Copies::Memory made;
     VmaAllocationInfo info{};
@@ -120,7 +120,7 @@ Result Prepare(TextureId id, u32 subresource) {
     const vk::BufferImageCopy region{.imageSubresource = {vk::ImageAspectFlagBits::eColor, part.mip, volume ? 0u : part.layer, 1},
                                      .imageExtent = {extent.width, extent.height, extent.depth}};
     Stream::NoteBytes(Work::Copy, bytes);
-    Stream::Defer(Work::Copy, [copies, next, image = texture.image, to = vk::Buffer{buffer}, region](vk::CommandBuffer cmd) {
+    Stream::DeferSaid(Work::Copy, {Stream::ImageUse(texture.image, false), Stream::BufferUse(vk::Buffer{buffer}, 0, VK_WHOLE_SIZE, true)}, [copies, next, image = texture.image, to = vk::Buffer{buffer}, region](vk::CommandBuffer cmd) {
         Stream::Hazard(cmd, {Stream::ImageUse(image, false)});
         cmd.copyImageToBuffer(image, vk::ImageLayout::eGeneral, to, region);
         const vk::MemoryBarrier2 to_host{.srcStageMask = vk::PipelineStageFlagBits2::eCopy,

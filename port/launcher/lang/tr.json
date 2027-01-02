@@ -37,6 +37,8 @@
     "launcher.flag_reinit_lock_hint": "Sorun #19'daki yükleme çökmesi için düzeltme. Test anahtarı: kapalı, düzeltme olmadan davranıştır.",
     "launcher.flag_sema_fast": "Oyun iş parçacıkları arasında daha hızlı sinyaller",
     "launcher.flag_sema_fast_hint": "Issue #41 düzeltmesi: oyunun iş parçacıkları birbirini daha az bekler, yüzde birkaç daha fazla FPS, en çok yavaş işlemcilerde. Varsayılan olarak açık.",
+    "launcher.flag_new_engine": "Hız motoru",
+    "launcher.flag_new_engine_hint": "Daha fazla FPS: oyunun işi işlemci çekirdeklerine daha iyi dağıtılır. Yalnızca bir hata ararken kapatın: o zaman oyun kendi özgün yöntemiyle çalışır. Varsayılan olarak açık.",
     "launcher.flag_vk_validation": "Vulkan doğrulaması",
     "launcher.flag_vk_validation_hint": "Her grafik çağrısını denetler. Çok yavaştır ve yalnızca Vulkan SDK kuruluyken çalışır. Geliştiriciler için.",
     "launcher.flags_game": "Testler",
@@ -117,6 +119,9 @@
     "launcher.frame_rate": "Kare hızı (deneysel)",
     "launcher.resolution": "Çözünürlük",
     "launcher.resolution_hint": "Yerel olarak işlenir; 16:9'dan geniş olanlar sahnenin daha fazlasını gösterir ve HUD'u kenarlara taşır",
+    "launcher.resolution_custom": "Özel",
+    "launcher.resolution_custom_hint": "Listede olmayan bir ekran için kendi görüntü boyutun, örneğin yayın yaptığın bir telefon veya tablet. O ekranın genişliğini ve yüksekliğini piksel olarak yaz, örneğin 2556 x 1179. 5:4 ile 32:9 arasındaki oranlar çalışır, en fazla 7680 x 2160. Listede olmayan oranlar deneyseldir.",
+    "launcher.resolution_custom_bad": "Bu boyut kullanılamaz",
     "launcher.fps_30": "30 FPS (PS4'teki gibi)",
     "launcher.fps_60": "60 FPS",
     "launcher.fps_unlocked": "Sınırsız",
@@ -542,7 +547,14 @@
     "launcher.deck_sr2_edge_hint": "@thearturord'dan, teşekkürler! Trico'nun bağlama adımını oyun nesne tablosunu sıfırlayana kadar bekletir, böylece uyuyan işçiler sırayı değiştiremez. \"İşçiler beklerken uyusun\" ile birlikte kullanın.",
     "launcher.classic_notice_title": "Arico Engine",
     "launcher.classic_notice": "Klasik Motor artık portun bir parçası değil. Oyun artık Arico Engine ile çalışıyor. Diğer ayarlarınız olduğu gibi kalır.\n\nBir şey yanlış görünürse veya kötü çalışırsa düzeltilebilmesi için günlükle birlikte bildirin. Klasik Motor'u içeren son sürüm {version}.",
-    "launcher.row_disabled": "devre dışı"
+    "launcher.row_disabled": "devre dışı",
+    "launcher.nvidia_reflex": "NVIDIA Reflex",
+    "launcher.nvidia_reflex_hint": "Oyun, ekran kartının önüne geçmeyecek kadar bekler. Girdinizi daha geç okur, böylece görüntü daha çabuk tepki verir. Açık + Boost ayrıca kartın saat hızını yüksek tutar. Yalnızca NVIDIA kartları. DLSS kare oluşturma çalışırken, ona gerektiği için açık kalır. Oyun içinde de hemen değiştirilebilir.",
+    "launcher.nvidia_reflex_off": "Kapalı",
+    "launcher.nvidia_reflex_on": "Açık",
+    "launcher.nvidia_reflex_boost": "Açık + Boost",
+    "launcher.nvidia_reflex_held": "DLSS kare oluşturma çalışırken açık: NVIDIA Reflex'e ihtiyaç duyar. Seçiminiz kare oluşturma kapalıyken geçerlidir.",
+    "launcher.nvidia_reflex_none": "Kullanılamaz: oyun bu ekran kartında veya sürücüde NVIDIA Reflex bulamadı."
   },
   "items": {
     "menu:sharpen": {
@@ -802,6 +814,32 @@
       "name": "Hafif gölgeler",
       "what": "Oyunun dört gölge katmanından kameraya en yakın olanı çıkarır; oyun bazı bölgelerde bunu zaten kendisi yapar. Eski CPU'larda ve Steam Deck'te birkaç % daha fazla FPS; kameraya yakın gölgeler biraz yumuşar. Kapalı, oyunun çıktığı hâlidir."
     },
+    "menu:feather_count": {
+      "name": "Tüyler",
+      "what": "Trico'nun tüylerinin (ve diğer postların) tümünü, ikide birini veya üçte birini görüntüde ve gölgelerde çizer. Diğerleri hareket etmeye devam eder, yalnızca görünmez. İşlemciye tümleşik grafikler içindir; Trico daha seyrek görünür.",
+      "choices": {
+        "100": "Tümü",
+        "50": "Yarısı",
+        "33": "Üçte biri"
+      }
+    },
+    "menu:fog_detail": {
+      "name": "Sis ayrıntısı",
+      "what": "Yeniden başlattıktan sonra geçerli olur. Işık ve sisin görüntü üzerinde ne kadar ince hesaplandığı: oyunun 128 x 72 değeri veya ikisinin de yarısı. Yarısı, işlemciye tümleşik grafikler içindir; ışık huzmeleri yumuşar.",
+      "choices": {
+        "100": "Tam",
+        "50": "Yarısı"
+      }
+    },
+    "menu:engine_preset": {
+      "name": "Motor modu",
+      "what": "Yeniden başlattıktan sonra geçerli olur. Motorun işini nasıl dağıttığını belirler, oyunun görünüşünü asla değiştirmez. Otomatik, kullanılan ekran kartına göre seçer. Harici ekran kartı aynı anda daha çok iş yapar ve iş parçacıklarını uyanık tutar; Tümleşik grafik, işlemci ile grafik yongasının paylaştığı gücü korur.",
+      "choices": {
+        "auto": "Otomatik",
+        "dedicated": "Harici ekran kartı",
+        "integrated": "Tümleşik grafik"
+      }
+    },
     "menu:leaf_ao": {
       "name": "Gerçekçi ağaç gölgesi",
       "what": "Ağaç tepeleri düz ve fazla parlak görünür: içlerindeki ışıkta yaprak katmanları arasında gölge yoktur. Bu ayar tepelerin içindeki ışığı koyulaştırır.",
@@ -857,6 +895,15 @@
         "2": "Tam",
         "3": "Tam ve parlayan",
         "4": "Solmuş"
+      }
+    },
+    "menu:nvidia_reflex": {
+      "name": "NVIDIA Reflex",
+      "what": "Oyun, ekran kartının önüne geçmeyecek kadar bekler. Girdinizi daha geç okur, böylece görüntü daha çabuk tepki verir. Açık + Boost ayrıca kartın saat hızını yüksek tutar. Yalnızca NVIDIA kartları. DLSS kare oluşturma çalışırken, ona gerektiği için açık kalır. Oyun içinde de hemen değiştirilebilir.",
+      "choices": {
+        "0": "Kapalı",
+        "1": "Açık",
+        "2": "Açık + Boost"
       }
     }
   },
@@ -1252,6 +1299,19 @@
     "%s could not start. Updating the graphics driver may help. Anti-aliasing is now set to FSR 3.1.": "%s başlatılamadı. Ekran kartı sürücüsünü güncellemek yardımcı olabilir. Kenar yumuşatma artık FSR 3.1 olarak ayarlandı.",
     "%s stopped working. FSR 3.1 is used until the game is restarted.": "%s çalışmayı durdurdu. Oyun yeniden başlatılana kadar FSR 3.1 kullanılıyor.",
     "Shadow timing": "Gölge zamanlaması",
+    "Feathers": "Tüyler",
+    "All (default)": "Tümü (varsayılan)",
+    "Half": "Yarısı",
+    "A third": "Üçte biri",
+    "Draws every feather of Trico (and other fur), every second or every third, in the picture and in the shadows. The others still move, they are only not seen. For graphics inside the processor; Trico looks thinner.": "Trico'nun tüylerinin (ve diğer postların) tümünü, ikide birini veya üçte birini görüntüde ve gölgelerde çizer. Diğerleri hareket etmeye devam eder, yalnızca görünmez. İşlemciye tümleşik grafikler içindir; Trico daha seyrek görünür.",
+    "Fog detail": "Sis ayrıntısı",
+    "Full (default)": "Tam (varsayılan)",
+    "Applies after a restart. How finely light and fog are worked out across the picture: the game's 128 x 72 or half of both. Half is for graphics inside the processor; light shafts get softer.": "Yeniden başlattıktan sonra geçerli olur. Işık ve sisin görüntü üzerinde ne kadar ince hesaplandığı: oyunun 128 x 72 değeri veya ikisinin de yarısı. Yarısı, işlemciye tümleşik grafikler içindir; ışık huzmeleri yumuşar.",
+    "Engine mode": "Motor modu",
+    "Automatic (default)": "Otomatik (varsayılan)",
+    "Dedicated card": "Harici ekran kartı",
+    "Integrated graphics": "Tümleşik grafik",
+    "Applies after a restart. How the engine spreads its work, never how the game looks. Automatic goes by the graphics card in use. Dedicated card does more at the same time and keeps threads awake; Integrated graphics saves power that the processor and the graphics chip share.": "Yeniden başlattıktan sonra geçerli olur. Motorun işini nasıl dağıttığını belirler, oyunun görünüşünü asla değiştirmez. Otomatik, kullanılan ekran kartına göre seçer. Harici ekran kartı aynı anda daha çok iş yapar ve iş parçacıklarını uyanık tutar; Tümleşik grafik, işlemci ile grafik yongasının paylaştığı gücü korur.",
     "Staggered (faster)": "Kademeli (daha hızlı)",
     "Redraws the far shadow maps less often: the nearest every frame, the next every 2nd frame, the far ones every 3rd. A few FPS more on the Steam Deck; far shadows can trail moving objects by a frame. Every frame is as shipped.": "Uzak gölge haritalarını daha seyrek yeniden çizer: en yakını her karede, sonraki her 2. karede, uzaklar her 3. karede. Steam Deck'te birkaç FPS fazla; uzak gölgeler hareketli nesnelerin bir kare gerisinde kalabilir. Her kare, oyunun orijinal hâlidir.",
     "It works on top of an anti-aliasing (DLAA, FSR or TAA) or an upscaler: it uses their depth and motion.": "Bir kenar yumuşatma (DLAA, FSR veya TAA) ya da ölçekleyicinin üzerinde çalışır: onların derinlik ve hareket bilgisini kullanır.",
@@ -1261,8 +1321,20 @@
     "The size of the picture the game draws. Set at start: changing it needs Apply and restart (or applies at the next start). Smaller is faster; on a Steam Deck connected to a TV, 1280 x 720 (16:9) fits the TV and runs best. 21:9 and 32:9 widen the view; 32:9 is experimental.": "Oyunun çizdiği görüntünün boyutu. Başlangıçta belirlenir: değiştirmek için Uygula ve yeniden başlat gerekir (ya da bir sonraki başlangıçta geçerli olur). Küçük olan daha hızlıdır; TV'ye bağlı bir Steam Deck'te 1280 x 720 (16:9) TV'ye uyar ve en iyi çalışır. 21:9 ve 32:9 görüşü genişletir; 32:9 deneyseldir.",
     "Now:": "Şimdi:",
     "TLG_RESOLUTION is set outside the game and wins at the next start:": "TLG_RESOLUTION oyunun dışında ayarlanmış ve bir sonraki başlangıçta o geçerli olur:",
+    "Your own picture size, for a screen that is not in the list, such as a phone or tablet you stream to. Type the width and height of that screen in pixels. Shapes from 5:4 to 32:9 work; a size outside the limits becomes the nearest one that fits. Shapes that are not in the list are experimental.": "Listede olmayan bir ekran için kendi görüntü boyutun, örneğin yayın yaptığın bir telefon veya tablet. O ekranın genişliğini ve yüksekliğini piksel olarak yaz. 5:4 ile 32:9 arasındaki oranlar çalışır; sınırların dışındaki bir boyut, uyan en yakın boyuta çevrilir. Listede olmayan oranlar deneyseldir.",
+    "Custom width": "Özel genişlik",
+    "Custom height": "Özel yükseklik",
     "Older release": "Eski sürüm",
     "The Arico Engine cannot run with this version of the game.\n\nUntil this is fixed you can play with an older release: %s is the last one with the Classic Engine.\n\nPlease report this, so it can be fixed: the Report button opens a form on GitHub.": "Arico Engine oyunun bu sürümüyle çalışmıyor.\n\nBu düzeltilene kadar portun daha eski bir sürümüyle oynayabilirsin: Klasik Motor'u içeren son sürüm %s.\n\nDüzeltilebilmesi için lütfen bunu bildir: \"Bildir\" düğmesi GitHub'da bir form açar.",
-    "Report": "Bildir"
+    "Report": "Bildir",
+    "On": "Açık",
+    "On + Boost": "Açık + Boost",
+    "The game waits just long enough that it does not run ahead of the graphics card: it reads your input later, so the picture answers sooner. On + Boost also keeps the card's clock up. Changes apply at once.": "Oyun, ekran kartının önüne geçmeyecek kadar bekler: girdinizi daha geç okur, böylece görüntü daha çabuk tepki verir. Açık + Boost ayrıca kartın saat hızını yüksek tutar. Değişiklikler hemen uygulanır.",
+    "NVIDIA Reflex": "NVIDIA Reflex",
+    "Not available": "Kullanılamaz",
+    "Not available here: it needs an NVIDIA graphics card and driver with NVIDIA Reflex.": "Burada kullanılamaz: NVIDIA Reflex destekli bir NVIDIA ekran kartı ve sürücüsü gerekir.",
+    "On (frame generation)": "Açık (kare oluşturma)",
+    "NVIDIA cards only.": "Yalnızca NVIDIA kartları.",
+    "On now: DLSS frame generation needs it and keeps it on. Your choice Off applies again when frame generation is off.": "Şu an açık: DLSS kare oluşturma buna ihtiyaç duyar ve açık tutar. Kapalı seçiminiz, kare oluşturma kapandığında yeniden geçerli olur."
   }
 }

@@ -104,7 +104,8 @@ struct SweepProbe {
     u8 unused_000[0x20];
     float start[4];
     float end[4];
-    u8 unused_040[0x30];
+    u8 unused_040[0x10];
+    u8 hit_vectors[0x20]; ///< what a cast without shape_hits writes beside hit_fraction when it hits
     float hit_fraction;
     u8 unused_074[0x14];
     u64 result; ///< the ProbeResult
@@ -113,21 +114,26 @@ struct SweepProbe {
     float shape_end[4];
     u8 unused_0d0[0x10];
     u64 shape_hits; ///< SweepHit records
-    u8 unused_0e8[0xdc];
+    u32 shape_hit_count; ///< entries of shape_hits
+    u8 unused_0ec[0xd8];
     u32 uses_shape; ///< not 0: shape_hits count, else hit_fraction and result
-    u8 unused_1c8[0x10];
+    u8 unused_1c8[0xc];
+    u32 nearest_hit_companion; ///< the word in front of nearest_hit, compared together with it
     s32 nearest_hit; ///< -1 = none
     u8 unused_1dc[0x4];
     u64 shape; ///< the ProbeShape
 };
 static_assert(offsetof(SweepProbe, start) == 0x20);
 static_assert(offsetof(SweepProbe, end) == 0x30);
+static_assert(offsetof(SweepProbe, hit_vectors) == 0x50);
 static_assert(offsetof(SweepProbe, hit_fraction) == 0x70);
 static_assert(offsetof(SweepProbe, result) == 0x88);
 static_assert(offsetof(SweepProbe, shape_start) == 0xb0);
 static_assert(offsetof(SweepProbe, shape_end) == 0xc0);
 static_assert(offsetof(SweepProbe, shape_hits) == 0xe0);
+static_assert(offsetof(SweepProbe, shape_hit_count) == 0xe8);
 static_assert(offsetof(SweepProbe, uses_shape) == 0x1c4);
+static_assert(offsetof(SweepProbe, nearest_hit_companion) == 0x1d4);
 static_assert(offsetof(SweepProbe, nearest_hit) == 0x1d8);
 static_assert(offsetof(SweepProbe, shape) == 0x1e0);
 static_assert(sizeof(SweepProbe) == 0x1e8);
@@ -135,9 +141,11 @@ static_assert(sizeof(SweepProbe) == 0x1e8);
 struct SweepHit {
     u8 unused_000[0x20];
     float fraction;
-    u8 unused_024[0x1c];
+    u8 unused_024[0x14];
+    u64 object; ///< the object that was hit
 };
 static_assert(offsetof(SweepHit, fraction) == 0x20);
+static_assert(offsetof(SweepHit, object) == 0x38);
 static_assert(sizeof(SweepHit) == 0x40);
 
 struct ProbeShape {

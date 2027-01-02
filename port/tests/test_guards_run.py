@@ -42,6 +42,7 @@ LEFT_OUT = {
 }
 # (fix, replaced function it is in or right behind): the same
 REPLACED = {
+    ('FrameCountBreakDelay', 'ScriptSearchName'): 'in another function',
     ('FrameCountGrassFade', 'ReadbackFur'): 'in another function',
     ('FrameCountGrassSwayA', 'ReadbackFur'): 'in another function',
     ('FrameCountGrassSwayB', 'ReadbackFur'): 'in another function',
@@ -52,10 +53,14 @@ REPLACED = {
     ('install_async_guard_more', 'ReadbackReader'): 'test_every_lookup_of_the_reader_is_tested',
     ('install_async_guard_more', 'RecordingWrites'): ('RecordingWrites', r'reinterpret_cast<GuestFunction6>\(original\)\('),
     ('install_bind_guard', 'InstanceLoop'): 'the target of the call it wraps, and two places it only reads',
+    ('install_pause_quit', 'NameIntern'): 'calls the function, writes nothing there',
+    ('install_pc_door', 'NameIntern'): 'calls the function, writes nothing there',
+    ('install_pc_door', 'WorldNodeUnparent'): 'in another function',
     ('install_physics_carry', 'BloomResourceSetup'): 'in another function',
     # (our own version of the loop never creates or publishes: it leaves a frame in which that is needed to the game's loop)
     ('install_reinit_lock', 'InstanceLoop'): ('ScanInst', r"render object is not ready \(the loop creates or rebuilds it\)"),
     ('install_reinit_lock', 'RenderDataCreate'): 'only the target of the calls the lock wraps',
+    ('install_title_quit', 'NameIntern'): 'calls the function, writes nothing there',
     ('install_trico_guard', 'SceneSnapshotBody'): 'TricoPartTests',
     ('install_trico_guard', 'SysAllocatorOwns'): 'only the target of the call the guard wraps',
 }

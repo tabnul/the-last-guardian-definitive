@@ -10,10 +10,12 @@
 
 #include "arico/binding/game_addresses.h"
 #include "arico/binding/game_image.h"
+#include "arico/binding/frame_ring.h"
 #include "arico/binding/graphics_device.h"
 #include "arico/binding/graphics_view.h"
 #include "arico/binding/native_hooks.h"
 #include "arico/device/hook_calls.h"
+#include "arico/diag/ring_age.h"
 
 namespace Core::NativeDraw {
 
@@ -23,20 +25,18 @@ namespace {
 /// the skinning matrices take blocks from it on the threads that write those, so every call (the engine's own, through the hook below, and ours) takes this lock.
 std::mutex g_frame_alloc_mutex;
 
-/// Where the game had the frame ring before it moved to our memory (0: it has not moved)
-std::atomic<u64> old_ring_address{0}, old_ring_bytes{0};
-
-bool OldRing(u64& address, u64& bytes) {
-    address = old_ring_address.load(std::memory_order_acquire);
-    bytes = old_ring_bytes.load(std::memory_order_relaxed);
-    return address != 0 && bytes != 0;
-}
+std::atomic<u64> steady_base{0}, steady_bytes{0};
 
 } // namespace
 
-void KeepOldRing(u64 address, u64 bytes) {
-    old_ring_bytes.store(bytes, std::memory_order_relaxed);
-    old_ring_address.store(address, std::memory_order_release);
+void KeepSteadyConstants(u64 base, u64 bytes) {
+    steady_bytes.store(bytes, std::memory_order_relaxed);
+    steady_base.store(base, std::memory_order_release);
+}
+bool SteadyConstants(u64& base, u64& bytes) {
+    base = steady_base.load(std::memory_order_acquire);
+    bytes = steady_bytes.load(std::memory_order_relaxed);
+    return base != 0;
 }
 
 FrameBlocks OpenFrameBlocks() {
@@ -61,35 +61,23 @@ void NewBufferVersion(const FrameBlocks& blocks, u64 buffer) {
     Wr<s64>(buffer, offsetof(Binding::GraphicsTexture, version), version);
 }
 
-void PointConstantBuffer(const FrameBlocks& blocks, u64 buffer, u64 block, u32 size) {
+void DescribeConstantBuffer(u64 buffer, u64 block, u32 size) {
     // rows of 16 bytes, read as four floats
     Wr<u32>(buffer, offsetof(Binding::GraphicsTexture, buffer_descriptor[0]), static_cast<u32>(block));
     Wr<u32>(buffer, offsetof(Binding::GraphicsTexture, buffer_descriptor[1]), (static_cast<u32>(block >> 32) & 0xfffu) | 0x100000u);
     Wr<u32>(buffer, offsetof(Binding::GraphicsTexture, buffer_descriptor[2]), (size + 0xfu) >> 4);
     Wr<u32>(buffer, offsetof(Binding::GraphicsTexture, buffer_descriptor[3]), 0x20077facu);
+}
+void PointConstantBuffer(const FrameBlocks& blocks, u64 buffer, u64 block, u32 size) {
+    DescribeConstantBuffer(buffer, block, size);
     NewBufferVersion(blocks, buffer);
 }
 
-u64 LockedFrameAlloc(u64 original, u64 allocator, u64 size, u64 alignment, bool host_memory) {
-    u64 block;
-    {
-        std::scoped_lock lock{g_frame_alloc_mutex};
-        u64 host_base = 0, host_size = 0;
-        if (host_memory && OldRing(host_base, host_size)) {
-            // the slot ring's blocks come from the ring's old window in host memory (the engine's own blocks, and the skin, light and recording redirects', are
-            // in device memory now); a bump allocator as the engine's (its size rounding included), wrapping at the end: a lap is hundreds of frames for these
-            static u64 host_offset = 0; // (under g_frame_alloc_mutex)
-            const u64 align = std::max<u64>(alignment & 0xffffffffull, 1);
-            const u64 need = ((size & 0xffffffffull) + 0x43f) & ~0x3full;
-            u64 at = (host_base + host_offset + align - 1) & ~(align - 1);
-            if (at + need > host_base + host_size) {
-                at = (host_base + align - 1) & ~(align - 1);
-            }
-            host_offset = at + need - host_base;
-            block = at;
-        } else {
-            block = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64)>(original)(allocator, size, alignment);
-        }
+u64 LockedFrameAlloc(u64 original, u64 allocator, u64 size, u64 alignment) {
+    std::scoped_lock lock{g_frame_alloc_mutex};
+    const u64 block = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64)>(original)(allocator, size, alignment);
+    if (RingAge::on.load(std::memory_order_relaxed)) [[unlikely]] {
+        RingAge::GivenOut(block, size, Rd<u32>(allocator, offsetof(Binding::FrameRing, frame_index)));
     }
     return block;
 }

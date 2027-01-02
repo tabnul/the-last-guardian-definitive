@@ -88,6 +88,13 @@ struct Values {
     /// Shadow timing: 0 = every shadow map every frame (default, as shipped), 1 = the far
     /// maps redrawn less often (nearest every frame, next every 2nd, far ones every 3rd); native_render_scene.cpp.
     std::atomic<int> shadow_stagger{0};
+    /// Feathers and other fur drawn (Arico Engine only, live): 100 = all (default), 50 = every second, 33 = every third; the rest moves on unseen (native_vkb_compute.cpp FeatherPipeline).
+    std::atomic<int> feather_count{100};
+    /// The fog's cells across the picture (Arico Engine only, from the next start): 100 = 128 x 72 as shipped, below = half of both; native_post_effects.cpp.
+    std::atomic<int> fog_detail{100};
+    /// Engine mode: 0 = by the graphics card in use (default), 1 = for a card of its own, 2 = for graphics inside the processor. How the engine works, never the look;
+    /// from the next start (platform/settings/engine_preset.h).
+    std::atomic<int> engine_preset{0};
     /// Lab tab (menu, live; tuning tests): texture LOD bias under DLAA in quarter steps (-4 =
     /// -1.0, the DLSS guide value) and anisotropic filtering forced on mipmapped textures (0 = the
     /// game's own).
@@ -119,6 +126,10 @@ struct Values {
     std::atomic<int> frames_queued{1};
     /// Frame generation: 0 off, 1 DLSS, 2 FSR 3.1. Live; TLG_FG overrides it at start.
     std::atomic<int> frame_generation{0};
+    /// NVIDIA Reflex (arico/output/vkb_reflex.h; tlg.ini nvidia_reflex, env TLG_REFLEX
+    /// wins): 0 = off, 1 = on, 2 = on with the driver's clock boost. Live. While DLSS frame
+    /// generation runs it is on whatever the choice (frame generation needs it).
+    std::atomic<int> nvidia_reflex{0};
     /// Performance > Build shaders ahead (tlg.ini shader_prebuild, env TLG_SHADER_PREBUILD wins):
     /// at start the shader list next to the executable (ShaderList::Path) is built into the shader
     /// cache in the background, and a stage load waits for that build. On by default. Read at
@@ -214,10 +225,12 @@ struct Values {
     std::atomic<int> leaf_ao{0};
     // Startup: tlg_run.py turns them into patches and environment variables; "Apply and restart".
     /// Display > Resolution (issue 368): the output size picked in the menu for the next start, an
-    /// index into TlgGraphics::OutputSizes; -1 = none picked. Saved as tlg.ini resolution=WxH only
+    /// index into TlgGraphics::OutputSizes, or CustomResolution (custom_width x custom_height); -1 = none picked. Saved as tlg.ini resolution=WxH only
     /// while it differs from the size this launch runs at; the launcher takes it from there at the
     /// next start into its own setting (tlg_run.load_settings) and removes the line.
     std::atomic<int> resolution{-1};
+    std::atomic<int> custom_width{1920};
+    std::atomic<int> custom_height{1080};
     std::atomic<int> engine_fps{120};
     /// The game's own HDR10 output (BT.2020 PQ) when Windows HDR is on (TLG_HDR overrides).
     std::atomic<bool> hdr{true};
@@ -227,7 +240,7 @@ struct Values {
     /// Set before an "Apply and restart"; cleared once the new launch shows the game. tlg_run.py
     /// restores the previous startup options when a launch never cleared it.
     std::atomic<bool> restart_unconfirmed{false};
-    /// The output size this launch runs at (OutputSize), an index into OutputSizes; -1 = not listed.
+    /// The output size this launch runs at (OutputSize), an index into OutputSizes, or CustomResolution.
     int startup_resolution = -1;
     int startup_engine_fps = 120;
     /// The engine rate this launch really runs at (tlg_run.py's TLG_ENGINE_FPS): 60 when the frame
@@ -251,6 +264,12 @@ struct Values {
     /// DLSS frame generation (NVIDIA RTX 40 or newer) can run: -1 not checked yet, 0 no, 1 yes.
     /// Set by the presenter on its first frame.
     std::atomic<int> dlss_fg_supported{-1};
+    /// NVIDIA Reflex can run: -1 not checked yet, 0 no (card or driver without it),
+    /// 1 yes. Set by the renderer once the device exists; kept in tlg.ini for the launcher.
+    std::atomic<int> nvidia_reflex_supported{-1};
+    /// Not a setting: the NVIDIA Reflex mode the renderer runs now (0 off, 1 on, 2 on with boost),
+    /// which is at least 1 while DLSS frame generation runs. The menu shows it.
+    std::atomic<int> nvidia_reflex_running{0};
 
     // Mouse and keyboard (src/runtime_pad.c through tlggpu_input_settings, src/mouse_stick.h):
     // the mouse turns the camera (directly, or as the right stick). Live from the menu.
@@ -343,6 +362,8 @@ void ConfigureDlssSupport(bool available, const char* problem, bool files_missin
 void ConfigureXessSupport(bool available, const char* problem, bool files_missing = false);
 /// The presenter's DLSS frame generation check; kept in tlg.ini (dlss_fg_supported) for the launcher.
 void ConfigureDlssFgSupport(bool available);
+/// The renderer's NVIDIA Reflex check; kept in tlg.ini (nvidia_reflex_supported) for the launcher.
+void ConfigureNvidiaReflexSupport(bool available);
 /// The frame rate settings rule frame generation out: the game runs at 30 FPS (launch mode or
 /// Frame rate limit), where the made-up images stay on screen too long. The menus grey the row out.
 bool FrameGenerationBlocked();

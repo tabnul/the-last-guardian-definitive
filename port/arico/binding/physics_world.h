@@ -109,8 +109,11 @@ static_assert(offsetof(WorldSource, to_make) == 0x20);
 struct PhysicsWorld {
     u8 unused_000[0x20];
     u64 bodies; ///< 0 = an empty world, which is removed
+    u8 unused_028[0x10];
+    u64 collision_world; ///< the CollisionWorld its shapes are in
 };
 static_assert(offsetof(PhysicsWorld, bodies) == 0x20);
+static_assert(offsetof(PhysicsWorld, collision_world) == 0x38);
 
 struct PhysicsCharacter {
     u8 unused_000[0x8];
@@ -219,5 +222,24 @@ struct RosterEightShape {
     u64 owner; ///< the entry it belongs to, 0 = none
 };
 static_assert(offsetof(RosterEightShape, owner) == 0x20);
+
+/// what the entries of rosters[0] have where the walk at the end of the physics step looks
+struct HitTestEntry {
+    u8 unused_000[0x28];
+    u64 owner; ///< the SceneNode it belongs to, 0 = none
+    u8 unused_030[0x8];
+    ListLink link;
+    u8 unused_048[0x8];
+    s32 test_state; ///< 1 = it can be tested
+    u8 unused_054[0x4];
+    s32 target_mask; ///< 0 = nothing to test against
+    u8 unused_05c[0x4];
+    u8 test_bits; ///< 0x20 = wants the test
+};
+static_assert(offsetof(HitTestEntry, owner) == 0x28);
+static_assert(offsetof(HitTestEntry, link) == 0x38);
+static_assert(offsetof(HitTestEntry, test_state) == 0x50);
+static_assert(offsetof(HitTestEntry, target_mask) == 0x58);
+static_assert(offsetof(HitTestEntry, test_bits) == 0x60);
 
 } // namespace Core::Binding

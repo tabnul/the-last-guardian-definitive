@@ -263,10 +263,34 @@ UI_SIZE_EXPECTED = struct.pack('<4i', 1920, 1080, 1920, 1080)
 # only there). With a wider canvas the box stretched sideways; dividing by the canvas width keeps it square.
 GUIDE_SCALE = 0x24efa14
 GUIDE_SCALE_EXPECTED = struct.pack('<4f', 1 / 1920, 1 / 1080, -32, 16 / 1920)
+# The same draw takes the height of those corners from canvas height * 16/1080 (this float, read only
+# there); with a taller canvas the corners grew taller than wide (17.8 px instead of 16 on 16:10).
+GUIDE_CORNER_HEIGHT = 0x24efa24
+GUIDE_CORNER_HEIGHT_EXPECTED = struct.pack('<f', 16 / 1080)
 # Subtitle draw, 0x1c30320: the same width/1920, height/1080 scale (these two floats, used only
 # there) stretched the subtitle lines sideways on a wider canvas.
 SUBTITLE_SCALE = 0x24f1464
 SUBTITLE_SCALE_EXPECTED = struct.pack('<2f', 1 / 1920, 1 / 1080)
+# Menu layer: the routine that fills the per-object constants of a drawn object gives objects with
+# draw flag 0x1000 or 0x100000 (the menu words, title and cursor, the Controls picture, the start
+# texts) no camera, only the object's matrix with x times 2/1.92 and y times 2/1.08 (these two floats,
+# read only there): a fixed 16:9 area spread over the whole frame, so on 21:9 every menu word was 1.35
+# times too wide. On another frame shape x (wider) or y (taller) gets the frame aspect instead, and the
+# layer keeps its proportions in the centred 16:9 box, like the 2D interface's own canvas does.
+MENU_LAYER_SCALE = 0x24f1af8
+MENU_LAYER_SCALE_EXPECTED = bytes.fromhex('5655853f7b09ed3f')  # f32 1.0416666, 1.8518519
+# Start screen frame (the box around "Press Any Button"): drawn in nine pieces (corners, edges, middle)
+# whose left edges and widths are shares of the UI canvas width and whose top edges and heights are
+# shares of its height (these twelve floats, read only by that draw; the 5th and 9th are texture
+# coordinates). That is a 712 x 150 box in the middle of a 1920x1080 canvas, but on a wider canvas
+# the box and its corners grew with the canvas: 1.35 times as wide on 21:9. For another canvas the
+# shares are worked out again so the box keeps its 1920x1080 size in the middle of the canvas.
+START_FRAME = 0x24efad0
+START_FRAME_EXPECTED = bytes.fromhex(
+    '1211a13ececc4c3cc771dc3e600bb63ccdcccc3e7dd2e73e176cc13dc1160c3fcdcc4c3f7877a73e1211b13e45442c3f')
+# (left edges, widths) and (top edges, heights): indices of the floats above
+START_FRAME_X = ((0, 9, 11), (1, 10))
+START_FRAME_Y = ((2, 5, 7), (3, 6))
 # Guide (button hint box) list layout, 0x1bbbcf0: places the hint boxes from the guide's layout
 # parameters (a game data file, game/guide/GuideUIParameters), whose x values are 1920-layout
 # pixels; it is the only caller of the per-box position setter (0x1bc3210), and every part of a box
@@ -369,6 +393,19 @@ def guide_list_writes(eboot, ui_width):
     return [(offset, bytes(new), f'UI: {GUIDE_LIST:#x} hint boxes anchored to the right edge (+{shift} px)')]
 
 
+def start_frame_writes(eboot, canvas_width, canvas_height):
+    """The start screen frame at its 1920x1080 size in the middle of the UI canvas (see START_FRAME)."""
+    offset = checked_offset(eboot, START_FRAME, START_FRAME_EXPECTED)
+    shares = list(struct.unpack('<12f', START_FRAME_EXPECTED))
+    for (edges, sizes), layout, canvas in ((START_FRAME_X, 1920, canvas_width), (START_FRAME_Y, 1080, canvas_height)):
+        for i in edges:
+            shares[i] = 0.5 - (0.5 - shares[i]) * layout / canvas
+        for i in sizes:
+            shares[i] *= layout / canvas
+    return [(offset, struct.pack('<12f', *shares),
+             f'UI: {START_FRAME:#x} start screen frame keeps its 1920x1080 size in the {canvas_width}x{canvas_height} canvas')]
+
+
 def parse_render_resolution(value):
     """(width, height) of the smaller render size "WxH" (TLG_RENDER_RESOLUTION), or None."""
     parts = str(value or '').lower().replace(' ', '').split('x')
@@ -413,6 +450,11 @@ def resolution_writes(eboot, size, render=None, tall_ui=False, wide_hint=False, 
         subtitle = checked_offset(eboot, SUBTITLE_SCALE, SUBTITLE_SCALE_EXPECTED)
         writes.append((subtitle, struct.pack('<2f', 1 / ui_width, 1 / 1080),
                        f'UI: {SUBTITLE_SCALE:#x} subtitle scale 1920 -> {ui_width}'))
+        layer = checked_offset(eboot, MENU_LAYER_SCALE, MENU_LAYER_SCALE_EXPECTED)
+        scale_y = struct.unpack('<2f', MENU_LAYER_SCALE_EXPECTED)[1]
+        writes.append((layer, struct.pack('<2f', scale_y * height / width, scale_y),
+                       f'Menu layer: {MENU_LAYER_SCALE:#x} 16:9 area -> centred in {width}:{height}'))
+        writes += start_frame_writes(eboot, ui_width, 1080)
         if wide_hint:
             try:
                 writes += guide_list_writes(eboot, ui_width)
@@ -446,9 +488,17 @@ def resolution_writes(eboot, size, render=None, tall_ui=False, wide_hint=False, 
             guide = checked_offset(eboot, GUIDE_SCALE, GUIDE_SCALE_EXPECTED)
             writes.append((guide, struct.pack('<4f', 1 / 1920, 1 / ui_height, -32, 16 / 1920),
                            f'UI: {GUIDE_SCALE:#x} hint box scale 1080 -> {ui_height}'))
+            corner = checked_offset(eboot, GUIDE_CORNER_HEIGHT, GUIDE_CORNER_HEIGHT_EXPECTED)
+            writes.append((corner, struct.pack('<f', 16 / ui_height),
+                           f'UI: {GUIDE_CORNER_HEIGHT:#x} hint box corner height 1080 -> {ui_height}'))
             subtitle = checked_offset(eboot, SUBTITLE_SCALE, SUBTITLE_SCALE_EXPECTED)
             writes.append((subtitle, struct.pack('<2f', 1 / 1920, 1 / ui_height),
                            f'UI: {SUBTITLE_SCALE:#x} subtitle scale 1080 -> {ui_height}'))
+            layer = checked_offset(eboot, MENU_LAYER_SCALE, MENU_LAYER_SCALE_EXPECTED)
+            scale_x = struct.unpack('<2f', MENU_LAYER_SCALE_EXPECTED)[0]
+            writes.append((layer, struct.pack('<2f', scale_x, scale_x * width / height),
+                           f'Menu layer: {MENU_LAYER_SCALE:#x} 16:9 area -> centred in {width}:{height}'))
+            writes += start_frame_writes(eboot, 1920, ui_height)
     return writes
 
 

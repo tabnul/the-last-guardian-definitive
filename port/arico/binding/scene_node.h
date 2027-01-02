@@ -21,7 +21,7 @@ struct SceneNode {
     u32 dirty_bits; ///< values changed since the last update; bit 0: moved
     u8 state_flags[4]; ///< byte 0: bit 0 live in the world, bit 1 spawned, bit 4 no frustum test; byte 1: bit 3 to be detached
     u32 node_count; ///< nodes below this one
-    u8 unused_02c[0x4];
+    u32 place_lock; ///< not 0 while its placement is being made
     u32 component_lock; ///< readers of components count themselves in
     u8 unused_034[0x4];
     u64 parent; ///< the SceneNode it hangs on, 0 = none
@@ -45,9 +45,11 @@ struct SceneNode {
     s32 region;
     u32 shown; ///< not 0: visible in the scene
     s32 shown_region; ///< region whose nodes below are shown; -1: as this node
-    u8 unused_224[0x8];
+    u32 handed_step; ///< frame_number at the last hand-over of local_to_world to world_matrix
+    u8 unused_228[0x4];
     u32 write_lock; ///< 0x10000 while held
-    u8 unused_230[0x11];
+    u64 box_maker; ///< not 0: something makes its box, so the box is made at every step
+    u8 unused_238[0x9];
     u8 update_flags; ///< bit 0x40: left out of the update
     u8 unused_242[0x5e];
     u8 item_bits; ///< bit 8 keeps the item out of the view
@@ -60,6 +62,7 @@ static_assert(offsetof(SceneNode, class_record) == 0x18);
 static_assert(offsetof(SceneNode, dirty_bits) == 0x20);
 static_assert(offsetof(SceneNode, state_flags) == 0x24);
 static_assert(offsetof(SceneNode, node_count) == 0x28);
+static_assert(offsetof(SceneNode, place_lock) == 0x2c);
 static_assert(offsetof(SceneNode, component_lock) == 0x30);
 static_assert(offsetof(SceneNode, parent) == 0x38);
 static_assert(offsetof(SceneNode, children) == 0x40);
@@ -80,7 +83,9 @@ static_assert(offsetof(SceneNode, part_name) == 0x210);
 static_assert(offsetof(SceneNode, region) == 0x218);
 static_assert(offsetof(SceneNode, shown) == 0x21c);
 static_assert(offsetof(SceneNode, shown_region) == 0x220);
+static_assert(offsetof(SceneNode, handed_step) == 0x224);
 static_assert(offsetof(SceneNode, write_lock) == 0x22c);
+static_assert(offsetof(SceneNode, box_maker) == 0x230);
 static_assert(offsetof(SceneNode, update_flags) == 0x241);
 static_assert(offsetof(SceneNode, item_bits) == 0x2a0);
 

@@ -72,6 +72,7 @@ std::string rare_snapshot_kind; // the tag of the snapshot the next pass of the 
 std::mutex lifecycle_mutex;
 std::mutex published_mutex;
 std::map<std::string, nlohmann::json> published;
+std::map<std::string, std::function<nlohmann::json()>> providers; ///< under published_mutex
 
 const auto start_time = std::chrono::steady_clock::now();
 std::atomic<u64> presents{0};
@@ -143,12 +144,15 @@ nlohmann::json Native(const Params&) {
     return j;
 }
 
-nlohmann::json Threads(const Params&) {
+nlohmann::json Threads(const Params& params) {
     static VideoCore::ThreadUsageSampler sampler;
     static std::mutex mutex;
     std::scoped_lock lk{mutex};
     double total = 0.0;
-    const auto usage = sampler.Sample(&total);
+    // ?all=1: every thread; else the 14 busiest of 3 % or more
+    const auto it = params.find("all");
+    const bool all = it != params.end() && it->second == "1";
+    const auto usage = all ? sampler.Sample(&total, 0.0, static_cast<size_t>(-1)) : sampler.Sample(&total);
     nlohmann::json j;
     j["note"] = "percent of one core since the previous call of this endpoint";
     j["total_percent"] = total;
@@ -444,6 +448,14 @@ nlohmann::json Periodic(const Params&) {
 }
 
 nlohmann::json Stats(const Params&) {
+    std::map<std::string, std::function<nlohmann::json()>> make; // (called without the lock: one may wait for the next picture)
+    {
+        std::scoped_lock lk{published_mutex};
+        make = providers;
+    }
+    for (const auto& [group, provider] : make) {
+        Publish(group, provider());
+    }
     return Published();
 }
 
@@ -526,7 +538,7 @@ void RegisterBuiltins() {
                  }
                  return Core::NativeZPassGen::Report();
              });
-    Register("/threads", "CPU use of the busiest threads since the previous call", Threads);
+    Register("/threads", "CPU use of the busiest threads since the previous call; ?all=1: of every thread", Threads);
     Register("/memory", "?addr=0x..&size=N (max 65536): guest memory as hex", Memory);
     Register("/log", "?lines=N&filter=text&file=shad_log.txt: tail of a log file", Log);
     Register("/profile",
@@ -609,6 +621,11 @@ nlohmann::json Published() {
         j[group] = value;
     }
     return j;
+}
+
+void Provide(const std::string& group, std::function<nlohmann::json()> make) {
+    std::scoped_lock lk{published_mutex};
+    providers[group] = std::move(make);
 }
 
 void NotePresent() {

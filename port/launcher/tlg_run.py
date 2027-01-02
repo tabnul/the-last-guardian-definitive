@@ -12,6 +12,7 @@ Shared by the command line (run_tlg.sh -> `tlg_run.py [seconds]`) and the launch
   2. the TLG defaults below become TLG_* environment variables (each one validated in play);
   3. tlg-probe runs with its output in out/logs/run-<date>.log (last_run.log points to it).
 """
+import csv
 import datetime
 import json
 import os
@@ -207,6 +208,7 @@ DEBUG_FLAGS = (
     ('flag_bind_guard', 'TLG_BIND_GUARD', None, '0', True),            # load crash family (10-28)
     ('flag_reinit_lock', 'TLG_REINIT_LOCK', None, '0', True),          # #19
     ('flag_sema_fast', 'TLG_SEMA_FAST', None, '0', True),            # #41 (@thearturord)
+    ('flag_new_engine', 'TLG_NEW_ENGINE', None, '0', True),          # @thearturord: arico/systems/new_engine
     ('flag_vk_validation', 'TLG_VK_VALIDATION', '1', None, False),     # needs the Vulkan SDK layer
     ('game_trophy_test', 'TLG_TROPHY_TEST', 'next', None, False),     # #60: unlock one trophy after 20 s
     # Steam Deck pair (from @thearturord's Bazzite iGPU work): the Steam Deck entries tick both
@@ -268,7 +270,6 @@ def tall_ui_canvas(line):
 
 
 DEFAULT_SETTINGS = {
-    'reflex': 'auto',              # NVIDIA Reflex (TLG_REFLEX): auto (on with DLSS frame generation) | on | boost | off
     # Source tree: the merged game view and the console modules of ~/decomp. Package: the player
     # picks the game folder; libSceNgs2.sprx goes in system_lib/ next to the executable.
     'game_dir': '' if FROZEN else str(REPO_DIR / 'game' / 'CUSA03627'),
@@ -419,7 +420,29 @@ def load_settings():
         settings['menu_confirm'] = ini['menu_confirm']
     take_menu_resolution(settings, ini)
     keep_trophy_key(settings, ini)
+    take_reflex_row(settings, ini)
     return settings
+
+
+# NVIDIA Reflex: tlg.ini nvidia_reflex, shared with the in-game menu. 0 off, 1 on,
+# 2 on with the driver's clock boost; on in any case while DLSS frame generation runs.
+NVIDIA_REFLEX = ('0', '1', '2')
+
+
+def take_reflex_row(settings, ini):
+    """Older launchers kept an NVIDIA Reflex row in settings.json (reflex: auto | on | boost | off).
+    It is the NVIDIA Reflex setting in tlg.ini now, shared with the in-game menu: an On or Boost pick
+    moves there once (auto and off are the default, Off), and the old key goes."""
+    if 'reflex' not in settings:
+        return
+    value = {'on': '1', 'boost': '2'}.get(str(settings['reflex']))
+    try:
+        if value and 'nvidia_reflex' not in ini:
+            update_ini(user_dir() / 'tlg.ini', {'nvidia_reflex': value})
+        del settings['reflex']
+        save_settings(settings)
+    except OSError:
+        pass   # a folder that cannot be written: the next start tries again
 
 
 def take_menu_resolution(settings, ini):
@@ -431,7 +454,9 @@ def take_menu_resolution(settings, ini):
     if picked is None:
         return
     if picked not in RESOLUTIONS:
-        print(f'tlg.ini resolution={picked}: not a listed size, left out', file=sys.stderr, flush=True)
+        picked = custom_size(raw := picked)
+    if picked is None:
+        print(f'tlg.ini resolution={raw}: not a usable size, left out', file=sys.stderr, flush=True)
     elif settings.get('resolution') != picked:
         settings['resolution'] = picked
         try:
@@ -741,6 +766,20 @@ def render_resolution(size, preset):
 
 def supersampling(preset):
     return preset in (5, 6)
+
+
+def custom_size(text):
+    """A typed size ('2556 x 1179', '2556x1179') as "WxH" with both sides even, or None when it is not a size
+    or outside the limits (public issue 234): 640 to 7680 wide, at least 480 high, no more pixels than
+    7680x2160, a shape from 5:4 to 3.6:1. The same limits as TlgGraphics::ParseCustomSize."""
+    match = re.fullmatch(r'\s*([0-9]{3,4})\s*[x×*]\s*([0-9]{3,4})\s*', str(text).lower())
+    if not match:
+        return None
+    width, height = (int(n) // 2 * 2 for n in match.groups())
+    if not (640 <= width <= 7680 and height >= 480 and width * height <= 7680 * 2160
+            and height * 5 <= width * 4 and width * 5 <= height * 18):
+        return None
+    return f'{width}x{height}'
 
 
 def resolution_label(size):
@@ -1175,13 +1214,6 @@ def backend_aa_env(settings, ini):
     return env
 
 
-def reflex_env(settings):
-    """The launcher's Reflex row (arico/output/vkb_reflex.h, TLG_REFLEX): auto sets nothing (the
-    backend runs Reflex while DLSS frame generation runs), on = 1, boost, off = 0 (not even asked for at device creation)."""
-    value = {'on': '1', 'boost': 'boost', 'off': '0'}.get(str(settings.get('reflex', 'auto')))
-    return {'TLG_REFLEX': value} if value else {}
-
-
 def gpu_card(settings=None):
     """(vendor, device, name) of the card the game will use (the GPU choice, else the game's own pick):
     out/tlg-gpu-capabilities --card. None when the tool is missing or fails."""
@@ -1354,8 +1386,6 @@ def build_env(settings, extra=None):
     # the Video page's anti-aliasing / frame generation (TLG_VKB_AA / TLG_VKB_FG set outside win)
     for key, value in backend_aa_env(settings, read_ini(user_dir() / 'tlg.ini')).items():
         env.setdefault(key, value)
-    for key, value in reflex_env(settings).items():   # the Reflex row (TLG_REFLEX set outside wins)
-        env.setdefault(key, value)
     if extra:
         env.update(extra)
     return env
@@ -1500,16 +1530,32 @@ def raise_open_file_limit():
         pass
 
 
-def game_running():
-    """True while a tlg-probe (the game) runs, started by any launcher. False when that cannot be told."""
+def game_pids():
+    """The process ids of every tlg-probe (the game), started by any launcher; empty when that cannot be told. The launcher reads a
+    .zar game with the same program: Linux leaves those readers out by their command line. Windows' list has no command line, so there
+    a caller that waits for the game keeps to the ids it saw before anything read the game folder."""
     try:
         if os.name == 'nt':
-            out = subprocess.run(['tasklist', '/FI', f'IMAGENAME eq {PROBE.name}', '/NH'], capture_output=True,
+            out = subprocess.run(['tasklist', '/FI', f'IMAGENAME eq {PROBE.name}', '/FO', 'CSV', '/NH'], capture_output=True,
                                  text=True, timeout=10, creationflags=NO_WINDOW).stdout
-            return PROBE.name.lower() in out.lower()
-        return subprocess.run(['pgrep', '-x', PROBE.name], capture_output=True, timeout=10).returncode == 0
+            return {row[1] for row in csv.reader(out.splitlines()) if len(row) > 1 and row[0].lower() == PROBE.name.lower()}
+        found = subprocess.run(['pgrep', '-x', PROBE.name], capture_output=True, text=True, timeout=10).stdout.split()
     except (OSError, subprocess.SubprocessError):
-        return False
+        return set()
+    import savemanager
+    game = set()
+    for pid in found:
+        try:
+            if not savemanager.is_zar_helper(Path(f'/proc/{pid}/cmdline').read_bytes()):
+                game.add(pid)
+        except OSError:     # gone already
+            pass
+    return game
+
+
+def game_running():
+    """True while a tlg-probe (the game) runs, started by any launcher. False when that cannot be told."""
+    return bool(game_pids())
 
 
 def build_info():

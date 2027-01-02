@@ -205,22 +205,25 @@ add_dependencies(tlggpu host_shaders)
 target_sources(tlggpu PRIVATE third_party/zarchive/src/zarchivereader.cpp
     third_party/zarchive/src/zarchivewriter.cpp third_party/zarchive/src/sha_256.c)
 target_include_directories(tlggpu PRIVATE third_party/zarchive/include)
-# In-game settings menu: Dear ImGui (third_party/imgui, MIT) with its Vulkan backend, and an
-# embedded Cyrillic font (third_party/fonts).
+# In-game settings menu: Dear ImGui (third_party/imgui, MIT) with its Vulkan backend, and the
+# embedded fonts (third_party/fonts): Liberation Sans (OFL 1.1) for the letters, DejaVu Sans for the signs it lacks.
 target_sources(tlggpu PRIVATE third_party/imgui/imgui.cpp third_party/imgui/imgui_draw.cpp
     third_party/imgui/imgui_tables.cpp third_party/imgui/imgui_widgets.cpp
     third_party/imgui/backends/imgui_impl_vulkan.cpp)
 target_include_directories(tlggpu PRIVATE third_party/imgui third_party/imgui/backends)
 target_compile_definitions(tlggpu PRIVATE IMGUI_IMPL_VULKAN_NO_PROTOTYPES
-    TLG_FONT_PATH="${CMAKE_CURRENT_SOURCE_DIR}/third_party/fonts/DejaVuSans.ttf")
+    TLG_FONT_PATH="${CMAKE_CURRENT_SOURCE_DIR}/third_party/fonts/DejaVuSans.ttf"
+    TLG_MENU_FONT_PATH="${CMAKE_CURRENT_SOURCE_DIR}/third_party/fonts/LiberationSans-Regular.ttf")
 set_source_files_properties(../ui/tlg_overlay.cpp PROPERTIES
-    OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/fonts/DejaVuSans.ttf")
+    OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/fonts/DejaVuSans.ttf;${CMAKE_CURRENT_SOURCE_DIR}/third_party/fonts/LiberationSans-Regular.ttf")
 target_include_directories(tlggpu PRIVATE ../platform ../tools/shader-build ../arico/output ${CMAKE_CURRENT_SOURCE_DIR} ${PORT_DIR} ${SHADER_INCLUDE})
 target_include_directories(tlggpu PRIVATE third_party/cpp-httplib) # VKB: the debug server
 target_compile_definitions(tlggpu PRIVATE TLG_PORT=1) # VKB: native code shared with the shadPS4 tree switches on this
 # VKB: the backend's data files, built in (arico/binding/native_builtin_data.cpp; a file in the user's custom_configs overrides them)
 target_compile_definitions(tlggpu PRIVATE TLG_VKB_HOOKS_PATH="${PORT_DIR}/arico/binding/data/CUSA03627.hooks.json"
     TLG_VKB_LUA_PATCHES_PATH="${PORT_DIR}/arico/binding/data/CUSA03627.lua_patches.json")
+# Every script command is a function of its own there; a frame pointer would cost each of them four instructions.
+set_source_files_properties(../arico/systems/new_engine/script_machine.cpp PROPERTIES COMPILE_OPTIONS -fomit-frame-pointer)
 set_source_files_properties(../arico/binding/native_builtin_data.cpp PROPERTIES OBJECT_DEPENDS
     "${PORT_DIR}/arico/binding/data/CUSA03627.hooks.json;${PORT_DIR}/arico/binding/data/CUSA03627.lua_patches.json")
 # The Xbox pad of the button hints and the Controls screens (scripts/make_xbox_pad.py,
@@ -314,6 +317,7 @@ endif()
 # linked here, where CMake knows its dependencies (build.sh builds them with ninja).
 if (WIN32)
     enable_language(RC)
+    enable_language(ASM)
     file(GLOB TLG_RUNTIME CONFIGURE_DEPENDS ../src/runtime*.c)
     file(GLOB TLG_ATRAC9 CONFIGURE_DEPENDS ../third_party/LibAtrac9/C/src/*.c)
     add_library(atrac9 STATIC ${TLG_ATRAC9})
@@ -354,6 +358,13 @@ if (WIN32)
     target_compile_options(audio-downmix-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
     target_include_directories(audio-downmix-test PRIVATE .. ../src)
     target_link_libraries(audio-downmix-test PRIVATE PkgConfig::SDL3 -pthread)
+    # The guest's semaphores, event flags, mutexes and condition variables, without the game; run twice (the second time with TLG_DIRECT_WAIT=1, see below).
+    add_executable(sema-test EXCLUDE_FROM_ALL ../tests/test_sema.c ${TLG_RUNTIME} ../src/compat_win.c)
+    set_target_properties(sema-test PROPERTIES C_STANDARD 11 C_EXTENSIONS OFF)
+    target_compile_options(sema-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
+    target_include_directories(sema-test PRIVATE .. ../src)
+    target_link_libraries(sema-test PRIVATE tlggpu atrac9 onecore bcrypt ws2_32 -pthread)
+    target_link_options(sema-test PRIVATE -Wl,--disable-high-entropy-va)
     # tlg: the runtime memory table's reader-preferring lock (winpthreads' rwlock deadlocks nested readers).
     add_executable(rwlock-rp-test EXCLUDE_FROM_ALL ../tests/test_rwlock_rp.c)
     set_target_properties(rwlock-rp-test PROPERTIES C_STANDARD 11 C_EXTENSIONS OFF)
@@ -425,6 +436,20 @@ endif()
 add_executable(png-decode-test EXCLUDE_FROM_ALL ../tests/test_png_decode.cpp ../ui/tlg_png.cpp)
 target_compile_options(png-decode-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
 target_link_libraries(png-decode-test PRIVATE PkgConfig::FFMPEG)
+# trims.h: counting from many threads, waiting for a lock (no game needed)
+add_executable(trims-test EXCLUDE_FROM_ALL ../tests/test_trims.cpp ../arico/diag/switch_reader.cpp)
+target_include_directories(trims-test PRIVATE ${PORT_DIR} ${PORT_DIR}/platform)
+# ring_age_ledger.h: which values in the frame ring live longer than their memory (no game needed)
+add_executable(ring-age-test EXCLUDE_FROM_ALL ../tests/test_ring_age.cpp)
+target_include_directories(ring-age-test PRIVATE ${PORT_DIR} ${PORT_DIR}/platform)
+target_compile_options(ring-age-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
+# place_pool.h: the places of the constant buffers against a card some pictures behind (no game needed)
+add_executable(place-pool-test EXCLUDE_FROM_ALL ../tests/test_place_pool.cpp)
+target_include_directories(place-pool-test PRIVATE ${PORT_DIR} ${PORT_DIR}/platform)
+target_compile_options(place-pool-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
+# picks.h and address_map.h: the flat buffer search against a plain map, the settings lookup from 16 threads, the wetness rule (no game needed)
+add_executable(picks-test EXCLUDE_FROM_ALL ../tests/test_picks.cpp ../arico/diag/switch_reader.cpp)
+target_include_directories(picks-test PRIVATE ${PORT_DIR} ${PORT_DIR}/platform)
 add_executable(upscaler-support-test EXCLUDE_FROM_ALL ../tests/test_upscaler_support.cpp
     ../platform/settings/tlg_settings.cpp)
 target_compile_options(upscaler-support-test PRIVATE -UNDEBUG)
@@ -485,6 +510,9 @@ target_compile_options(draw-rules-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
 add_executable(device-route-test EXCLUDE_FROM_ALL ../tests/test_device_route.cpp ../arico/device/device.cpp ../arico/diag/switch_reader.cpp)
 target_include_directories(device-route-test PRIVATE . ${PORT_DIR} ../platform)
 target_compile_options(device-route-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
+add_executable(lock-retry-test EXCLUDE_FROM_ALL ../tests/test_lock_retry.cpp)
+target_include_directories(lock-retry-test PRIVATE . ${PORT_DIR} ../platform)
+target_compile_options(lock-retry-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
 add_executable(hook-calls-test EXCLUDE_FROM_ALL ../tests/test_hook_calls.cpp ../arico/device/hook_calls.cpp)
 target_include_directories(hook-calls-test PRIVATE . ${PORT_DIR} ../platform)
 target_compile_options(hook-calls-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
@@ -583,7 +611,11 @@ foreach(test ${TLG_TARGETS})
              WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
     set_tests_properties(${test} PROPERTIES TIMEOUT 300)
 endforeach()
-set_tests_properties(replay-test PROPERTIES SKIP_RETURN_CODE 77 LABELS gpu)
+if (TARGET sema-test)
+    add_test(NAME sema-direct-test COMMAND sema-test WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    set_tests_properties(sema-direct-test PROPERTIES TIMEOUT 300 ENVIRONMENT TLG_DIRECT_WAIT=1)
+endif()
+set_tests_properties(replay-test PROPERTIES SKIP_RETURN_CODE 77 LABELS gpu ENVIRONMENT TLG_VKB_RELEASE_AT_SUBMIT=1)
 add_test(NAME shader-miss-no-tool-test COMMAND shader-miss-test no-tool WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 set_tests_properties(shader-miss-no-tool-test PROPERTIES TIMEOUT 300)
 # None of the translator's sources is in the game program

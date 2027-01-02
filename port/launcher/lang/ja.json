@@ -37,6 +37,8 @@
     "launcher.flag_reinit_lock_hint": "issue #19 のロード時クラッシュの修正です。テスト用スイッチ:オフは修正なしの動作です。",
     "launcher.flag_sema_fast": "ゲームスレッド間の高速なシグナル",
     "launcher.flag_sema_fast_hint": "issue #41 の修正：ゲームのスレッド同士の待ち時間が減り、FPS が数パーセント向上します。遅い CPU ほど効果があります。デフォルトはオン。",
+    "launcher.flag_new_engine": "スピードエンジン",
+    "launcher.flag_new_engine_hint": "FPS が向上します：ゲームの処理を CPU コアにより効率よく振り分けます。不具合を調べるときだけオフにしてください。オフではゲーム本来の方法で動作します。デフォルトはオン。",
     "launcher.flag_vk_validation": "Vulkan 検証",
     "launcher.flag_vk_validation_hint": "すべてのグラフィック呼び出しを検査します。非常に遅く、Vulkan SDK がインストールされている場合のみ動作します。開発者向けです。",
     "launcher.flags_game": "テスト",
@@ -138,6 +140,9 @@
     "launcher.frame_rate": "フレームレート（実験的）",
     "launcher.resolution": "解像度",
     "launcher.resolution_hint": "ネイティブで描画します。16:9より横長にすると表示範囲が広がり、HUDが画面端に移動します",
+    "launcher.resolution_custom": "カスタム",
+    "launcher.resolution_custom_hint": "一覧にない画面(ストリーミング先のスマートフォンやタブレットなど)のための、自分で決める画面サイズです。その画面の幅と高さをピクセルで入力してください（例: 2556 x 1179）。5:4から32:9までの比率が使えます（最大7680 x 2160）。一覧にない比率は実験的です。",
+    "launcher.resolution_custom_bad": "このサイズは使えません",
     "launcher.fps_30": "30 FPS（PS4と同じ）",
     "launcher.fps_60": "60 FPS",
     "launcher.fps_unlocked": "上限なし",
@@ -537,7 +542,14 @@
     "launcher.classic_notice_title": "Arico Engine",
     "launcher.classic_notice": "クラシックエンジンはこの移植版から削除されました。ゲームは Arico Engine で動作するようになりました。ほかの設定はそのままです。\n\n表示がおかしい、または動作が重い場合は、修正できるよう、ログを添えて報告してください。クラシックエンジンを含む最後のバージョンは {version} です。",
     "launcher.row_disabled": "無効",
-    "launcher.old_version": "ゲームのバージョン {version}: アップデート 01.03 をインストールしてください。これがないとゲームは起動しません"
+    "launcher.old_version": "ゲームのバージョン {version}: アップデート 01.03 をインストールしてください。これがないとゲームは起動しません",
+    "launcher.nvidia_reflex": "NVIDIA Reflex",
+    "launcher.nvidia_reflex_hint": "グラフィックカードより先に進まないよう、ゲームが必要なだけ待ちます。入力を遅めに読み取るため、画面の反応が早くなります。オン + ブーストはカードのクロックも高く保ちます。NVIDIA カードのみ。DLSS フレーム生成の動作中は、それが必要とするためオンのままです。ゲーム内でもすぐに変更できます。",
+    "launcher.nvidia_reflex_off": "オフ",
+    "launcher.nvidia_reflex_on": "オン",
+    "launcher.nvidia_reflex_boost": "オン + ブースト",
+    "launcher.nvidia_reflex_held": "DLSS フレーム生成の動作中はオン: NVIDIA Reflex が必要です。選択はフレーム生成がオフのときに反映されます。",
+    "launcher.nvidia_reflex_none": "利用不可: このグラフィックカードまたはドライバーで NVIDIA Reflex が見つかりませんでした。"
   },
   "items": {
     "menu:sharpen": {
@@ -797,6 +809,32 @@
       "name": "軽量シャドウ",
       "what": "ゲームの4つの影レイヤーのうち、カメラに最も近いものを省きます。ゲーム自体も一部のエリアでそうしています。古いCPUやSteam DeckでFPSが数%上がり、カメラ近くの影が少しやわらかくなります。オフは発売時のままです。"
     },
+    "menu:feather_count": {
+      "name": "羽根",
+      "what": "トリコの羽根（ほかの毛も）を、すべて、2本に1本、または3本に1本、画面と影の両方に描きます。残りも動き続け、見えないだけです。プロセッサー内蔵グラフィックス向けで、トリコは少し薄く見えます。",
+      "choices": {
+        "100": "すべて",
+        "50": "半分",
+        "33": "3分の1"
+      }
+    },
+    "menu:fog_detail": {
+      "name": "霧の細かさ",
+      "what": "再起動後に反映されます。画面上の光と霧を計算する細かさ：ゲーム本来の128 x 72、または縦横とも半分。半分はプロセッサー内蔵グラフィックス向けで、光の筋がやわらかくなります。",
+      "choices": {
+        "100": "最大",
+        "50": "半分"
+      }
+    },
+    "menu:engine_preset": {
+      "name": "エンジンモード",
+      "what": "再起動後に反映されます。エンジンの作業の割り振り方を変えるもので、ゲームの見た目は変わりません。「自動」は使用中のグラフィックスカードに合わせます。「専用グラフィックスカード」は同時により多く処理し、スレッドを待機させたままにします。「内蔵グラフィックス」はプロセッサーとグラフィックスチップが分け合う電力を節約します。",
+      "choices": {
+        "auto": "自動",
+        "dedicated": "専用グラフィックスカード",
+        "integrated": "内蔵グラフィックス"
+      }
+    },
     "menu:leaf_ao": {
       "name": "リアルな木の陰影",
       "what": "木の葉の茂みが平たく明るすぎて見えます。内部の光に、葉の重なりによる影がありません。この設定は茂みの内部の光を暗くします。",
@@ -852,6 +890,15 @@
         "2": "全身",
         "3": "全身・発光",
         "4": "薄い"
+      }
+    },
+    "menu:nvidia_reflex": {
+      "name": "NVIDIA Reflex",
+      "what": "グラフィックカードより先に進まないよう、ゲームが必要なだけ待ちます。入力を遅めに読み取るため、画面の反応が早くなります。オン + ブーストはカードのクロックも高く保ちます。NVIDIA カードのみ。DLSS フレーム生成の動作中は、それが必要とするためオンのままです。ゲーム内でもすぐに変更できます。",
+      "choices": {
+        "0": "オフ",
+        "1": "オン",
+        "2": "オン + ブースト"
       }
     }
   },
@@ -1241,6 +1288,19 @@
     "%s could not start. Updating the graphics driver may help. Anti-aliasing is now set to FSR 3.1.": "%s を開始できませんでした。グラフィックドライバーを更新すると解決する場合があります。アンチエイリアスは FSR 3.1 に設定されました。",
     "%s stopped working. FSR 3.1 is used until the game is restarted.": "%s が動作しなくなりました。ゲームを再起動するまで FSR 3.1 を使用します。",
     "Shadow timing": "影のタイミング",
+    "Feathers": "羽根",
+    "All (default)": "すべて（標準）",
+    "Half": "半分",
+    "A third": "3分の1",
+    "Draws every feather of Trico (and other fur), every second or every third, in the picture and in the shadows. The others still move, they are only not seen. For graphics inside the processor; Trico looks thinner.": "トリコの羽根（ほかの毛も）を、すべて、2本に1本、または3本に1本、画面と影の両方に描きます。残りも動き続け、見えないだけです。プロセッサー内蔵グラフィックス向けで、トリコは少し薄く見えます。",
+    "Fog detail": "霧の細かさ",
+    "Full (default)": "最大（標準）",
+    "Applies after a restart. How finely light and fog are worked out across the picture: the game's 128 x 72 or half of both. Half is for graphics inside the processor; light shafts get softer.": "再起動後に反映されます。画面上の光と霧を計算する細かさ：ゲーム本来の128 x 72、または縦横とも半分。半分はプロセッサー内蔵グラフィックス向けで、光の筋がやわらかくなります。",
+    "Engine mode": "エンジンモード",
+    "Automatic (default)": "自動（標準）",
+    "Dedicated card": "専用グラフィックスカード",
+    "Integrated graphics": "内蔵グラフィックス",
+    "Applies after a restart. How the engine spreads its work, never how the game looks. Automatic goes by the graphics card in use. Dedicated card does more at the same time and keeps threads awake; Integrated graphics saves power that the processor and the graphics chip share.": "再起動後に反映されます。エンジンの作業の割り振り方を変えるもので、ゲームの見た目は変わりません。「自動」は使用中のグラフィックスカードに合わせます。「専用グラフィックスカード」は同時により多く処理し、スレッドを待機させたままにします。「内蔵グラフィックス」はプロセッサーとグラフィックスチップが分け合う電力を節約します。",
     "Staggered (faster)": "ずらす（高速）",
     "Redraws the far shadow maps less often: the nearest every frame, the next every 2nd frame, the far ones every 3rd. A few FPS more on the Steam Deck; far shadows can trail moving objects by a frame. Every frame is as shipped.": "遠くのシャドウマップの再描画を減らします：最も近いものは毎フレーム、次は2フレームごと、遠いものは3フレームごと。Steam Deck で数FPS向上します。遠くの影が動く物体より1フレーム遅れることがあります。毎フレームは出荷時のままです。",
     "It works on top of an anti-aliasing (DLAA, FSR or TAA) or an upscaler: it uses their depth and motion.": "アンチエイリアス（DLAA、FSR、TAA）またはアップスケーラーの上で動作し、それらの深度と動きを使います。",
@@ -1250,8 +1310,20 @@
     "The size of the picture the game draws. Set at start: changing it needs Apply and restart (or applies at the next start). Smaller is faster; on a Steam Deck connected to a TV, 1280 x 720 (16:9) fits the TV and runs best. 21:9 and 32:9 widen the view; 32:9 is experimental.": "ゲームが描画する画像のサイズです。起動時に決まるため、変更には「適用して再起動」が必要です（または次回起動時に反映）。小さいほど高速です。テレビにつないだ Steam Deck では 1280 x 720 (16:9) がテレビに合い、最もよく動きます。21:9 と 32:9 は視野を広げます。32:9 は実験的です。",
     "Now:": "現在:",
     "TLG_RESOLUTION is set outside the game and wins at the next start:": "TLG_RESOLUTION がゲーム外で設定されており、次回起動時はそちらが優先されます:",
+    "Your own picture size, for a screen that is not in the list, such as a phone or tablet you stream to. Type the width and height of that screen in pixels. Shapes from 5:4 to 32:9 work; a size outside the limits becomes the nearest one that fits. Shapes that are not in the list are experimental.": "一覧にない画面(ストリーミング先のスマートフォンやタブレットなど)のための、自分で決める画面サイズです。その画面の幅と高さをピクセルで入力してください。5:4から32:9までの比率が使えます。範囲外のサイズは、使える最も近いサイズになります。一覧にない比率は実験的です。",
+    "Custom width": "カスタムの幅",
+    "Custom height": "カスタムの高さ",
     "Older release": "以前のリリース",
     "The Arico Engine cannot run with this version of the game.\n\nUntil this is fixed you can play with an older release: %s is the last one with the Classic Engine.\n\nPlease report this, so it can be fixed: the Report button opens a form on GitHub.": "Arico Engineはこのバージョンのゲームでは動作しません。\n\n修正されるまでは、以前のリリースでプレイできます。クラシックエンジンを含む最後のリリースは %s です。\n\n修正できるよう、この問題を報告してください。「報告」ボタンでGitHubのフォームが開きます。",
-    "Report": "報告"
+    "Report": "報告",
+    "On": "オン",
+    "On + Boost": "オン + ブースト",
+    "The game waits just long enough that it does not run ahead of the graphics card: it reads your input later, so the picture answers sooner. On + Boost also keeps the card's clock up. Changes apply at once.": "グラフィックカードより先に進まないよう、ゲームが必要なだけ待ちます。入力を遅めに読み取るため、画面の反応が早くなります。オン + ブーストはカードのクロックも高く保ちます。変更はすぐに反映されます。",
+    "NVIDIA Reflex": "NVIDIA Reflex",
+    "Not available": "利用不可",
+    "Not available here: it needs an NVIDIA graphics card and driver with NVIDIA Reflex.": "ここでは利用できません: NVIDIA Reflex 対応の NVIDIA グラフィックカードとドライバーが必要です。",
+    "On (frame generation)": "オン (フレーム生成)",
+    "NVIDIA cards only.": "NVIDIA カードのみ。",
+    "On now: DLSS frame generation needs it and keeps it on. Your choice Off applies again when frame generation is off.": "現在オン: DLSS フレーム生成が必要とするため、オンのままです。オフの選択はフレーム生成をオフにすると再び有効になります。"
   }
 }

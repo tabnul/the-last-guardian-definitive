@@ -681,6 +681,7 @@ end
 -- by darkDomeHealFastSpeed/SlowSpeed per frame, tuned for the PS4's 30 FPS, so at 120 FPS it grew
 -- back 4x as fast. Scaled by the frame time to the 30 FPS pace (tested live 11-22: a quarter at
 -- 120 FPS plays right); never above the game's own value, so 30 FPS and below stay as shipped.
+-- darkDomeDamageSpeed, by which it shrinks under the boy's light, is added per frame as well.
 local DOME='F:game/stages/s17_SentinelTower/props/darkDome | EXT:BrainControlExt'
 local function Dome()
   local okd,dt=pcall(MSC_GetGameDelta)
@@ -691,6 +692,7 @@ local function Dome()
   local pct=math.min(100,B.domedt*3000)
   Scale(o,'domef','darkDomeHealFastSpeed',pct)
   Scale(o,'domes','darkDomeHealSlowSpeed',pct)
+  Scale(o,'domed','darkDomeDamageSpeed',pct)
 end
 )";
 

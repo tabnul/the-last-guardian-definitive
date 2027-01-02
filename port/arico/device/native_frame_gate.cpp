@@ -159,6 +159,11 @@ bool PresenterWaitsOwnFrame() {
     return GetConfig().presenter_waits;
 }
 
+u32 Unfinished() {
+    const std::scoped_lock lock{mutex};
+    return static_cast<u32>(submitted > ended ? submitted - ended : 0);
+}
+
 void NoteSubmitFlip() {
     u64 unfinished;
     bool first;

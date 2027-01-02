@@ -60,6 +60,11 @@ MENU = [
           ('Shows one made-up image between two game frames: smoother motion, a little more input delay. '
            'DLSS needs NVIDIA RTX 40 or newer; FSR is not tied to one brand.'),
           choices=(('0', 'Off'), ('1', 'DLSS'), ('2', 'FSR 3.1'))),
+    _menu('Image', 'nvidia_reflex', 'choice', '0', 'NVIDIA Reflex',
+          ('The game waits just long enough that it does not run ahead of the graphics card. It reads your input '
+           "later, so the picture answers sooner. On + Boost also keeps the card's clock up. NVIDIA cards only. Stays on while "
+           'DLSS frame generation runs, which needs it. Can also be changed in the game, at once.'),
+          choices=(('0', 'Off'), ('1', 'On'), ('2', 'On + Boost'))),
     _menu('Image', 'hdr', 'bool', '1', 'HDR',
           "The game's own HDR10 output, used when HDR is on in Windows display settings. Recommended: on."),
     _menu('Effects', 'shadow_scale', 'choice', '1', 'Shadow resolution',
@@ -101,6 +106,19 @@ MENU = [
           ('Redraws the far shadow maps less often: the nearest every frame, the next every 2nd '
            'frame, the far ones every 3rd. A few FPS more on the Steam Deck; far shadows can trail moving objects '
            'by a frame. Every frame is as shipped.')),
+    _menu('Effects', 'feather_count', 'choice', '100', 'Feathers',
+          ('Draws every feather of Trico (and other fur), every second or every third, in the picture and '
+           'in the shadows. The others still move, they are only not seen. For graphics inside the processor; Trico looks thinner.'),
+          choices=(('100', 'All'), ('50', 'Half'), ('33', 'A third'))),
+    _menu('Effects', 'fog_detail', 'choice', '100', 'Fog detail',
+          ("Applies after a restart. How finely light and fog are worked out across the picture: the game's "
+           '128 x 72 or half of both. Half is for graphics inside the processor; light shafts get softer.'),
+          choices=(('100', 'Full'), ('50', 'Half'))),
+    _menu('Effects', 'engine_preset', 'choice', 'auto', 'Engine mode',
+          ('Applies after a restart. How the engine spreads its work, never how the game looks. Automatic goes '
+           'by the graphics card in use. Dedicated card does more at the same time and keeps threads awake; Integrated graphics '
+           'saves power that the processor and the graphics chip share.'),
+          choices=(('auto', 'Automatic'), ('dedicated', 'Dedicated card'), ('integrated', 'Integrated graphics'))),
     _menu('Color', 'color_adjust', 'bool', '1', 'Color adjustments',
           'Turns on the brightness, contrast, saturation and gamma sliders below (SDR only). Default on; off is the game as shipped.'),
     _menu('Color', 'color_brightness', 'float', '0', 'Brightness',

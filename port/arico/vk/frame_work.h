@@ -18,6 +18,12 @@ void BreakPass(vk::CommandBuffer cmd);
 [[nodiscard]] u64 CompletedValue();
 /// Waits until the graphics card has reached `value`.
 void Wait(u64 value);
+/// Waits until the card has done everything it was given, and keeps every queue alone meanwhile. Nobody calls vkDeviceWaitIdle himself: work that is kept back, and queues whose threads
+/// take no lock, would make that a wait without an end or a lost device. `Locked`: the caller holds Core::Vk::queue_mutex; the other one takes it.
+[[nodiscard]] vk::Result WaitForCard(vk::Device device);
+[[nodiscard]] vk::Result WaitForCardLocked(vk::Device device);
+/// The presenter, before it takes the graphics queue: when the game's physics question is on its way to the card it goes first (at most 0.3 ms)
+void LetQuestionGo();
 /// Whether this thread records work ahead of its place in the frame.
 [[nodiscard]] bool RecordsAhead();
 /// Waits until all earlier work is recorded and on its way to the card; false when there was nothing to wait for.

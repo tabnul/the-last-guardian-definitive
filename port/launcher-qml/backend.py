@@ -40,8 +40,8 @@ PRESETS = [("0", "DLAA"),("1", "Quality"), ("2", "Balanced"), ("3", "Performance
 # Frame generation (tlg.ini frame_generation: 0 off, 1 DLSS, 2 FSR, as the in-game menu): one made-up image between two game frames. Options carry a
 # third and fourth item when they can be greyed: usable, and why not (the files they need are missing)
 FRAME_GENERATION = [("0", "Off"), ("1", "DLSS"), ("2", "FSR")]
-# NVIDIA Reflex (settings.json reflex -> TLG_REFLEX): Auto = on while DLSS frame generation runs
-REFLEX = [("auto", "Auto"), ("on", "On"), ("boost", "Boost"), ("off", "Off")]
+# NVIDIA Reflex (tlg.ini nvidia_reflex, as the in-game menu): on in any case while DLSS frame generation runs, which needs it
+NVIDIA_REFLEX = [("0", "Off"), ("1", "On"), ("2", "On + Boost")]
 # Graphics quality (owner 2026-12-09, launcher only): one row that sets the shadows and textures together, in tlg.ini keys the game reads at the
 # start (tlg_settings.cpp). The game's Lua applies the lite shadows; the renderer reads the texture filtering
 # (issue 42); shadow resolution is the engine's own shadowMapSize (native_scene_cull.cpp). High = the defaults (a fresh tlg.ini).
@@ -54,13 +54,15 @@ QUALITY = [
     ("high", "High", dict(QUALITY_DEFAULTS)),
     ("ultra", "Ultra", {**QUALITY_DEFAULTS, "shadow_scale": 2}),
 ]
+# Engine mode (tlg.ini engine_preset, read at the start): how the engine spreads its work, never the look. Automatic: by the graphics card in use
+ENGINE_MODES = [("auto", "Automatic"), ("dedicated", "Dedicated card"), ("integrated", "Integrated graphics")]
 # Two of them also have their own row (Advanced settings): key -> [(value, label), ...]. Changing one may turn the quality to Custom
 QUALITY_ROWS = {
     "shadow_scale": [("0", "Low (1024)"), ("1", "Medium (2048)"), ("2", "High (4096)")],
     "aniso": [("0", "Game"), ("2", "2×"), ("4", "4×"), ("8", "8×"), ("16", "16×")],
 }
 # keys kept in tlg.ini (the game's own file, also changed by the in-game menu); everything else is in settings.json
-INI_KEYS = ("aa", "upscaler", "preset", "frame_generation")
+INI_KEYS = ("aa", "upscaler", "preset", "frame_generation", "nvidia_reflex")
 
 
 def pretty_point(stage, area):
@@ -86,11 +88,10 @@ class Launcher(QObject):
         self._art = {}            # art.json of the pictures read from the player's game (gameart.py)
         self._problems = []       # game_check.Problem list of the current game folder
         self._merge_offer = {}    # base + update found in two folders: what merging them would do (game_merge.py)
+        self._custom_size = False  # Resolution is on Custom (public issue 234)
         self._revision = 0        # bumped when the resolution or the anti-aliasing changes (the upscaling row reads both)
         self._art_lock = threading.Lock()
-        self.refresh_status()
-        self.load_art()
-        threading.Thread(target=self._check_running, daemon=True).start()
+        threading.Thread(target=self._first_look, daemon=True).start()
 
     # ---------------------------------------------------------------- the game's own pictures (never shipped)
     ART_DIR = tlg_run.config_path().parent / "art"
@@ -205,9 +206,20 @@ class Launcher(QObject):
     def _set_busy(self, on):
         self._busy = on; self.busyChanged.emit()
 
-    def _check_running(self):
-        if tlg_run.game_running():
+    def _first_look(self):
+        """Is the game running already? Asked before anything reads the game folder: a .zar is read by the game's own program, and Windows'
+        process list does not tell the two apart, so the wait keeps to the processes seen now. While they run Play stays off; when they
+        have ended the launcher is as if just opened."""
+        running = tlg_run.game_pids()
+        if running:
             self._set_busy(True); self._set_status("The game is already running")
+        self.load_art()
+        if not running:
+            self.refresh_status()
+            return
+        while running & tlg_run.game_pids():
+            time.sleep(2)
+        self._set_busy(False); self.refresh_status()
 
     def refresh_status(self):
         """Checks the game folder in the background (game_check: missing files, the update, cut-off archives, the version,
@@ -361,6 +373,11 @@ class Launcher(QObject):
     @Slot(str, result="QVariant")
     def value(self, key):
         s = self.settings
+        if key == "resolution":
+            size = str(s.get("resolution", tlg_run.DEFAULT_SETTINGS["resolution"]))
+            return "custom" if self._custom_size or size not in tlg_run.RESOLUTIONS else size
+        if key == "custom_size":
+            return str(s.get("resolution", tlg_run.DEFAULT_SETTINGS["resolution"])).replace("x", " x ")
         if key == "aa":
             return self._plain_choice()
         if key == "upscaler":
@@ -370,6 +387,9 @@ class Launcher(QObject):
         if key == "frame_generation":
             v = str(self._ini().get("frame_generation", "0"))
             return v if v in ("0", "1", "2") else "0"
+        if key == "nvidia_reflex":
+            v = str(self._ini().get("nvidia_reflex", "0"))
+            return v if v in tlg_run.NVIDIA_REFLEX else "0"
         if key == "hdr":
             # tlg.ini hdr (on by default, as the game: TlgSettings hdr{true}); the game outputs HDR10 only while Windows HDR is on for the screen
             return tlg_run.ini_int(self._ini(), "hdr", 1) != 0
@@ -377,6 +397,9 @@ class Launcher(QObject):
             return tlg_run.ini_int(self._ini(), "rumble", 1) != 0
         if key == "graphics_quality":
             return self._quality()
+        if key == "engine_preset":
+            v = str(self._ini().get("engine_preset", "auto"))
+            return v if v in dict(ENGINE_MODES) else "auto"
         if key in QUALITY_ROWS:
             # the nearest offered value at or below the file's (the game rounds the same way: 3 filters as 2x, 3 shadows as 4096)
             n = tlg_run.ini_int(self._ini(), key, QUALITY_DEFAULTS[key])
@@ -395,11 +418,26 @@ class Launcher(QObject):
 
     @Slot(str, "QVariant")
     def setValue(self, key, val):
+        if key == "resolution":
+            self._custom_size = val == "custom"     # opens the field below the row; the size stays until one is typed
+            if self._custom_size:
+                self._bump(); return
+        if key == "custom_size":
+            size = tlg_run.custom_size(val)
+            if size:
+                self.settings["resolution"] = size
+                tlg_run.save_settings(self.settings)
+                self._bump()
+            return
         if key == "start_point":
             self._point = str(val); return
         if key == "hdr":
             path = tlg_run.user_dir() / "tlg.ini"; path.parent.mkdir(parents=True, exist_ok=True)
             tlg_run.update_ini(path, {"hdr": 1 if val else 0})
+            return
+        if key == "engine_preset":
+            path = tlg_run.user_dir() / "tlg.ini"; path.parent.mkdir(parents=True, exist_ok=True)
+            tlg_run.update_ini(path, {"engine_preset": val if val in dict(ENGINE_MODES) else "auto"})
             return
         if key == "rumble":
             path = tlg_run.user_dir() / "tlg.ini"; path.parent.mkdir(parents=True, exist_ok=True)
@@ -421,8 +459,8 @@ class Launcher(QObject):
             path = tlg_run.user_dir() / "tlg.ini"; path.parent.mkdir(parents=True, exist_ok=True)
             if key == "preset":
                 tlg_run.update_ini(path, {"preset": int(val)})
-            elif key == "frame_generation":
-                tlg_run.update_ini(path, {"frame_generation": int(val)})
+            elif key in ("frame_generation", "nvidia_reflex"):
+                tlg_run.update_ini(path, {key: int(val)})
             elif key == "aa":
                 # the plain anti-aliasing: remembered apart (an upscaler takes tlg.ini's upscaler slot), written while no upscaler runs
                 self.settings["aa_plain"] = str(val); tlg_run.save_settings(self.settings)
@@ -454,6 +492,10 @@ class Launcher(QObject):
         if key in ("resolution", "frame_rate"):
             self._bump()                    # the upscaling row's render sizes follow the output size; frame generation is off at 30 FPS
 
+    @Slot(str, result=bool)
+    def usableSize(self, text):
+        return tlg_run.custom_size(text) is not None
+
     @Slot(str, result="QVariantList")
     def options(self, key):
         """[[value, label], ...] for a choice"""
@@ -473,7 +515,12 @@ class Launcher(QObject):
                 else:
                     rows.append([value, name])
             return rows
-        if key == "reflex": return [list(x) for x in REFLEX]
+        if key == "nvidia_reflex":
+            # greyed with the reason once the game found no NVIDIA Reflex on the card (tlg.ini nvidia_reflex_supported)
+            if self._ini().get("nvidia_reflex_supported") == "0":
+                return [[value, name, False, "the game found no NVIDIA Reflex on this graphics card or driver"] for value, name in NVIDIA_REFLEX]
+            return [list(x) for x in NVIDIA_REFLEX]
+        if key == "engine_preset": return [list(x) for x in ENGINE_MODES]
         if key == "graphics_quality":
             rows = [[value, name] for value, name, _w in QUALITY]
             return rows + [["custom", "Custom"]] if self._quality() == "custom" else rows
@@ -499,7 +546,7 @@ class Launcher(QObject):
                 render = tlg_run.render_resolution(size, int(value))
                 rows.append([value, f"{name}  ·  {render.replace('x', ' × ')}" if render else f"{name}  ·  {size.replace('x', ' × ')}"])
             return rows
-        if key == "resolution": return [[r, tlg_run.resolution_label(r).replace(" (16:9)", "")] for r in tlg_run.RESOLUTIONS]
+        if key == "resolution": return [[r, tlg_run.resolution_label(r).replace(" (16:9)", "")] for r in tlg_run.RESOLUTIONS] + [["custom", "Custom"]]
         if key == "game_language":
             return [[k, LANGUAGE_NAMES.get(k, k)] for k in tlg_run.game_language_choices(self.settings)]
         if key == "gpu_id":

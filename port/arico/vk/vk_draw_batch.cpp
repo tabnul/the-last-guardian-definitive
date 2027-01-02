@@ -41,6 +41,12 @@ struct BatchJob final : Stream::Job {
         }
     }
 
+    bool Says(std::vector<Stream::Use>& out) const override {
+        out.insert(out.end(), uses.begin(), uses.end());
+        out.insert(out.end(), targets.uses.begin(), targets.uses.end());
+        return true;
+    }
+
     u64 group{};
     PassTargets targets;
     std::vector<Stream::Use> uses;

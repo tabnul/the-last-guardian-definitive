@@ -2,6 +2,7 @@
 #include "arico/output/aa_hooks.h"
 
 #include <algorithm>
+#include <chrono>
 
 #include <boost/container/small_vector.hpp>
 #include <nlohmann/json.hpp>
@@ -20,11 +21,16 @@ namespace {
 namespace Aa = Vkb::Aa;
 using boost::container::small_vector;
 
+/// The game's last quad, while an upscaler of ours may take it over or frame generation copies from it
+bool WorksInLastQuad(u64 ps_hash) {
+    return ps_hash == Aa::UpscalePs && (Aa::UpscaleSession() || Vkb::DlssGlue::FgWanted());
+}
+
 struct AaListener final : Vk::PassListener {
     AaListener() : PassListener{"Antialiasing", 0} {}
 
     bool WantsDraw(u64 vs_hash, u64 ps_hash) override {
-        return vs_hash == Aa::SmaaVs || ps_hash == Aa::MotionPassPs || (ps_hash == Aa::UpscalePs && (Aa::UpscaleSession() || Vkb::DlssGlue::FgWanted()));
+        return vs_hash == Aa::SmaaVs || ps_hash == Aa::MotionPassPs || WorksInLastQuad(ps_hash);
     }
     /// The game's final quad also gives frame generation its picture without interface, so it is looked at whenever it is recorded by itself
     bool SeesDraw(u64 vs_hash, u64 ps_hash) override { return vs_hash == Aa::SmaaVs || ps_hash == Aa::MotionPassPs || ps_hash == Aa::UpscalePs; }
@@ -59,18 +65,20 @@ struct AaListener final : Vk::PassListener {
             return;
         }
         Aa::FollowMenu(); // the player's choice of antialiasing, taken at one place of the frame
+        notes.more_work = Aa::FgInputsWanted() || Aa::SwitchDue();
         if (Aa::On()) {
             notes.jitter = Aa::OnCombineQueued();
         }
         if (Aa::FgInputsWanted()) {
+            notes.queued_ns = static_cast<u64>(std::chrono::steady_clock::now().time_since_epoch().count());
             notes.camera_cut = Aa::TakeFrameCut();
             notes.fg_camera = Vkb::FgCamera::Take(notes.camera_cut);
         }
     }
     /// Our own antialiasing writes the scene colour the combine reads
     void OnBeforeDispatch(vk::CommandBuffer cmd, u64 cs_hash, const Vk::DispatchNotes& notes) override {
-        if (cs_hash == Aa::CombineCs && (Aa::FgInputsWanted() || Aa::SwitchDue())) {
-            Aa::BeforeCombine(cmd, notes.jitter, notes.camera_cut, std::static_pointer_cast<const Vkb::FgCamera::Frame>(notes.fg_camera));
+        if (cs_hash == Aa::CombineCs && notes.more_work) {
+            Aa::BeforeCombine(cmd, notes.jitter, notes.camera_cut, std::static_pointer_cast<const Vkb::FgCamera::Frame>(notes.fg_camera), notes.queued_ns);
         }
     }
 
@@ -109,6 +117,7 @@ struct AaRules final : Vk::SceneRules {
     }
     u64 MotionImage() override { return Aa::MotionImageHandle(); }
     void OnMotionImageWritten() override { Aa::NoteMotionWritten(); }
+    bool EnlargesInDraw(u64 ps_hash) override { return WorksInLastQuad(ps_hash); }
     bool LeavesOutGameSmaa() override { return Aa::GameSmaaLeftOut(); }
     bool GameSmaaWithoutRow() override { return Aa::SmaaRowOffSwitch(); }
 };

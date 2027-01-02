@@ -37,6 +37,8 @@
     "launcher.flag_reinit_lock_hint": "Виправлення збою завантаження з issue #19. Тестовий перемикач: вимкнено — поведінка без виправлення.",
     "launcher.flag_sema_fast": "Швидші сигнали між потоками гри",
     "launcher.flag_sema_fast_hint": "Виправлення issue #41: потоки гри менше чекають одне на одного, на кілька відсотків більше FPS, найбільше на повільніших процесорах. Типово увімкнено.",
+    "launcher.flag_new_engine": "Рушій швидкості",
+    "launcher.flag_new_engine_hint": "Більше FPS: робота гри краще розподіляється між ядрами процесора. Вимикайте лише для пошуку помилки: тоді гра працює у свій початковий спосіб. Типово увімкнено.",
     "launcher.flag_vk_validation": "Перевірка Vulkan",
     "launcher.flag_vk_validation_hint": "Перевіряє кожен графічний виклик. Дуже повільно й працює лише зі встановленим Vulkan SDK. Для розробників.",
     "launcher.flags_game": "Тести",
@@ -117,6 +119,9 @@
     "launcher.frame_rate": "Частота кадрів (експериментально)",
     "launcher.resolution": "Роздільність",
     "launcher.resolution_hint": "Рендериться в рідній роздільності; ширше за 16:9 показує більше сцени й зсуває HUD до країв",
+    "launcher.resolution_custom": "Власний",
+    "launcher.resolution_custom_hint": "Власний розмір зображення для екрана, якого немає у списку, наприклад телефона чи планшета, на який ви транслюєте гру. Введіть ширину й висоту цього екрана в пікселях, наприклад 2556 x 1179. Підходять формати від 5:4 до 32:9, до 7680 x 2160. Формати, яких немає у списку, експериментальні.",
+    "launcher.resolution_custom_bad": "Цей розмір не можна використати",
     "launcher.fps_30": "30 FPS (як на PS4)",
     "launcher.fps_60": "60 FPS",
     "launcher.fps_unlocked": "Без обмеження",
@@ -542,7 +547,14 @@
     "launcher.deck_sr2_edge_hint": "Автор — @thearturord, дякуємо! Змушує крок прикріплення Тріко чекати, доки гра не скине свою таблицю предметів, щоб сплячі робочі потоки не могли змінити порядок. Використовуйте разом із «Робочі потоки сплять під час очікування».",
     "launcher.classic_notice_title": "Arico Engine",
     "launcher.classic_notice": "Класичного рушія в порті більше немає. Тепер гра працює на Arico Engine. Інші налаштування лишаються такими, як були.\n\nЯкщо щось виглядає неправильно або працює погано, повідомте про це разом із логом, щоб це можна було виправити. Остання версія з класичним рушієм — {version}.",
-    "launcher.row_disabled": "вимкнено"
+    "launcher.row_disabled": "вимкнено",
+    "launcher.nvidia_reflex": "NVIDIA Reflex",
+    "launcher.nvidia_reflex_hint": "Гра чекає рівно стільки, щоб не випереджати відеокарту. Вона зчитує ваше введення пізніше, тож картинка відгукується швидше. Увімк. + Boost також тримає частоту відеокарти високою. Лише відеокарти NVIDIA. Лишається увімкненим, поки працює генерація кадрів DLSS, якій це потрібно. Можна змінити й у грі, одразу.",
+    "launcher.nvidia_reflex_off": "Вимк.",
+    "launcher.nvidia_reflex_on": "Увімк.",
+    "launcher.nvidia_reflex_boost": "Увімк. + Boost",
+    "launcher.nvidia_reflex_held": "Увімкнено, поки працює генерація кадрів DLSS: їй потрібен NVIDIA Reflex. Ваш вибір діє, коли генерацію кадрів вимкнено.",
+    "launcher.nvidia_reflex_none": "Недоступно: гра не знайшла NVIDIA Reflex на цій відеокарті або в цьому драйвері."
   },
   "items": {
     "menu:sharpen": {
@@ -802,6 +814,32 @@
       "name": "Легкі тіні",
       "what": "Прибирає найближчий із чотирьох шарів тіней гри, як сама гра робить у деяких місцях. На кілька % більше FPS на старих процесорах і Steam Deck; тіні біля камери стають трохи м'якшими. Вимк. — як у релізі."
     },
+    "menu:feather_count": {
+      "name": "Пір’я",
+      "what": "Малює все пір’я Трико (та інше хутро), кожне друге або кожне третє, на зображенні й у тінях. Решта й далі рухається, її просто не видно. Для графіки, вбудованої в процесор; Трико виглядає рідшим.",
+      "choices": {
+        "100": "Усе",
+        "50": "Половина",
+        "33": "Третина"
+      }
+    },
+    "menu:fog_detail": {
+      "name": "Деталізація туману",
+      "what": "Діє після перезапуску. Наскільки дрібно обчислюються світло й туман на зображенні: 128 x 72, як у грі, або половина за обома сторонами. Половина — для графіки, вбудованої в процесор; промені світла стають м’якшими.",
+      "choices": {
+        "100": "Повна",
+        "50": "Половина"
+      }
+    },
+    "menu:engine_preset": {
+      "name": "Режим рушія",
+      "what": "Діє після перезапуску. Як рушій розподіляє роботу, але не те, який вигляд має гра. «Автоматично» залежить від використовуваної відеокарти. «Дискретна відеокарта» робить більше одночасно й не дає потокам засинати; «Вбудована графіка» заощаджує енергію, спільну для процесора та графічного чипа.",
+      "choices": {
+        "auto": "Автоматично",
+        "dedicated": "Дискретна відеокарта",
+        "integrated": "Вбудована графіка"
+      }
+    },
     "menu:leaf_ao": {
       "name": "Реалістична тінь дерев",
       "what": "Крони дерев виглядають пласкими й надто світлими: світло всередині не має тіні між шарами листя. Це затемнює світло всередині крон.",
@@ -857,6 +895,15 @@
         "2": "Повністю",
         "3": "Повністю і світяться",
         "4": "Бліді"
+      }
+    },
+    "menu:nvidia_reflex": {
+      "name": "NVIDIA Reflex",
+      "what": "Гра чекає рівно стільки, щоб не випереджати відеокарту. Вона зчитує ваше введення пізніше, тож картинка відгукується швидше. Увімк. + Boost також тримає частоту відеокарти високою. Лише відеокарти NVIDIA. Лишається увімкненим, поки працює генерація кадрів DLSS, якій це потрібно. Можна змінити й у грі, одразу.",
+      "choices": {
+        "0": "Вимк.",
+        "1": "Увімк.",
+        "2": "Увімк. + Boost"
       }
     }
   },
@@ -1252,6 +1299,19 @@
     "%s could not start. Updating the graphics driver may help. Anti-aliasing is now set to FSR 3.1.": "Не вдалося запустити %s. Оновлення графічного драйвера може допомогти. Згладжування тепер встановлено на FSR 3.1.",
     "%s stopped working. FSR 3.1 is used until the game is restarted.": "%s перестав працювати. До перезапуску гри використовується FSR 3.1.",
     "Shadow timing": "Таймінг тіней",
+    "Feathers": "Пір’я",
+    "All (default)": "Усе (типово)",
+    "Half": "Половина",
+    "A third": "Третина",
+    "Draws every feather of Trico (and other fur), every second or every third, in the picture and in the shadows. The others still move, they are only not seen. For graphics inside the processor; Trico looks thinner.": "Малює все пір’я Трико (та інше хутро), кожне друге або кожне третє, на зображенні й у тінях. Решта й далі рухається, її просто не видно. Для графіки, вбудованої в процесор; Трико виглядає рідшим.",
+    "Fog detail": "Деталізація туману",
+    "Full (default)": "Повна (типово)",
+    "Applies after a restart. How finely light and fog are worked out across the picture: the game's 128 x 72 or half of both. Half is for graphics inside the processor; light shafts get softer.": "Діє після перезапуску. Наскільки дрібно обчислюються світло й туман на зображенні: 128 x 72, як у грі, або половина за обома сторонами. Половина — для графіки, вбудованої в процесор; промені світла стають м’якшими.",
+    "Engine mode": "Режим рушія",
+    "Automatic (default)": "Автоматично (типово)",
+    "Dedicated card": "Дискретна відеокарта",
+    "Integrated graphics": "Вбудована графіка",
+    "Applies after a restart. How the engine spreads its work, never how the game looks. Automatic goes by the graphics card in use. Dedicated card does more at the same time and keeps threads awake; Integrated graphics saves power that the processor and the graphics chip share.": "Діє після перезапуску. Як рушій розподіляє роботу, але не те, який вигляд має гра. «Автоматично» залежить від використовуваної відеокарти. «Дискретна відеокарта» робить більше одночасно й не дає потокам засинати; «Вбудована графіка» заощаджує енергію, спільну для процесора та графічного чипа.",
     "Staggered (faster)": "Почергово (швидше)",
     "Redraws the far shadow maps less often: the nearest every frame, the next every 2nd frame, the far ones every 3rd. A few FPS more on the Steam Deck; far shadows can trail moving objects by a frame. Every frame is as shipped.": "Рідше перемальовує далекі карти тіней: найближчу щокадру, наступну кожен 2-й кадр, далекі кожен 3-й. Трохи більше FPS на Steam Deck; далекі тіні можуть відставати від рухомих об'єктів на кадр. Щокадру — як в оригіналі.",
     "It works on top of an anti-aliasing (DLAA, FSR or TAA) or an upscaler: it uses their depth and motion.": "Працює поверх згладжування (DLAA, FSR або TAA) чи апскейлера: використовує їхню глибину й рух.",
@@ -1261,8 +1321,20 @@
     "The size of the picture the game draws. Set at start: changing it needs Apply and restart (or applies at the next start). Smaller is faster; on a Steam Deck connected to a TV, 1280 x 720 (16:9) fits the TV and runs best. 21:9 and 32:9 widen the view; 32:9 is experimental.": "Розмір зображення, яке малює гра. Задається під час запуску: для зміни потрібно «Застосувати й перезапустити» (або зміна діятиме з наступного запуску). Менше — швидше; на Steam Deck, підключеному до телевізора, 1280 x 720 (16:9) пасує телевізору й працює найкраще. 21:9 і 32:9 розширюють огляд; 32:9 — експериментальне.",
     "Now:": "Зараз:",
     "TLG_RESOLUTION is set outside the game and wins at the next start:": "TLG_RESOLUTION задано поза грою, і воно діятиме при наступному запуску:",
+    "Your own picture size, for a screen that is not in the list, such as a phone or tablet you stream to. Type the width and height of that screen in pixels. Shapes from 5:4 to 32:9 work; a size outside the limits becomes the nearest one that fits. Shapes that are not in the list are experimental.": "Власний розмір зображення для екрана, якого немає у списку, наприклад телефона чи планшета, на який ви транслюєте гру. Введіть ширину й висоту цього екрана в пікселях. Підходять формати від 5:4 до 32:9; розмір поза межами замінюється найближчим відповідним. Формати, яких немає у списку, експериментальні.",
+    "Custom width": "Власна ширина",
+    "Custom height": "Власна висота",
     "Older release": "Старіша версія",
     "The Arico Engine cannot run with this version of the game.\n\nUntil this is fixed you can play with an older release: %s is the last one with the Classic Engine.\n\nPlease report this, so it can be fixed: the Report button opens a form on GitHub.": "Arico Engine не працює з цією версією гри.\n\nДоки це не виправлено, можна грати на старішій версії порту: %s — остання з класичним рушієм.\n\nПовідомте про це, щоб проблему можна було виправити: кнопка «Повідомити» відкриває форму на GitHub.",
-    "Report": "Повідомити"
+    "Report": "Повідомити",
+    "On": "Увімк.",
+    "On + Boost": "Увімк. + Boost",
+    "The game waits just long enough that it does not run ahead of the graphics card: it reads your input later, so the picture answers sooner. On + Boost also keeps the card's clock up. Changes apply at once.": "Гра чекає рівно стільки, щоб не випереджати відеокарту: вона зчитує ваше введення пізніше, тож картинка відгукується швидше. Увімк. + Boost також тримає частоту відеокарти високою. Зміни діють одразу.",
+    "NVIDIA Reflex": "NVIDIA Reflex",
+    "Not available": "Недоступно",
+    "Not available here: it needs an NVIDIA graphics card and driver with NVIDIA Reflex.": "Тут недоступно: потрібна відеокарта NVIDIA і драйвер з NVIDIA Reflex.",
+    "On (frame generation)": "Увімк. (генерація кадрів)",
+    "NVIDIA cards only.": "Лише відеокарти NVIDIA.",
+    "On now: DLSS frame generation needs it and keeps it on. Your choice Off applies again when frame generation is off.": "Зараз увімкнено: генерації кадрів DLSS це потрібно, і вона тримає його увімкненим. Ваш вибір «Вимк.» знову діє, коли генерацію кадрів вимкнено."
   }
 }

@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 
 namespace Core::FrameRate {
 
@@ -43,6 +44,20 @@ inline float Decay(float k, float f) {
 /// `frames` frames of 30 FPS, as a whole number of frames that last as long. A count of 0 or less stays as it is.
 inline int Frames(int frames, float f) {
     return f >= 1.0f || frames <= 0 ? frames : static_cast<int>(std::lround(static_cast<double>(frames) / static_cast<double>(f)));
+}
+
+/// The speed below which something counts as standing still, for a speed the game works out as distance per frame / frame time. Positions are floats: far from
+/// the middle of the map they lie so far apart that rounding alone moves a still thing by up to a few of their steps per frame, and the shorter the frame, the
+/// larger the speed that makes. So the limit is never below the speed of `Steps` steps. farthest: the largest coordinate of the place, in metres.
+inline float StillLimit(float limit, float farthest, float f) {
+    constexpr float Steps = 4.0f; // (measured on still ground: up to 3.7)
+    farthest = std::fabs(farthest);
+    if (f >= 1.0f || !(f > 0.0f) || !std::isfinite(farthest)) {
+        return limit;
+    }
+    const float step = std::nextafter(farthest, std::numeric_limits<float>::infinity()) - farthest;
+    const float rounding = Steps * step * 30.0f / f;
+    return rounding > limit ? rounding : limit;
 }
 
 /// A count goes down by one every frame: true when it is due in this one. `gathered` belongs to the count and starts at 0: the part of a 30 FPS frame since it last went down.

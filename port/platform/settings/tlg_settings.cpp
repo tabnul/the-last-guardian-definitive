@@ -37,12 +37,16 @@ constexpr std::pair<const char*, Effect> EffectKeys[] = {
     {"game_sharpen", &Values::game_sharpen},
     {"fog_distance", &Values::fog_distance}, {"haze_fringe", &Values::haze_fringe},
     {"shadow_lite", &Values::shadow_lite},
-    {"shadow_stagger", &Values::shadow_stagger}};
+    {"shadow_stagger", &Values::shadow_stagger}, {"feather_count", &Values::feather_count}, {"fog_detail", &Values::fog_detail}};
 
 std::atomic<int>* EffectSetting(Values& v, const std::string& key) {
     for (const auto& [name, member] : EffectKeys)
         if (key == name) return &(v.*member);
     return nullptr;
+}
+
+const char* EnginePresetText(int mode) {
+    return mode == 1 ? "dedicated" : mode == 2 ? "integrated" : "auto";
 }
 
 float Clamp(float v, float lo, float hi) {
@@ -58,6 +62,8 @@ bool dlss_checked = false;
 int dlss_supported_file = -1;
 // dlss_fg_supported in tlg.ini: the game's last DLSS frame generation check, for the launcher (-1: none).
 int dlss_fg_supported_file = -1;
+// nvidia_reflex_supported in tlg.ini: the game's last NVIDIA Reflex check, for the launcher (-1: none).
+int nvidia_reflex_supported_file = -1;
 // ConfigureXessSupport ran / xess_supported in tlg.ini (-1: none), as for DLSS.
 bool xess_checked = false;
 int xess_supported_file = -1;
@@ -134,6 +140,9 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         return;
     } else if (key == "dlss_fg_supported") {
         dlss_fg_supported_file = i != 0;
+        return;
+    } else if (key == "nvidia_reflex_supported") {
+        nvidia_reflex_supported_file = i != 0;
         return;
     } else if (key == "fsr4_supported") {
         fsr4_supported_file = i != 0;
@@ -228,6 +237,8 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         // 0 = half the game's size (1024, issue 373); only the plain text "0", so an unreadable value stays at the game's size
         // 4 (8192) was removed: no visible gain over 4096 for four times the memory; an old file's 4 becomes 2
         v.shadow_scale = i >= 2 ? 2 : value == "0" ? 0 : 1;
+    } else if (key == "engine_preset") {
+        v.engine_preset = value == "dedicated" ? 1 : value == "integrated" ? 2 : 0;
     } else if (std::atomic<int>* effect = EffectSetting(v, key)) {
         *effect = std::clamp(i, 0, 400);
     } else if (key == "fov") {
@@ -257,6 +268,9 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         v.frames_queued = TlgGraphics::ParseFramesQueued(value.empty() ? -1 : i);
     } else if (key == "frame_generation") {
         v.frame_generation = i >= 0 && i <= 2 ? i : 0;
+    } else if (key == "nvidia_reflex") {
+        // TLG_REFLEX's words too: 0 / off, 1 / on, boost
+        v.nvidia_reflex = value == "boost" ? 2 : value == "on" ? 1 : i >= 0 && i <= 2 ? i : 0;
     } else if (key == "slow_motion") {
         v.slow_motion = i == 1 ? 1 : 0;
     } else if (key == "trico_fur") {
@@ -301,6 +315,11 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         v.shader_prebuild = value.empty() || i != 0;
     } else if (key == "resolution") {
         v.resolution = TlgGraphics::ParseResolution(value);
+        if (const auto size = TlgGraphics::ParseCustomSize(value); v.resolution < 0 && size.width > 0) {
+            v.resolution = TlgGraphics::CustomResolution;
+            v.custom_width = size.width;
+            v.custom_height = size.height;
+        }
     } else if (key == "engine_fps") {
         v.engine_fps = TlgGraphics::ParseEngineFps(i);
     } else if (key == "hdr") {
@@ -529,9 +548,11 @@ void Load() {
         {switch_raw(TLG_MOD_MISCHIEF), "mod_mischief"},       {switch_raw(TLG_TRUST_METER), "trust_meter"},
         {switch_raw(TLG_COLOR_ADJUST), "color_adjust"},
         {switch_raw(TLG_HDR), "hdr"},                          {switch_raw(TLG_FG), "frame_generation"},
+        {switch_raw(TLG_REFLEX), "nvidia_reflex"},
         {switch_raw(TLG_SHADOW_LITE), "shadow_lite"}, {switch_raw(TLG_SHADOW_STAGGER), "shadow_stagger"},
         {switch_raw(TLG_SHADOW_SCALE), "shadow_scale"},       {switch_raw(TLG_ANISO), "aniso"},
-        {switch_raw(TLG_SHADER_PREBUILD), "shader_prebuild"},
+        {switch_raw(TLG_SHADER_PREBUILD), "shader_prebuild"}, {switch_raw(TLG_ENGINE_PRESET), "engine_preset"},
+        {switch_raw(TLG_FEATHER_COUNT), "feather_count"},     {switch_raw(TLG_FOG_DETAIL), "fog_detail"},
     };
     for (const auto& [value, key] : env_keys) {
         if (value && value[0]) {
@@ -545,6 +566,13 @@ void Load() {
         int width = 0, height = 0;
         OutputSize(width, height);
         v.startup_resolution = TlgGraphics::ParseResolution(std::to_string(width) + "x" + std::to_string(height));
+        if (v.startup_resolution < 0) {
+            v.startup_resolution = TlgGraphics::CustomResolution;
+        }
+        if (v.resolution != TlgGraphics::CustomResolution) {
+            v.custom_width = width; // Custom starts from the size that runs now
+            v.custom_height = height;
+        }
     }
     v.startup_engine_fps = v.engine_fps;
     const char* applied = switch_raw(TLG_ENGINE_FPS);
@@ -635,6 +663,11 @@ bool GraphicsNeedRestart() {
 bool ResolutionPending() {
     const auto& v = Get();
     const int picked = v.resolution;
+    if (picked == TlgGraphics::CustomResolution) {
+        int width = 0, height = 0;
+        OutputSize(width, height);
+        return v.custom_width != width || v.custom_height != height;
+    }
     return picked >= 0 && picked != v.startup_resolution;
 }
 
@@ -743,6 +776,15 @@ void ConfigureDlssFgSupport(bool available) {
         // Only this line changes: the launcher leaves DLSS out of its Frame generation row from it.
         if (WriteKeys({{"dlss_fg_supported", std::to_string(int(available))}}))
             dlss_fg_supported_file = available;
+    }
+}
+
+void ConfigureNvidiaReflexSupport(bool available) {
+    Get().nvidia_reflex_supported = int(available);
+    if (nvidia_reflex_supported_file != int(available)) {
+        // Only this line changes: the launcher greys its NVIDIA Reflex row out from it.
+        if (WriteKeys({{"nvidia_reflex_supported", std::to_string(int(available))}}))
+            nvidia_reflex_supported_file = available;
     }
 }
 
@@ -915,9 +957,14 @@ void Save() {
                  v.engine_fps.load(), int(v.hdr.load()), int(v.restart_unconfirmed.load()));
     // Only a pick for the next start: the launcher takes the line and removes it (issue 368).
     if (ResolutionPending()) {
-        std::fprintf(file, "resolution=%s\n", TlgGraphics::OutputSizes[v.resolution.load()].data());
+        const int picked = v.resolution;
+        const std::string size = picked == TlgGraphics::CustomResolution
+                                     ? TlgGraphics::SizeText({v.custom_width, v.custom_height})
+                                     : std::string(TlgGraphics::OutputSizes[picked]);
+        std::fprintf(file, "resolution=%s\n", size.c_str());
     }
     std::fprintf(file, "frame_generation=%d\n", v.frame_generation.load());
+    std::fprintf(file, "nvidia_reflex=%d\n", v.nvidia_reflex.load());
     std::fprintf(file, "audio_device=%s\naudio_surround=%d\naudio_mute=%d\n", v.audio_device.Get().c_str(),
                  int(v.audio_surround.load()), int(v.audio_mute.load()));
     std::fprintf(file, "rumble=%d\n", int(v.rumble.load()));
@@ -963,6 +1010,7 @@ void Save() {
     std::fprintf(file, "mod_mischief=%d\ntrust_meter=%d\n", int(v.mod_mischief.load()),
                  v.trust_meter.load());
     std::fprintf(file, "leaf_ao=%d\n", v.leaf_ao.load());
+    std::fprintf(file, "engine_preset=%s\n", EnginePresetText(v.engine_preset));
     for (const auto& [name, member] : EffectKeys)
         std::fprintf(file, "%s=%d\n", name, (v.*member).load());
     std::fprintf(file, "fov=%d\n", v.fov.load());
@@ -976,6 +1024,8 @@ void Save() {
         std::fprintf(file, "xess_supported=%d\n", xess_checked ? int(v.xess_supported.load()) : xess_supported_file);
     if (const int fg = v.dlss_fg_supported >= 0 ? v.dlss_fg_supported.load() : dlss_fg_supported_file; fg >= 0)
         std::fprintf(file, "dlss_fg_supported=%d\n", fg);
+    if (const int ll = v.nvidia_reflex_supported >= 0 ? v.nvidia_reflex_supported.load() : nvidia_reflex_supported_file; ll >= 0)
+        std::fprintf(file, "nvidia_reflex_supported=%d\n", ll);
     if (fsr4_supported_file >= 0) std::fprintf(file, "fsr4_supported=%d\n", fsr4_supported_file);
     if (!renderer_file.empty()) std::fprintf(file, "renderer=%s\n", renderer_file.c_str());
     std::fclose(file);

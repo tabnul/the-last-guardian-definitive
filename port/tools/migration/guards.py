@@ -2,7 +2,7 @@
 
 A fix in the game's code (a guard of probe.c, a game time hook) only helps when the game's code runs. The renderer takes over in two ways:
   - a 'mid' hook that does the work itself and goes on further down (returns Global(<address>)): everything between is left out;
-  - a 'call' hook that replaces the whole function.
+  - a 'call' or 'replace' hook that replaces the whole function.
 That is how the instance buffer guard, the environment scroll and the pool lookups were lost (commits d98dc82a2, 9aa7edf5e).
 
   python port/tools/migration/guards.py            the list; exit code 1 when it is not the committed one, or a name in the port is made up by a decompiler
@@ -115,8 +115,8 @@ class Guards:
         return out
 
     def behind_replaced(self):
-        """{fix: 'call' hooks right before it}: the replaced functions it may be in."""
-        calls = sorted((h for h in self.table.hooks if h.mode == 'call'), key=lambda h: h.address)
+        """{fix: 'call' and 'replace' hooks right before it}: the replaced functions it may be in."""
+        calls = sorted((h for h in self.table.hooks if h.mode in hook_table.REPLACING), key=lambda h: h.address)
         out = defaultdict(set)
         for name, address in self.fixes():
             before = [h for h in calls if h.address <= address < h.address + NEAR]
@@ -126,7 +126,7 @@ class Guards:
 
     def in_replaced(self, game):
         """The same with the game's program: no other function starts between the replaced function's start and the fix, so it is inside."""
-        calls = sorted((h for h in self.table.hooks if h.mode == 'call'), key=lambda h: h.address)
+        calls = sorted((h for h in self.table.hooks if h.mode in hook_table.REPLACING), key=lambda h: h.address)
         out = defaultdict(set)
         for name, address in self.fixes():
             before = [h for h in calls if h.address < address < h.address + 0x20000]

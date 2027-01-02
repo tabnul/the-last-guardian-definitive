@@ -17,7 +17,7 @@
 namespace Core::Trace {
 
 constexpr std::array<char, 8> Magic{'A', 'R', 'I', 'C', 'O', 'T', 'R', 'C'};
-constexpr u32 Version = 3;
+constexpr u32 Version = 4;
 
 struct Header {
     std::array<char, 8> magic{};

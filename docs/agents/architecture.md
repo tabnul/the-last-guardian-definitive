@@ -156,8 +156,25 @@ refuses an include of the translator; the list of exceptions (`copy_includes.txt
 
 Run them from `port/` before a pull request; each script says more at its top. Each one ends with exit
 code 1 when it refuses something. GitHub runs all six on every pull request to `integration` (the check
-"Architecture"), and the Python tests run them again after the merge. A pull request that changes the
-scripts, their exceptions or a committed list gets a warning there, so that the reviewer looks at it.
+"Architecture"), and the Python tests run them again after the merge.
+
+**The lists of exceptions only get shorter.** On a pull request `boundaries.txt`, `copy_includes.txt` and
+`raw_offsets.txt` are compared with those of `integration`: an added line or a raised number is refused,
+also for new code and for a file that moved. Solve it in the code: name the field, or put the code in the folder
+where it belongs. To see it beforehand, run those three with `--since origin/integration`, on a branch
+that is up to date with it. A pull request that changes the scripts or a committed list under `tests/data`
+gets a warning, so that the reviewer looks at it.
+
+**The rules of `integration` count, not your own.** GitHub runs the scripts twice on your code: yours, and those
+of `integration`. Does a rule really have to change? Do that in a pull request of its own, and merge it first.
+
+**New code goes where a rule looks.** C and C++ files are `.cpp`, `.c`, `.h`, `.hpp`, `.inl` or `.inc`, in a folder
+that has a rule. Other kinds (`.cc`, `.hh`, `.S`) and new folders under `port/` are refused. The few files that
+stand elsewhere are in `ELSEWHERE` in `boundaries.py`.
+
+The scripts read text, they do not compile. They miss a game address written as a decimal number, a function of a
+higher layer that you declare yourself instead of including its header, and a raw offset hidden behind a second
+variable. Do not use those to get past a check; the reviewer looks for them.
 
 | Check | What it refuses |
 |---|---|

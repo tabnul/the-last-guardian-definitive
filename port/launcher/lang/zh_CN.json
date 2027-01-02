@@ -37,6 +37,8 @@
     "launcher.flag_reinit_lock_hint": "修复 issue #19 的加载崩溃。测试开关:关闭即为没有该修复时的行为。",
     "launcher.flag_sema_fast": "更快的游戏线程信号",
     "launcher.flag_sema_fast_hint": "issue #41 修复：游戏线程之间的等待减少，FPS 提高几个百分点，CPU 越慢效果越明显。默认开启。",
+    "launcher.flag_new_engine": "速度引擎",
+    "launcher.flag_new_engine_hint": "提高 FPS：将游戏的工作更好地分配到各个处理器核心。仅在排查问题时关闭：关闭后游戏按其原本的方式运行。默认开启。",
     "launcher.flag_vk_validation": "Vulkan 验证",
     "launcher.flag_vk_validation_hint": "检查每个图形调用。非常慢,且仅在安装了 Vulkan SDK 时可用。供开发者使用。",
     "launcher.flags_game": "测试",
@@ -138,6 +140,9 @@
     "launcher.frame_rate": "帧率（实验性）",
     "launcher.resolution": "分辨率",
     "launcher.resolution_hint": "原生渲染；宽于 16:9 时可看到更多场景，HUD 会移到画面边缘",
+    "launcher.resolution_custom": "自定义",
+    "launcher.resolution_custom_hint": "自定义画面尺寸，用于列表中没有的屏幕，例如你串流到的手机或平板。请输入该屏幕的宽度和高度（像素），例如 2556 x 1179。支持5:4到32:9的比例，最大7680 x 2160。列表中没有的比例为实验性功能。",
+    "launcher.resolution_custom_bad": "无法使用此尺寸",
     "launcher.fps_30": "30 FPS（同 PS4）",
     "launcher.fps_60": "60 FPS",
     "launcher.fps_unlocked": "不锁帧",
@@ -537,7 +542,14 @@
     "launcher.classic_notice_title": "Arico Engine",
     "launcher.classic_notice": "移植版已不再包含经典引擎。游戏现在使用 Arico Engine 运行。你的其他设置保持不变。\n\n如果画面不对或运行不佳，请附上日志报告，以便修复。最后一个包含经典引擎的版本是 {version}。",
     "launcher.row_disabled": "已禁用",
-    "launcher.old_version": "游戏版本 {version}：请安装 01.03 更新，没有它游戏无法启动"
+    "launcher.old_version": "游戏版本 {version}：请安装 01.03 更新，没有它游戏无法启动",
+    "launcher.nvidia_reflex": "NVIDIA Reflex",
+    "launcher.nvidia_reflex_hint": "游戏只等待必要的时间，不跑在显卡前面。它更晚读取你的输入，因此画面响应更快。开启 + 加速还会让显卡保持高频率。仅限 NVIDIA 显卡。DLSS 帧生成运行时保持开启，因为它需要此功能。也可以在游戏中立即更改。",
+    "launcher.nvidia_reflex_off": "关闭",
+    "launcher.nvidia_reflex_on": "开启",
+    "launcher.nvidia_reflex_boost": "开启 + 加速",
+    "launcher.nvidia_reflex_held": "DLSS 帧生成运行时开启：它需要 NVIDIA Reflex。帧生成关闭时你的选择生效。",
+    "launcher.nvidia_reflex_none": "不可用：游戏在此显卡或驱动程序上没有找到 NVIDIA Reflex。"
   },
   "items": {
     "menu:sharpen": {
@@ -797,6 +809,32 @@
       "name": "轻量阴影",
       "what": "去掉游戏四层阴影中离镜头最近的一层,游戏自己在某些区域也这样做。在较旧的 CPU 和 Steam Deck 上 FPS 高几个百分点;镜头附近的阴影会稍微柔和一些。关闭为发售时的原样。"
     },
+    "menu:feather_count": {
+      "name": "羽毛",
+      "what": "在画面和阴影中绘制 Trico 的每一根羽毛（及其他毛发）、每两根中的一根或每三根中的一根。其余的照常运动，只是看不见。适用于处理器内置显卡；Trico 会显得稀疏一些。",
+      "choices": {
+        "100": "全部",
+        "50": "一半",
+        "33": "三分之一"
+      }
+    },
+    "menu:fog_detail": {
+      "name": "雾效细节",
+      "what": "重启后生效。画面中光与雾的计算精细度：游戏原本的 128 x 72，或两者各减半。减半适用于处理器内置显卡；光束会更柔和。",
+      "choices": {
+        "100": "完整",
+        "50": "一半"
+      }
+    },
+    "menu:engine_preset": {
+      "name": "引擎模式",
+      "what": "重启后生效。只改变引擎分配工作的方式，绝不改变游戏画面。“自动”根据正在使用的显卡决定。“独立显卡”同时处理更多工作并让线程保持唤醒；“集成显卡”节省处理器与图形芯片共用的电力。",
+      "choices": {
+        "auto": "自动",
+        "dedicated": "独立显卡",
+        "integrated": "集成显卡"
+      }
+    },
     "menu:leaf_ao": {
       "name": "真实树荫",
       "what": "树冠看起来扁平且过亮：内部的光线在层层树叶之间没有阴影。此选项会让树冠内部的光线变暗。",
@@ -852,6 +890,15 @@
         "2": "全身",
         "3": "全身并发光",
         "4": "淡化"
+      }
+    },
+    "menu:nvidia_reflex": {
+      "name": "NVIDIA Reflex",
+      "what": "游戏只等待必要的时间，不跑在显卡前面。它更晚读取你的输入，因此画面响应更快。开启 + 加速还会让显卡保持高频率。仅限 NVIDIA 显卡。DLSS 帧生成运行时保持开启，因为它需要此功能。也可以在游戏中立即更改。",
+      "choices": {
+        "0": "关闭",
+        "1": "开启",
+        "2": "开启 + 加速"
       }
     }
   },
@@ -1241,6 +1288,19 @@
     "%s could not start. Updating the graphics driver may help. Anti-aliasing is now set to FSR 3.1.": "%s 无法启动。更新显卡驱动程序可能会有帮助。抗锯齿现已设为 FSR 3.1。",
     "%s stopped working. FSR 3.1 is used until the game is restarted.": "%s 已停止工作。在重新启动游戏前将使用 FSR 3.1。",
     "Shadow timing": "阴影时序",
+    "Feathers": "羽毛",
+    "All (default)": "全部（默认）",
+    "Half": "一半",
+    "A third": "三分之一",
+    "Draws every feather of Trico (and other fur), every second or every third, in the picture and in the shadows. The others still move, they are only not seen. For graphics inside the processor; Trico looks thinner.": "在画面和阴影中绘制 Trico 的每一根羽毛（及其他毛发）、每两根中的一根或每三根中的一根。其余的照常运动，只是看不见。适用于处理器内置显卡；Trico 会显得稀疏一些。",
+    "Fog detail": "雾效细节",
+    "Full (default)": "完整（默认）",
+    "Applies after a restart. How finely light and fog are worked out across the picture: the game's 128 x 72 or half of both. Half is for graphics inside the processor; light shafts get softer.": "重启后生效。画面中光与雾的计算精细度：游戏原本的 128 x 72，或两者各减半。减半适用于处理器内置显卡；光束会更柔和。",
+    "Engine mode": "引擎模式",
+    "Automatic (default)": "自动（默认）",
+    "Dedicated card": "独立显卡",
+    "Integrated graphics": "集成显卡",
+    "Applies after a restart. How the engine spreads its work, never how the game looks. Automatic goes by the graphics card in use. Dedicated card does more at the same time and keeps threads awake; Integrated graphics saves power that the processor and the graphics chip share.": "重启后生效。只改变引擎分配工作的方式，绝不改变游戏画面。“自动”根据正在使用的显卡决定。“独立显卡”同时处理更多工作并让线程保持唤醒；“集成显卡”节省处理器与图形芯片共用的电力。",
     "Staggered (faster)": "错开（更快）",
     "Redraws the far shadow maps less often: the nearest every frame, the next every 2nd frame, the far ones every 3rd. A few FPS more on the Steam Deck; far shadows can trail moving objects by a frame. Every frame is as shipped.": "减少远处阴影贴图的重绘：最近的每帧重绘，下一级每 2 帧，远处的每 3 帧。在 Steam Deck 上多几 FPS；远处阴影可能比移动物体慢一帧。每帧即为原版效果。",
     "It works on top of an anti-aliasing (DLAA, FSR or TAA) or an upscaler: it uses their depth and motion.": "它在抗锯齿（DLAA、FSR 或 TAA）或超分辨率之上工作：使用它们的深度和运动信息。",
@@ -1250,8 +1310,20 @@
     "The size of the picture the game draws. Set at start: changing it needs Apply and restart (or applies at the next start). Smaller is faster; on a Steam Deck connected to a TV, 1280 x 720 (16:9) fits the TV and runs best. 21:9 and 32:9 widen the view; 32:9 is experimental.": "游戏绘制画面的大小。在启动时设定：更改需要“应用并重启”（或在下次启动时生效）。越小越快；Steam Deck 连接电视时，1280 x 720 (16:9) 适合电视且运行最好。21:9 和 32:9 会拓宽视野；32:9 为实验性。",
     "Now:": "当前：",
     "TLG_RESOLUTION is set outside the game and wins at the next start:": "TLG_RESOLUTION 在游戏外设置，下次启动时以它为准：",
+    "Your own picture size, for a screen that is not in the list, such as a phone or tablet you stream to. Type the width and height of that screen in pixels. Shapes from 5:4 to 32:9 work; a size outside the limits becomes the nearest one that fits. Shapes that are not in the list are experimental.": "自定义画面尺寸，用于列表中没有的屏幕，例如你串流到的手机或平板。请输入该屏幕的宽度和高度（像素）。支持5:4到32:9的比例；超出限制的尺寸会改为最接近的可用尺寸。列表中没有的比例为实验性功能。",
+    "Custom width": "自定义宽度",
+    "Custom height": "自定义高度",
     "Older release": "旧版本",
     "The Arico Engine cannot run with this version of the game.\n\nUntil this is fixed you can play with an older release: %s is the last one with the Classic Engine.\n\nPlease report this, so it can be fixed: the Report button opens a form on GitHub.": "Arico Engine 无法在此版本的游戏上运行。\n\n在修复之前，可以使用较早的版本进行游戏：%s 是最后一个包含经典引擎的版本。\n\n请报告此问题以便修复：“报告”按钮会打开 GitHub 上的表单。",
-    "Report": "报告"
+    "Report": "报告",
+    "On": "开启",
+    "On + Boost": "开启 + 加速",
+    "The game waits just long enough that it does not run ahead of the graphics card: it reads your input later, so the picture answers sooner. On + Boost also keeps the card's clock up. Changes apply at once.": "游戏只等待必要的时间，不跑在显卡前面：它更晚读取你的输入，因此画面响应更快。开启 + 加速还会让显卡保持高频率。更改立即生效。",
+    "NVIDIA Reflex": "NVIDIA Reflex",
+    "Not available": "不可用",
+    "Not available here: it needs an NVIDIA graphics card and driver with NVIDIA Reflex.": "此处不可用：需要支持 NVIDIA Reflex 的 NVIDIA 显卡和驱动程序。",
+    "On (frame generation)": "开启（帧生成）",
+    "NVIDIA cards only.": "仅限 NVIDIA 显卡。",
+    "On now: DLSS frame generation needs it and keeps it on. Your choice Off applies again when frame generation is off.": "现在开启：DLSS 帧生成需要它并保持开启。帧生成关闭后，你选择的“关闭”会再次生效。"
   }
 }

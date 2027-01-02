@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cstring>
 #include <memory>
+#include <mutex>
 
 #include <boost/container/small_vector.hpp>
 #include <nlohmann/json.hpp>
@@ -13,6 +14,9 @@
 #include "arico/diag/switch_reader.h"
 #include "arico/diag/native_debug_server.h"
 #include "arico/diag/native_marker.h"
+#include "arico/diag/ring_age.h"
+#include "arico/diag/native_test_delay.h"
+#include "arico/diag/trims.h"
 #include "arico/tracker/native_vkb.h"
 #include "arico/vk/native_vkb_compute.h"
 #include "arico/vk/native_vkb_objects.h"
@@ -26,6 +30,7 @@
 #include "arico/vk/vk_card.h"
 #include "arico/vk/vk_card_memory.h"
 #include "arico/vk/vk_context.h"
+#include "arico/vk/vk_dispatch_thread.h"
 #include "arico/vk/vk_decisions.h"
 #include "arico/vk/vk_images.h"
 #include "arico/vk/vk_landings.h"
@@ -47,7 +52,8 @@ constexpr u64 IndirectBytes = 3 * sizeof(u32);
 
 enum class Refused : u32 { Arrays, Buffer, Image, Sampler, SharedMemory, Arguments, Count };
 std::atomic<u64> refused[static_cast<u32>(Refused::Count)];
-std::atomic<u64> recorded{0}, recorded_async{0}, recorded_indirect{0}, counter_starts{0}, wide_dispatches{0}, constants_copied{0}, ranges_narrowed{0}, ranges_whole{0};
+std::atomic<u64> recorded{0}, recorded_async{0}, recorded_indirect{0}, counter_starts{0}, constants_copied{0}, ranges_narrowed{0}, ranges_whole{0};
+std::atomic<u64> batch_kept{0}, batch_read{0}, batch_different{0};
 
 void Count(std::atomic<u64>& counter) {
     counter.fetch_add(1, std::memory_order_relaxed);
@@ -94,6 +100,7 @@ struct Work {
     void WaitForInputs(vk::CommandBuffer cmd);
     void Bind(vk::CommandBuffer cmd);
 };
+void StartCounters(vk::CommandBuffer cmd, std::span<const Work::CounterStart> counters);
 
 void Work::WaitForInputs(vk::CommandBuffer cmd) {
     const bool particle_shader = Stream::IsLanternShader(hash);
@@ -132,11 +139,7 @@ void Work::Bind(vk::CommandBuffer cmd) {
 }
 
 void Work::Record(vk::CommandBuffer cmd) {
-    // Counters that start at a value get it in front of the dispatch, at its place in the frame
-    for (const CounterStart& counter : counters) {
-        Stream::Hazard(cmd, {Stream::BufferUse(Stream::GdsBuffer(), counter.offset, sizeof(u32), true)}, Stream::Agent::Transfer);
-        cmd.fillBuffer(Stream::GdsBuffer(), counter.offset, sizeof(u32), counter.value);
-    }
+    StartCounters(cmd, {counters.data(), counters.size()});
     if (Vk::AnyPassListener()) [[unlikely]] {
         Vk::BeforeDispatch(cmd, hash, notes);
     }
@@ -162,11 +165,41 @@ void Work::Record(vk::CommandBuffer cmd) {
     }
 }
 
+/// Counters that start at a value get it in front of the dispatch, at its place in the frame
+void StartCounters(vk::CommandBuffer cmd, std::span<const Work::CounterStart> counters) {
+    for (const Work::CounterStart& counter : counters) {
+        Stream::Hazard(cmd, {Stream::BufferUse(Stream::GdsBuffer(), counter.offset, sizeof(u32), true)}, Stream::Agent::Transfer);
+        cmd.fillBuffer(Stream::GdsBuffer(), counter.offset, sizeof(u32), counter.value);
+    }
+}
+
+/// The dispatch as a job of the stream: filled in place, and its memory is used again
+struct DispatchJob final : Stream::Job {
+    static void* operator new(size_t) { return Stream::JobBlocks<sizeof(DispatchJob)>::Get(); }
+    static void operator delete(void* p) { Stream::JobBlocks<sizeof(DispatchJob)>::Put(p); }
+    Dispatches::Work dispatch;
+
+    void Run(vk::CommandBuffer cmd) override { dispatch.Record(cmd); }
+    /// For the lanes: what it reads and writes. It does not say when it has a result for the game's memory, which begins with the contents from before, wherever those are then
+    /// (Landings::Begin), or when our antialiasing, upscaling or frame generation works in front of it: that writes the scene and reads its motion and depth, known only when it is recorded
+    bool Says(std::vector<Stream::Use>& out) const override {
+        if (!dispatch.results.empty() || dispatch.notes.more_work) {
+            return false;
+        }
+        for (const Dispatches::Work::CounterStart& counter : dispatch.counters) {
+            out.push_back(Stream::BufferUse(Stream::GdsBuffer(), counter.offset, sizeof(u32), true));
+        }
+        out.insert(out.end(), dispatch.uses.begin(), dispatch.uses.end());
+        return true;
+    }
+    [[nodiscard]] u64 Program() const override { return dispatch.hash; }
+};
+
 /// Finds what a dispatch has bound and fills its Work
 class Finder {
 public:
-    Finder(const Program& program_, const StageBindings& stage_, u32 groups_x, u64 groups_, bool indirect_, Work& work_)
-        : program{program_}, stage{stage_}, width{groups_x}, groups{groups_}, indirect{indirect_}, work{work_}, step{Vkb::Device::Instance().StorageMinAlignment()},
+    Finder(const Program& program_, const StageBindings& stage_, u32 groups_x, u64 groups_, bool indirect_, const Turn& turn_, Work& work_)
+        : program{program_}, stage{stage_}, turn{turn_}, width{groups_x}, groups{groups_}, indirect{indirect_}, work{work_}, step{Vkb::Device::Instance().StorageMinAlignment()},
           memory(program_.buffers.size()), use(program_.buffers.size(), ~0u) {}
 
     bool Buffers(Refused& why) {
@@ -194,6 +227,9 @@ public:
         return true;
     }
     bool Samplers() {
+        if (program.samplers.empty() && Trims::On(Trims::KeepBatch)) {
+            return true; // (most dispatches: nobody asks for the settings)
+        }
         const Vk::SamplerLook settings = Decisions::Samplers(0); // compute gets the anisotropy setting, never the sharper mips of the scene
         for (const SamplerPlace& place : program.samplers) {
             const SamplerBinding* bound = place.known ? At(stage.samplers, place.slot) : nullptr;
@@ -215,7 +251,24 @@ public:
         if (indirect || !Stream::IsLanternShader(program.hash) || program.buffers.size() < 2 || !BoundAs(0, SlotKind::Constant) || !BoundAs(1, SlotKind::View)) {
             return;
         }
-        const Tracker::ParticleWrites writes = Tracker::ParticleWritesOf(Words(memory[0]), Words(memory[1]));
+        std::span<const u32> constants = Words(memory[0]);
+        // the number of records and the first one as they were written: the memory they went to is slow to read right after
+        std::array<u32, Tracker::RecordFirstWord + 1> noted{};
+        const BufferBinding* const block = At(stage.constants, program.buffers[0].slot.slot);
+        const ParticleConstants::Given given = Trims::On(Trims::KeepBatch) && constants.size() >= noted.size() && block != nullptr
+                                                   ? ParticleConstants::Noted(block->buffer.value, block->memory.address)
+                                                   : ParticleConstants::Given{};
+        if (given.known) {
+            noted[Tracker::RecordCountWord] = given.count, noted[Tracker::RecordFirstWord] = given.first;
+            Count(batch_kept);
+            if (Trims::On(Trims::FlatCheck) && (noted[Tracker::RecordCountWord] != constants[Tracker::RecordCountWord] || noted[Tracker::RecordFirstWord] != constants[Tracker::RecordFirstWord])) {
+                Count(batch_different);
+            }
+            constants = noted;
+        } else {
+            Count(batch_read);
+        }
+        const Tracker::ParticleWrites writes = Tracker::ParticleWritesOf(constants, Words(memory[1]));
         work.particles = {.known = writes.known, .record_begin = writes.first, .record_end = writes.end, .slot_count = writes.slot_count, .slots = writes.slots};
     }
     /// A feather or grass program corrected for frame rates above 30: this frame's factor
@@ -325,6 +378,7 @@ private:
             }
             work.results.push_back(found);
         }
+        OwnScratch(range, found);
         const u64 rest = found.offset & (step - 1);
         memory[index] = range;
         work.inputs.buffer_offsets[index] = static_cast<u8>(rest);
@@ -335,6 +389,14 @@ private:
             work.uses.push_back(Stream::BufferUse(found.buffer, found.offset, range.bytes, place.written));
         }
         return true;
+    }
+    /// The normals of every body go through one scratch buffer of the game's (TurnOf): each body gets one of ours instead
+    void OwnScratch(const MemoryRange& range, Storage::Memory& found) const {
+        if (turn.normals != 0 && range.address == turn.normals && found.own && !found.passing && found.offset == 0) {
+            if (const vk::Buffer own = Stream::NormalsScratch(turn.body, range.bytes); own) {
+                found.buffer = own;
+            }
+        }
     }
     /// `size` bytes of this frame's own memory, beginning with `bytes` of `data` and zero after that
     void Copy(const void* data, u64 bytes, u64 size) {
@@ -349,6 +411,7 @@ private:
 
     const Program& program;
     const StageBindings& stage;
+    const Turn& turn;
     u32 width;
     u64 groups; ///< zero for an indirect dispatch
     bool indirect;
@@ -360,20 +423,73 @@ private:
 
 } // namespace
 
-Result Run(const Program& program, const DispatchState& state, const DispatchArguments& arguments) {
+void OnlyCounters(const DispatchState& state) {
+    small_vector<Work::CounterStart, 4> counters;
+    std::vector<Stream::Use> uses;
+    for (const ViewBinding& view : state.compute.write_views) {
+        if (view.counter_start != ~0u) {
+            counters.push_back({view.counter * u64{sizeof(u32)}, view.counter_start});
+            uses.push_back(Stream::BufferUse(Stream::GdsBuffer(), counters.back().offset, sizeof(u32), true));
+            Count(counter_starts);
+        }
+    }
+    if (!counters.empty()) {
+        Stream::DeferSaid(Stream::Work::Dispatch, std::move(uses), [counters = std::move(counters)](vk::CommandBuffer cmd) { StartCounters(cmd, {counters.data(), counters.size()}); });
+    }
+}
+
+Turn TurnOf(const Program& program, const StageBindings& stage) {
+    // Clear, sum up, normalize: with waves on a side lane the bodies need not wait for each other when each has a scratch buffer of its own
+    constexpr u64 ClearNormal = 0x48ff2aab, CalculateNormal = 0x9a6cbac7, NormalizeNormal = 0xf9a5a832;
+    static std::mutex mutex;
+    static Turn now;
+    if (program.hash != ClearNormal && program.hash != CalculateNormal && program.hash != NormalizeNormal) {
+        return {};
+    }
+    const std::scoped_lock lock{mutex};
+    if (program.hash == ClearNormal) {
+        const bool ours = TestDelay::CardLanes() && TestDelay::CardWaves() && !stage.write_views.empty();
+        now = {.normals = ours ? stage.write_views[0].memory.address + stage.write_views[0].offset : 0, .body = now.body + 1};
+    }
+    return now;
+}
+
+bool StaysOnCard(const Program& program, const StageBindings& stage) {
+    return std::ranges::all_of(program.buffers, [&](const BufferPlace& place) {
+        if (!place.written || place.from != From::Slot) {
+            return true;
+        }
+        const ViewBinding* const bound = place.slot.kind == SlotKind::Constant ? nullptr : ViewAt(stage, place.slot);
+        Storage::Memory found;
+        return bound != nullptr && bound->memory.bytes != 0 && Device::Buffers::Find({bound->buffer.value, bound->buffer.value, bound->memory}, bound->offset, bound->size, found) &&
+               found.own && !found.passing;
+    });
+}
+
+Result Run(const Program& program, const DispatchState& state, const DispatchArguments& arguments, const Turn& turn) {
+    const auto Refuse = [&](Refused why) {
+        if (program.async) {
+            OnlyCounters(state); // (the device context keeps its start values for the next dispatch)
+        }
+        return Dispatches::Refuse(why);
+    };
     if (program.arrays) {
         return Refuse(Refused::Arrays);
     }
     const bool indirect = arguments.is_indirect;
-    Work work{.pipeline = program.pipeline, .layout = program.layout, .hash = program.hash, .shader = state.compute.shader.value, .async = program.async};
+    const RingAge::Reader reader{{.first = program.hash}};
+    auto job = std::make_unique<DispatchJob>();
+    Work& work = job->dispatch;
+    work.pipeline = program.pipeline, work.layout = program.layout, work.hash = program.hash, work.shader = state.compute.shader.value, work.async = program.async;
     work.x = arguments.x, work.y = arguments.y, work.z = arguments.z;
-    if (program.wide_groups != 0 && !indirect && work.x == 1 && work.y == 1 && work.z == 1) {
-        work.x = program.wide_groups;
-        Count(wide_dispatches);
+    if (!indirect && work.x == 1 && work.y == 1 && work.z == 1) {
+        if (const vk::Pipeline fewer = Vkb::Compute::FewerFeathers(state.program.value); fewer) {
+            work.pipeline = fewer;
+        }
     }
     TlgSettings::LeafAoLive(work.inputs.x_offset, work.inputs.y_offset);
 
-    Finder finder{program, state.compute, work.x, indirect ? 0 : u64{work.x} * work.y * work.z, indirect, work};
+    Finder finder{program, state.compute, work.x, indirect ? 0 : u64{work.x} * work.y * work.z, indirect, turn, work};
     if (Refused why{}; !finder.Buffers(why)) {
         return Refuse(why);
     }
@@ -416,7 +532,8 @@ Result Run(const Program& program, const DispatchState& state, const DispatchArg
     }
     work.dumps = Vkb::Compute::FrameDumpViews(state);
     const u32 x = work.x, y = work.y, z = work.z;
-    Stream::Defer(Stream::Work::Dispatch, [work = std::move(work)](vk::CommandBuffer cmd) mutable { work.Record(cmd); });
+    job->work = Stream::Work::Dispatch;
+    Stream::Enqueue(std::move(job)); // (`work` is gone)
 
     Count(recorded);
     if (program.async) {
@@ -447,8 +564,10 @@ nlohmann::json Refusals() {
 
 void Publish() {
     nlohmann::json report{{"recorded", recorded.load()}, {"async", recorded_async.load()}, {"indirect", recorded_indirect.load()}, {"counter_starts", counter_starts.load()},
-                          {"split_loops", wide_dispatches.load()}, {"constants_copied", constants_copied.load()},
+                          {"constants_copied", constants_copied.load()},
+                          {"particle_batch", {{"kept", batch_kept.load()}, {"read_back", batch_read.load()}, {"different", batch_different.load()}}},
                           {"writes_narrowed", ranges_narrowed.load()}, {"writes_kept_whole", ranges_whole.load()}};
+    report["thread"] = DispatchThread::Report();
     nlohmann::json& reasons = report["refused"] = nlohmann::json::object();
     // Held in a variable: a range-for over items() of a temporary reads freed memory with compilers
     // that do not keep the temporary alive for the loop (GCC 14; hung or crashed replay-test on Linux).

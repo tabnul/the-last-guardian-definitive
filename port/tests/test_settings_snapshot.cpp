@@ -43,7 +43,7 @@ const char* const EnvSwitches[] = {
     "TLG_DLSS_PRESET", "TLG_MOUSE", "TLG_MOUSE_SENS", "TLG_MOUSE_INVERT_Y", "TLG_SMAA", "TLG_DLAA", "TLG_LEVEL_SELECT", "TLG_TRICO_DROOL",
     "TLG_TRICO_HELMET", "TLG_BOY_TATTOOS", "TLG_BUTTON_ICONS", "TLG_HIDE_HINTS", "TLG_MOD_TREASURES", "TLG_MOD_HORNS",
     "TLG_MOD_PLAYS", "TLG_MOD_THROW_UP", "TLG_MOD_HINTS", "TLG_MOD_FOXTAIL", "TLG_MOD_MISCHIEF",
-    "TLG_TRUST_METER", "TLG_COLOR_ADJUST", "TLG_HDR", "TLG_FG",
+    "TLG_TRUST_METER", "TLG_COLOR_ADJUST", "TLG_HDR", "TLG_FG", "TLG_REFLEX",
     "TLG_SHADOW_LITE", "TLG_SHADER_PREBUILD",
     "TLG_ENGINE_FPS", "TLG_RESOLUTION_PATCH",
     "TLG_RENDER_RESOLUTION", "TLG_RENDER_RES", "TLG_SETTINGS_RELOAD"};
@@ -63,7 +63,7 @@ const char* const Keys[] = {
     "ssao", "ssr", "game_sharpen",
     "fog_distance", "haze_fringe", "shadow_lite", "fov", "lod_bias", "texture_pack",
     "aniso", "smaa", "color_adjust", "color_brightness", "color_contrast",
-    "color_saturation", "color_gamma", "frames_queued", "frame_generation",
+    "color_saturation", "color_gamma", "frames_queued", "frame_generation", "nvidia_reflex", "nvidia_reflex_supported",
     "slow_motion", "trico_fur", "trico_drool", "trico_helmet", "boy_tattoos",
     "button_icons", "hide_hints", "trophy_popup", "trico_favourites", "trico_bar_group", "mod_treasures",
     "mod_horns", "mod_foxtail", "mod_mischief", "trust_meter", "mod_plays", "mod_throw_up", "mod_hints",
@@ -161,6 +161,8 @@ int main(int argc, char** argv) {
     Step("old file without aa_row", "upscaler=fsr3\ndlaa=1\n");
     Step("old file with AA off", "aa_row=1\nupscaler=fsr3\ndlaa=0\n");
     Step("button icons by name", "button_icons=playstation\n");
+    Step("nvidia reflex by name", "nvidia_reflex=boost\n");
+    Step("nvidia reflex out of range", "nvidia_reflex=3\n");
     Step("resolution: the running size", "resolution=1920x1080\n");  // issue 368: no pending pick, not saved
     Step("resolution not in the list", "resolution=1440p\n");
     Step("long key_map", ("key_map=" + std::string(1500, 'k') + "\n").c_str());
@@ -187,6 +189,8 @@ int main(int argc, char** argv) {
     EnvStep("env: upscaler dlss", {{"TLG_UPSCALER", "dlss"}});
     EnvStep("env: upscaler fsr4", {{"TLG_UPSCALER", "fsr4"}});
     EnvStep("env: upscaler bogus", {{"TLG_UPSCALER", "bogus"}});
+    EnvStep("env: nvidia reflex boost", {{"TLG_REFLEX", "boost"}});
+    EnvStep("env: nvidia reflex off", {{"TLG_REFLEX", "0"}});
     Step("old file with the removed wind strengths", "boy_wind=50\ntree_wind=30\ntrico_feathers=200\nwind_reset=1\nbloom=60\n");
     Step("back to a normal file", "aa_row=1\nupscaler=dlss\ndlaa=1\npreset=1\n");
     // The removed shadow distance (Low-end PC had 50): no effect, and the file is that preset again.

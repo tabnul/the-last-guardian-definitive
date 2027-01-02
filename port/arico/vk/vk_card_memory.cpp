@@ -16,7 +16,9 @@
 
 #include "base/log.h"
 
+#include "arico/device/constant_places.h"
 #include "arico/device/frame_blocks.h"
+#include "arico/diag/ring_age.h"
 #include "arico/device/native_a18_phantom.h"
 #include "arico/diag/switch_reader.h"
 #include "arico/tracker/native_vkb_stream.h"
@@ -35,6 +37,8 @@ namespace {
 
 /// The game may bind a range that reaches past the ring's end (the memory behind it was readable): our ring is that much larger
 constexpr u64 RingSlack = 16ull << 20;
+/// Behind the ring, in the same buffer: memory the game's allocator never gives out (constants that do not change, device/frame_blocks.h)
+constexpr u64 SteadyBytes = 2ull << 20;
 constexpr u64 AddressLimit = 1ull << 40; ///< the game's buffer descriptions hold 40 bit addresses
 
 const Vk::Context* instance{};
@@ -106,11 +110,12 @@ bool PlaceNow(u64 bytes, u64& base) {
     constexpr bool choose = false;
     constexpr u64 align = 1;
 #endif
+    const u64 behind = RingSlack + SteadyBytes + Core::NativeDraw::ConstantPlacesBytes;
     const VkBufferCreateInfo ci{.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
-                                .size = (bytes + RingSlack + align - 1) / align * align,
+                                .size = (bytes + behind + align - 1) / align * align,
                                 .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
                                          VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
-                                .sharingMode = VK_SHARING_MODE_EXCLUSIVE};
+                                .sharingMode = instance->BufferSharing(), .queueFamilyIndexCount = instance->BufferFamilyCount(), .pQueueFamilyIndices = instance->BufferFamilies()};
     VmaAllocationCreateInfo want{
         .flags = VmaAllocationCreateFlags{VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT} | (choose ? 0u : VmaAllocationCreateFlags{VMA_ALLOCATION_CREATE_MAPPED_BIT}),
         .usage = VMA_MEMORY_USAGE_UNKNOWN,
@@ -137,7 +142,7 @@ bool PlaceNow(u64 bytes, u64& base) {
     }
 #endif
     const u64 at = reinterpret_cast<u64>(host);
-    if (host == nullptr || at + bytes + RingSlack > AddressLimit) {
+    if (host == nullptr || at + bytes + behind > AddressLimit) {
         Decide(host == nullptr ? "the game's memory: ours could not be mapped" : "the game's memory: the driver's address is above 40 bits");
         LOG_ERROR(Render_Vulkan, "our memory for the frame ring ({} bytes, mapped at {:#x}) cannot be used: it stays in the game's memory and is copied at every use", bytes, at);
         if (mapped_here) {
@@ -147,9 +152,11 @@ bool PlaceNow(u64 bytes, u64& base) {
         placed_buffer = VK_NULL_HANDLE;
         return false;
     }
-    std::memset(host, 0, bytes + RingSlack);
-    Core::NativeDraw::KeepOldRing(base, bytes);
-    placed_end.store(at + bytes + RingSlack, std::memory_order_relaxed);
+    std::memset(host, 0, bytes + behind);
+    placed_end.store(at + bytes + behind, std::memory_order_relaxed);
+    Core::NativeDraw::KeepSteadyConstants(at + bytes + RingSlack, SteadyBytes);
+    Core::NativeDraw::KeepConstantPlaces(at + bytes + RingSlack + SteadyBytes);
+    RingAge::Start(at, bytes, behind);
     placed_begin.store(at, std::memory_order_release);
     base = at; // the game's next allocations are in our ring
     Decide(fmt::format("{} memory, at {}", on_card ? "card" : "computer", choose && refused.empty() ? "an address below 40 bits" : "the driver's address"));
@@ -201,6 +208,9 @@ bool InRing(u64 address, u64 bytes, Storage::Memory& out) {
         return false;
     }
     out = {vk::Buffer{placed_buffer}, address - begin, true};
+    if (RingAge::on.load(std::memory_order_relaxed)) [[unlikely]] {
+        RingAge::Read(address, bytes);
+    }
     return true;
 }
 

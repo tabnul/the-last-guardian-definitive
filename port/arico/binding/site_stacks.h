@@ -406,4 +406,17 @@ inline constexpr u64 VolumePassConstantsSlot = 0x60;
 inline constexpr u64 VolumePassWriteSlot = 0x40;
 inline constexpr u64 VolumePassInputSlot = 0x68;
 
+/// the character controller's step, at its two shape casts
+struct ControllerCastStack {
+    u32 mode; ///< the cast's seventh argument
+    u8 unused_004[0x4];
+    u32 immediate; ///< the cast's eighth argument
+    u8 unused_00c[0x1f0];
+    u32 kept_register; ///< what the instruction under the second cast's hook stores
+    u8 first_extra[0x10]; ///< the first cast's fourth argument
+};
+static_assert(offsetof(ControllerCastStack, immediate) == 0x8);
+static_assert(offsetof(ControllerCastStack, kept_register) == 0x1fc);
+static_assert(offsetof(ControllerCastStack, first_extra) == 0x200);
+
 } // namespace Core::Binding

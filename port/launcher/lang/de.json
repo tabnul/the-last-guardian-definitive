@@ -37,6 +37,8 @@
     "launcher.flag_reinit_lock_hint": "Fix für den Ladeabsturz aus Issue #19. Testschalter: aus ist das Verhalten ohne den Fix.",
     "launcher.flag_sema_fast": "Schnellere Signale zwischen Spiel-Threads",
     "launcher.flag_sema_fast_hint": "Fix für Issue #41: Die Threads des Spiels warten weniger aufeinander, ein paar Prozent mehr FPS, am meisten auf langsameren CPUs. Standardmäßig an.",
+    "launcher.flag_new_engine": "Speed-Engine",
+    "launcher.flag_new_engine_hint": "Mehr FPS: Die Arbeit des Spiels wird besser auf die Prozessorkerne verteilt. Nur zur Fehlersuche ausschalten: aus läuft das Spiel auf seine eigene Weise. Standardmäßig an.",
     "launcher.flag_vk_validation": "Vulkan-Validierung",
     "launcher.flag_vk_validation_hint": "Prüft jeden Grafikaufruf. Sehr langsam und funktioniert nur mit installiertem Vulkan SDK. Für Entwickler.",
     "launcher.flags_game": "Tests",
@@ -138,6 +140,9 @@
     "launcher.frame_rate": "Bildrate (experimentell)",
     "launcher.resolution": "Auflösung",
     "launcher.resolution_hint": "Nativ gerendert; breiter als 16:9 zeigt mehr von der Szene und rückt das HUD an die Ränder",
+    "launcher.resolution_custom": "Eigene",
+    "launcher.resolution_custom_hint": "Deine eigene Bildgröße, für einen Bildschirm, der nicht in der Liste steht, etwa ein Handy oder Tablet, auf das du streamst. Gib die Breite und Höhe dieses Bildschirms in Pixeln ein, zum Beispiel 2556 x 1179. Formate von 5:4 bis 32:9 funktionieren, bis 7680 x 2160. Formate, die nicht in der Liste stehen, sind experimentell.",
+    "launcher.resolution_custom_bad": "Diese Größe ist nicht möglich",
     "launcher.fps_30": "30 FPS (wie auf PS4)",
     "launcher.fps_60": "60 FPS",
     "launcher.fps_unlocked": "Unbegrenzt",
@@ -537,7 +542,14 @@
     "launcher.classic_notice_title": "Arico Engine",
     "launcher.classic_notice": "Die Klassische Engine ist nicht mehr Teil des Ports. Das Spiel läuft jetzt mit der Arico Engine. Deine anderen Einstellungen bleiben, wie sie waren.\n\nWenn etwas falsch aussieht oder schlecht läuft, melde es bitte mit dem Log, damit es behoben werden kann. Die letzte Version mit der Klassischen Engine ist {version}.",
     "launcher.row_disabled": "deaktiviert",
-    "launcher.old_version": "Spielversion {version}: Update 01.03 installieren, ohne es startet das Spiel nicht"
+    "launcher.old_version": "Spielversion {version}: Update 01.03 installieren, ohne es startet das Spiel nicht",
+    "launcher.nvidia_reflex": "NVIDIA Reflex",
+    "launcher.nvidia_reflex_hint": "Das Spiel wartet gerade so lange, dass es der Grafikkarte nicht vorausläuft. Es liest deine Eingabe später, so reagiert das Bild schneller. An + Boost hält zusätzlich den Takt der Karte hoch. Nur NVIDIA-Karten. Bleibt an, solange DLSS Frame Generation läuft, die es braucht. Auch im Spiel änderbar, sofort.",
+    "launcher.nvidia_reflex_off": "Aus",
+    "launcher.nvidia_reflex_on": "An",
+    "launcher.nvidia_reflex_boost": "An + Boost",
+    "launcher.nvidia_reflex_held": "An, solange DLSS Frame Generation läuft: Sie braucht NVIDIA Reflex. Deine Wahl gilt, wenn Frame Generation aus ist.",
+    "launcher.nvidia_reflex_none": "Nicht verfügbar: Das Spiel hat auf dieser Grafikkarte oder diesem Treiber kein NVIDIA Reflex gefunden."
   },
   "items": {
     "menu:sharpen": {
@@ -797,6 +809,32 @@
       "name": "Leichte Schatten",
       "what": "Lässt die nächste der vier Schattenebenen des Spiels weg, wie es das Spiel in manchen Gebieten selbst tut. Ein paar % mehr FPS auf älteren CPUs und dem Steam Deck; Schatten nah an der Kamera werden etwas weicher. Aus ist wie ausgeliefert."
     },
+    "menu:feather_count": {
+      "name": "Federn",
+      "what": "Zeichnet jede Feder von Trico (und anderes Fell), jede zweite oder jede dritte, im Bild und in den Schatten. Die übrigen bewegen sich weiter, man sieht sie nur nicht. Für Grafik im Prozessor; Trico wirkt dünner.",
+      "choices": {
+        "100": "Alle",
+        "50": "Halb",
+        "33": "Ein Drittel"
+      }
+    },
+    "menu:fog_detail": {
+      "name": "Nebeldetails",
+      "what": "Gilt nach einem Neustart. Wie fein Licht und Nebel über das Bild berechnet werden: die 128 x 72 des Spiels oder die Hälfte von beidem. Halb ist für Grafik im Prozessor; Lichtstrahlen werden weicher.",
+      "choices": {
+        "100": "Voll",
+        "50": "Halb"
+      }
+    },
+    "menu:engine_preset": {
+      "name": "Engine-Modus",
+      "what": "Gilt nach einem Neustart. Wie die Engine ihre Arbeit verteilt, nie wie das Spiel aussieht. Automatisch richtet sich nach der verwendeten Grafikkarte. Eigene Grafikkarte macht mehr gleichzeitig und hält Threads wach; Integrierte Grafik spart Strom, den sich Prozessor und Grafikchip teilen.",
+      "choices": {
+        "auto": "Automatisch",
+        "dedicated": "Eigene Grafikkarte",
+        "integrated": "Integrierte Grafik"
+      }
+    },
     "menu:leaf_ao": {
       "name": "Realistischer Baumschatten",
       "what": "Baumkronen wirken flach und zu hell: Das Licht in ihnen hat keinen Schatten zwischen den Blattschichten. Dies dunkelt das Licht in den Kronen ab.",
@@ -852,6 +890,15 @@
         "2": "Vollständig",
         "3": "Vollständig und leuchtend",
         "4": "Verblasst"
+      }
+    },
+    "menu:nvidia_reflex": {
+      "name": "NVIDIA Reflex",
+      "what": "Das Spiel wartet gerade so lange, dass es der Grafikkarte nicht vorausläuft. Es liest deine Eingabe später, so reagiert das Bild schneller. An + Boost hält zusätzlich den Takt der Karte hoch. Nur NVIDIA-Karten. Bleibt an, solange DLSS Frame Generation läuft, die es braucht. Auch im Spiel änderbar, sofort.",
+      "choices": {
+        "0": "Aus",
+        "1": "An",
+        "2": "An + Boost"
       }
     }
   },
@@ -1241,6 +1288,19 @@
     "%s could not start. Updating the graphics driver may help. Anti-aliasing is now set to FSR 3.1.": "%s konnte nicht starten. Ein Update des Grafiktreibers kann helfen. Kantenglättung ist jetzt auf FSR 3.1 gestellt.",
     "%s stopped working. FSR 3.1 is used until the game is restarted.": "%s funktioniert nicht mehr. Bis zum Neustart des Spiels wird FSR 3.1 verwendet.",
     "Shadow timing": "Schattentiming",
+    "Feathers": "Federn",
+    "All (default)": "Alle (Standard)",
+    "Half": "Halb",
+    "A third": "Ein Drittel",
+    "Draws every feather of Trico (and other fur), every second or every third, in the picture and in the shadows. The others still move, they are only not seen. For graphics inside the processor; Trico looks thinner.": "Zeichnet jede Feder von Trico (und anderes Fell), jede zweite oder jede dritte, im Bild und in den Schatten. Die übrigen bewegen sich weiter, man sieht sie nur nicht. Für Grafik im Prozessor; Trico wirkt dünner.",
+    "Fog detail": "Nebeldetails",
+    "Full (default)": "Voll (Standard)",
+    "Applies after a restart. How finely light and fog are worked out across the picture: the game's 128 x 72 or half of both. Half is for graphics inside the processor; light shafts get softer.": "Gilt nach einem Neustart. Wie fein Licht und Nebel über das Bild berechnet werden: die 128 x 72 des Spiels oder die Hälfte von beidem. Halb ist für Grafik im Prozessor; Lichtstrahlen werden weicher.",
+    "Engine mode": "Engine-Modus",
+    "Automatic (default)": "Automatisch (Standard)",
+    "Dedicated card": "Eigene Grafikkarte",
+    "Integrated graphics": "Integrierte Grafik",
+    "Applies after a restart. How the engine spreads its work, never how the game looks. Automatic goes by the graphics card in use. Dedicated card does more at the same time and keeps threads awake; Integrated graphics saves power that the processor and the graphics chip share.": "Gilt nach einem Neustart. Wie die Engine ihre Arbeit verteilt, nie wie das Spiel aussieht. Automatisch richtet sich nach der verwendeten Grafikkarte. Eigene Grafikkarte macht mehr gleichzeitig und hält Threads wach; Integrierte Grafik spart Strom, den sich Prozessor und Grafikchip teilen.",
     "Staggered (faster)": "Gestaffelt (schneller)",
     "Redraws the far shadow maps less often: the nearest every frame, the next every 2nd frame, the far ones every 3rd. A few FPS more on the Steam Deck; far shadows can trail moving objects by a frame. Every frame is as shipped.": "Zeichnet die fernen Schattenkarten seltener neu: die nächste jedes Bild, die nächste jedes 2. Bild, die fernen jedes 3. Bild. Ein paar FPS mehr auf dem Steam Deck; ferne Schatten können bewegten Objekten ein Bild hinterherhängen. Jedes Bild ist wie ausgeliefert.",
     "It works on top of an anti-aliasing (DLAA, FSR or TAA) or an upscaler: it uses their depth and motion.": "Es arbeitet auf einer Kantenglättung (DLAA, FSR oder TAA) oder einem Upscaler auf: es nutzt deren Tiefe und Bewegung.",
@@ -1250,8 +1310,20 @@
     "The size of the picture the game draws. Set at start: changing it needs Apply and restart (or applies at the next start). Smaller is faster; on a Steam Deck connected to a TV, 1280 x 720 (16:9) fits the TV and runs best. 21:9 and 32:9 widen the view; 32:9 is experimental.": "Die Größe des Bildes, das das Spiel zeichnet. Wird beim Start gesetzt: Eine Änderung braucht Anwenden und neu starten (oder gilt beim nächsten Start). Kleiner ist schneller; an einem Steam Deck am Fernseher passt 1280 x 720 (16:9) zum Fernseher und läuft am besten. 21:9 und 32:9 erweitern die Sicht; 32:9 ist experimentell.",
     "Now:": "Jetzt:",
     "TLG_RESOLUTION is set outside the game and wins at the next start:": "TLG_RESOLUTION ist außerhalb des Spiels gesetzt und gilt beim nächsten Start:",
+    "Your own picture size, for a screen that is not in the list, such as a phone or tablet you stream to. Type the width and height of that screen in pixels. Shapes from 5:4 to 32:9 work; a size outside the limits becomes the nearest one that fits. Shapes that are not in the list are experimental.": "Deine eigene Bildgröße, für einen Bildschirm, der nicht in der Liste steht, etwa ein Handy oder Tablet, auf das du streamst. Gib die Breite und Höhe dieses Bildschirms in Pixeln ein. Formate von 5:4 bis 32:9 funktionieren; eine Größe außerhalb der Grenzen wird zur nächsten passenden. Formate, die nicht in der Liste stehen, sind experimentell.",
+    "Custom width": "Eigene Breite",
+    "Custom height": "Eigene Höhe",
     "Older release": "Alte Version",
     "The Arico Engine cannot run with this version of the game.\n\nUntil this is fixed you can play with an older release: %s is the last one with the Classic Engine.\n\nPlease report this, so it can be fixed: the Report button opens a form on GitHub.": "Die Arico Engine läuft nicht mit dieser Version des Spiels.\n\nBis das behoben ist, kannst du mit einer älteren Version der Portierung spielen: %s ist die letzte mit der Klassischen Engine.\n\nBitte melde das, damit es behoben werden kann: Die Schaltfläche „Melden“ öffnet ein Formular auf GitHub.",
-    "Report": "Melden"
+    "Report": "Melden",
+    "On": "An",
+    "On + Boost": "An + Boost",
+    "The game waits just long enough that it does not run ahead of the graphics card: it reads your input later, so the picture answers sooner. On + Boost also keeps the card's clock up. Changes apply at once.": "Das Spiel wartet gerade so lange, dass es der Grafikkarte nicht vorausläuft: Es liest deine Eingabe später, so reagiert das Bild schneller. An + Boost hält zusätzlich den Takt der Karte hoch. Änderungen gelten sofort.",
+    "NVIDIA Reflex": "NVIDIA Reflex",
+    "Not available": "Nicht verfügbar",
+    "Not available here: it needs an NVIDIA graphics card and driver with NVIDIA Reflex.": "Hier nicht verfügbar: Es braucht eine NVIDIA-Grafikkarte und einen Treiber mit NVIDIA Reflex.",
+    "On (frame generation)": "An (Frame Generation)",
+    "NVIDIA cards only.": "Nur NVIDIA-Karten.",
+    "On now: DLSS frame generation needs it and keeps it on. Your choice Off applies again when frame generation is off.": "Jetzt an: DLSS Frame Generation braucht es und hält es an. Deine Wahl Aus gilt wieder, sobald Frame Generation aus ist."
   }
 }

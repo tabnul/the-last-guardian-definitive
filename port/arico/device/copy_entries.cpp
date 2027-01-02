@@ -19,8 +19,10 @@
 #include "arico/binding/game_image.h"
 #include "arico/binding/native_hooks.h"
 #include "arico/device/draw_entries.h"
+#include "arico/device/constant_places.h"
 #include "arico/device/copy_entries.h"
 #include "arico/device/work_counters.h"
+#include "arico/device/map_copies.h"
 #include "arico/device/map_entries.h"
 #include "arico/device/resource_entries.h"
 
@@ -62,6 +64,7 @@ u64 PS4_SYSV_ABI TagAscCounterReadback(u64 jcc, u64 buffer, u64 view, u64 a3, u6
         }
         pending = Rd<u32>(jcc, offsetof(Binding::AsyncContext, output_start_counts) + slot * 4);
     }
+    TakePendingMapCopies(); // the counter goes into a buffer the game may just have mapped and filled
     if (slot != 0xffffffffu && pending == 0xffffffffu) [[unlikely]] {
         const Core::Vkb::QueueScope queue_scope{AsyncQueueOf(jcc)}; // issue 74: the async compute context's work
         (void)Device::Route(
@@ -91,6 +94,7 @@ u64 PS4_SYSV_ABI TagCopyStructureCount(u64 ctx, u64 buffer, u64 offset, u64 view
     if (memory == 0 || (memory & 3) != 0 || slot >= 8) {
         return NothingToDo("a counter copy", ret);
     }
+    TakePendingMapCopies(); // the Map copies still waiting are made first
     if (const u32 start = Rd<u32>(ctx, offsetof(Binding::GraphicsContext, write_view_start_counts) + slot * 4); start != 0xffffffffu) {
         WriteCounterValue(Device::GraphicsQueue, memory, start); // a start value was set on the context: that is the count
     } else {
@@ -130,6 +134,7 @@ u64 PS4_SYSV_ABI TagAscCopyResource(u64 jcc, u64 destination, u64 source, u64 a3
         return NothingToDo("an async copy", ret);
     }
     // our copy: a buffer's bytes, or a texture's first subresource (what the engine's memory copy of width x height bytes covers)
+    TakePendingMapCopies(); // the Map copies still waiting are made first
     const Core::Vkb::QueueScope queue_scope{AsyncQueueOf(jcc)}; // issue 74: the async compute context's work
     if (Rd<u32>(source, offsetof(Binding::GraphicsTexture, kind)) == 1 && Rd<u32>(destination, offsetof(Binding::GraphicsTexture, kind)) == 1) {
         (void)Device::Route(
@@ -146,6 +151,7 @@ u64 PS4_SYSV_ABI TagAscCopyResource(u64 jcc, u64 destination, u64 source, u64 a3
 /// (command buffer, destination, source, bytes): the copy from memory to memory. The copy is ours, in the frame stream.
 u64 PS4_SYSV_ABI TagDmaCopy(u64 dcb, u64 destination, u64 source, u64 bytes, u64 a4, u64 a5, u64 ret) {
     const u32 size = static_cast<u32>(bytes);
+    TakePendingMapCopies(); // the Map copies still waiting are made first
     Core::Vkb::WorkCensus::Note("dma_copy", ret, size); // D2 census (debug)
     const Core::Vkb::QueueScope queue_scope{Core::Vkb::GraphicsQueue}; // issue 74: the device context's work
     if (size != 0 && !Device::Route(
@@ -280,6 +286,7 @@ u64 PS4_SYSV_ABI TagFill(u64 ctx, u64 destination, u64 count_arg, u64 source, u6
     if (ctx == 0 || size == 0 || source < 0x200000 || destination == 0 || (destination & 3) != 0) {
         return NothingToDo("a fill", ret);
     }
+    TakePendingMapCopies(); // the Map copies still waiting are made first
     const Core::Vkb::QueueScope queue_scope{Core::Vkb::GraphicsQueue}; // issue 74: the device context's work (its fills)
     if (SourceDwordsEqual(source, size)) {
         Core::Vkb::WorkCensus::Note("fill_one_value", ret, static_cast<u64>(count) * 4); // D2 census (debug)
@@ -303,7 +310,7 @@ u64 PS4_SYSV_ABI TextureUpdateSubresource(u64 context, u64 resource, u64 subreso
     (void)a5;
     if (IsHeapPointer(resource)) [[unlikely]] {
         // V2f: a non-constant buffer is written in its own memory; when it is ours in device memory those bytes are copied in (after the engine's copy, which runs here)
-        if (const u64 original = Core::GuestHooks::OriginalEntry("TextureUpdateSubresource"); original != 0 && Rd<u32>(resource, offsetof(Binding::GraphicsTexture, kind)) == 1 && (Rd<u32>(resource, offsetof(Binding::GraphicsTexture, more_description[0])) & 0x4) == 0) {
+        if (static const u64 original = Core::GuestHooks::OriginalEntry("TextureUpdateSubresource"); original != 0 && Rd<u32>(resource, offsetof(Binding::GraphicsTexture, kind)) == 1 && (Rd<u32>(resource, offsetof(Binding::GraphicsTexture, more_description[0])) & 0x4) == 0) {
             Core::Vkb::WorkCensus::Note("update_buffer", ret); // D2 census (debug)
             Core::Vkb::WorkCensus::Scope scope{"UpdateSubresource"};
             reinterpret_cast<GuestFunction6>(original)(context, resource, subresource, box, data, 0);
@@ -318,14 +325,14 @@ u64 PS4_SYSV_ABI TextureUpdateSubresource(u64 context, u64 resource, u64 subreso
             }
             return 1ull << 63;
         }
-        if (const u64 original = Core::GuestHooks::OriginalEntry("TextureUpdateSubresource"); original != 0 && Rd<u32>(resource, offsetof(Binding::GraphicsTexture, kind)) != 1) {
+        if (static const u64 original = Core::GuestHooks::OriginalEntry("TextureUpdateSubresource"); original != 0 && Rd<u32>(resource, offsetof(Binding::GraphicsTexture, kind)) != 1) {
             Core::Vkb::WorkCensus::Note("update_texture", ret, static_cast<u64>(Rd<u32>(resource, offsetof(Binding::GraphicsTexture, width))) * Rd<u32>(resource, offsetof(Binding::GraphicsTexture, height))); // D2 census (debug): bytes = texels of the top level
             Core::Vkb::WorkCensus::Scope scope{"UpdateSubresource"};
             reinterpret_cast<GuestFunction6>(original)(context, resource, subresource, box, data, 0);
             Core::Device::Hook::UpdateTexture(Rd<u64>(resource, offsetof(Binding::GraphicsTexture, id)), static_cast<u32>(subresource)); // V2e / review A3: that subresource of our image gets the contents again
             return 1ull << 63;
         }
-        return 0;
+        return UpdateInPlace(resource, data, Rd<u32>(context, offsetof(Binding::GraphicsContext, frame_stamp))) ? 1ull << 63 : 0; // a constant buffer
     }
     return 0; // a constant buffer: the engine's function runs (its new version is a frame-ring block the draws find through the buffer)
 }
@@ -337,7 +344,7 @@ u64 PS4_SYSV_ABI ComputeUpdateSubresource(u64 context, u64 resource, u64 subreso
     (void)a5, (void)ret;
     if (IsHeapPointer(resource)) [[unlikely]] {
         // V2f: a non-constant buffer is written in its own memory; when it is ours in device memory those bytes are copied in (after the engine's copy, which runs here)
-        if (const u64 original = Core::GuestHooks::OriginalEntry("ComputeUpdateSubresource"); original != 0 && Rd<u32>(resource, offsetof(Binding::GraphicsTexture, kind)) == 1 && (Rd<u32>(resource, offsetof(Binding::GraphicsTexture, more_description[0])) & 0x4) == 0) {
+        if (static const u64 original = Core::GuestHooks::OriginalEntry("ComputeUpdateSubresource"); original != 0 && Rd<u32>(resource, offsetof(Binding::GraphicsTexture, kind)) == 1 && (Rd<u32>(resource, offsetof(Binding::GraphicsTexture, more_description[0])) & 0x4) == 0) {
             Core::Vkb::WorkCensus::Note("update_buffer", ret); // D2 census (debug)
             Core::Vkb::WorkCensus::Scope scope{"UpdateSubresource"};
             reinterpret_cast<GuestFunction6>(original)(context, resource, subresource, box, data, 0);
@@ -352,14 +359,14 @@ u64 PS4_SYSV_ABI ComputeUpdateSubresource(u64 context, u64 resource, u64 subreso
             }
             return 1ull << 63;
         }
-        if (const u64 original = Core::GuestHooks::OriginalEntry("ComputeUpdateSubresource"); original != 0 && Rd<u32>(resource, offsetof(Binding::GraphicsTexture, kind)) != 1) {
+        if (static const u64 original = Core::GuestHooks::OriginalEntry("ComputeUpdateSubresource"); original != 0 && Rd<u32>(resource, offsetof(Binding::GraphicsTexture, kind)) != 1) {
             Core::Vkb::WorkCensus::Note("update_texture", ret, static_cast<u64>(Rd<u32>(resource, offsetof(Binding::GraphicsTexture, width))) * Rd<u32>(resource, offsetof(Binding::GraphicsTexture, height))); // D2 census (debug): bytes = texels of the top level
             Core::Vkb::WorkCensus::Scope scope{"UpdateSubresource"};
             reinterpret_cast<GuestFunction6>(original)(context, resource, subresource, box, data, 0);
             Core::Device::Hook::UpdateTexture(Rd<u64>(resource, offsetof(Binding::GraphicsTexture, id)), static_cast<u32>(subresource)); // V2e / review A3: that subresource of our image gets the contents again
             return 1ull << 63;
         }
-        return 0;
+        return UpdateInPlace(resource, data, Rd<u32>(context, offsetof(Binding::AsyncContext, frame_stamp))) ? 1ull << 63 : 0; // a constant buffer
     }
     return 0; // a constant buffer: the engine's function runs
 }

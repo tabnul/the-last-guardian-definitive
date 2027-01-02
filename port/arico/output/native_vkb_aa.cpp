@@ -22,7 +22,6 @@
 #include "arico/diag/switch_reader.h"
 #include "base/log.h"
 #include "arico/output/native_vkb_dlss_glue.h"
-#include "arico/vk/vk_queue_lock.h"
 #include "arico/vk/frame_work.h"
 #include "arico/output/native_vkb_xess_glue.h"
 #include "arico/vk/native_vkb_objects.h"
@@ -40,11 +39,9 @@ using Output::Barrier;
 
 const Core::Vk::Context* instance = nullptr;
 
-/// Every queue must be left alone meanwhile (Vulkan), so the backend's recording and upload threads wait at the queue lock, as the
-/// presenter's swapchain recreate does (a wait without it lost the device, owner play 2026-11-16)
+/// Work that was sent may still use what is about to be destroyed
 void IdleDevice(vk::Device device) {
-    std::scoped_lock queue_lock{Core::Vk::queue_mutex};
-    (void)device.waitIdle();
+    (void)Core::Vk::FrameWork::WaitForCard(device);
 }
 
 bool Facts(vk::Image image, Input& out) {
@@ -294,7 +291,7 @@ vk::ImageView output_view{};
 u64 frame_id = 0;
 std::chrono::steady_clock::time_point last_run{};
 bool failed = false;
-std::atomic<u64> c_motion_passes{0}, c_runs{0}, c_no_inputs{0}, c_unusable{0}, c_failed{0}, c_resets{0}, c_cut_resets{0};
+std::atomic<u64> c_motion_passes{0}, c_runs{0}, c_no_inputs{0}, c_unusable{0}, c_failed{0}, c_resets{0}, c_cut_resets{0}, c_out_of_order{0};
 std::atomic<u64> c_scene_bias_draws{0};
 
 // Issue 188: the upscale result in 8-bit sRGB, and the game's finished frame copied into an sRGB image of ours (MakeUpscaleSrgb)
@@ -673,7 +670,7 @@ bool RunUpscale(vk::CommandBuffer cmd, std::span<const vk::Image> reads, vk::Ima
     }
     Core::Vk::FrameWork::BreakPass(cmd);
     Barrier(cmd);
-    if (!Record(cmd, c, p.motion, p.depth, ow, oh, true, target, p.jitter, p.cut, std::move(p.camera))) {
+    if (!Record(cmd, c, p.motion, p.depth, ow, oh, true, target, p.jitter, p.cut, std::move(p.camera), p.queued_ns)) {
         return false; // the AA could not be made: `failed` (Record), the AA is off as for a failed native AA
     }
     UpscaleWorked();
@@ -681,7 +678,7 @@ bool RunUpscale(vk::CommandBuffer cmd, std::span<const vk::Image> reads, vk::Ima
     return true;
 }
 
-void BeforeCombine(vk::CommandBuffer cmd, std::array<float, 2> jitter, bool camera_cut, std::shared_ptr<const FgCamera::Frame> fg_camera) {
+void BeforeCombine(vk::CommandBuffer cmd, std::array<float, 2> jitter, bool camera_cut, std::shared_ptr<const FgCamera::Frame> fg_camera, u64 queued_ns) {
     if (instance != nullptr && switch_due.exchange(false, std::memory_order_acq_rel)) [[unlikely]] {
         const Kind before = Chosen();
         DestroyContext(); // idles the device first: frames already sent may still use the old AA's images
@@ -746,14 +743,14 @@ void BeforeCombine(vk::CommandBuffer cmd, std::array<float, 2> jitter, bool came
         // issue 188: this frame is upscaled at the game's enlarge pass (RunUpscale), from its finished frame; the motion and depth of now go with it
         std::scoped_lock lock{mutex};
         PushPending({.motion = m, .depth = d, .jitter = jitter, .cut = camera_cut, .valid = true, .camera = std::move(fg_camera),
-                     .value = Core::Vk::FrameWork::RecordingValue()});
+                     .value = Core::Vk::FrameWork::RecordingValue(), .queued_ns = queued_ns});
         return;
     }
-    (void)Record(cmd, s, m, d, w, h, false, s.image, jitter, camera_cut, std::move(fg_camera));
+    (void)Record(cmd, s, m, d, w, h, false, s.image, jitter, camera_cut, std::move(fg_camera), queued_ns);
 }
 
 bool Record(vk::CommandBuffer cmd, const Input& frame, const Input& m, const Input& d, u32 ow, u32 oh, bool ldr, vk::Image dest, std::array<float, 2> jitter,
-            bool camera_cut, std::shared_ptr<const FgCamera::Frame> fg_camera, vk::ImageView* kept) {
+            bool camera_cut, std::shared_ptr<const FgCamera::Frame> fg_camera, u64 queued_ns, vk::ImageView* kept) {
     const u32 w = frame.width, h = frame.height;
     if (Chosen() == Kind::Fsr3 || Chosen() == Kind::Fsr4) {
         CountFsrCamera(fg_camera != nullptr); // for FSR's camera (Output::LensOf); the old stand-ins when none was read
@@ -785,23 +782,29 @@ bool Record(vk::CommandBuffer cmd, const Input& frame, const Input& m, const Inp
         c_failed.fetch_add(1, std::memory_order_relaxed);
         return false;
     }
-    const auto now = std::chrono::steady_clock::now();
+    // The frame's time is the game's: when its combine was queued, on the game's render thread and in its order. Our recording threads take the frames unevenly
+    // (in the speed engine every second combine about one frame later), so the time between two recordings is not the game's frame time, and
+    // at 17 FPS it passed 100 ms at about one frame in five while the game made a frame every 60 ms
+    const auto now = queued_ns != 0 ? std::chrono::steady_clock::time_point{std::chrono::steady_clock::duration{queued_ns}} : std::chrono::steady_clock::now();
     float frame_ms = std::chrono::duration<float, std::milli>(now - last_run).count();
-    // fresh history after a gap (menu, load) or on the engine's camera cut (the frame the engine clears its own TAA history in)
+    if (frame_ms < 0.0f) {
+        c_out_of_order.fetch_add(1, std::memory_order_relaxed); // a later frame was recorded first: no gap, and the upscaler gets the usual frame time below
+    }
+    // fresh history after a gap of the game (menu, load) or on the engine's camera cut (the frame the engine clears its own TAA history in)
     const bool reset = frame_id == 0 || frame_ms > 100.0f || camera_cut;
     if (camera_cut) {
         const u64 cuts = c_cut_resets.fetch_add(1, std::memory_order_relaxed) + 1;
         static u64 last_cut_run = 0;
         const u64 run = c_runs.load(std::memory_order_relaxed);
         if (run != last_cut_run + 1) { // the first frame of a run of cut frames (a paused or zero-step stretch is one run)
-            LOG_WARNING(Render_Vulkan, "vkb aa: camera cut at AA run {} (cut frames so far {})", run, cuts);
+            LOG_INFO(Render_Vulkan, "vkb aa: camera cut at AA run {} (cut frames so far {})", run, cuts); // the game asked for it: no fault
         }
         last_cut_run = run;
     }
     if (frame_ms <= 0.0f || frame_ms > 200.0f) {
         frame_ms = 16.6f;
     }
-    last_run = now;
+    last_run = std::max(last_run, now);
     if (reset) {
         c_resets.fetch_add(1, std::memory_order_relaxed);
     }
@@ -1004,6 +1007,7 @@ nlohmann::json Report() {
             {"failed", c_failed.load()},
             {"history_resets", c_resets.load()},
             {"history_resets_camera_cut", c_cut_resets.load()},
+            {"runs_after_a_later_frame", c_out_of_order.load()},
             {"picture_settings", {{"fallback_fsr3", PicturePart('f')}, {"sharpening", PicturePart('s')}, {"upscale_bias", PicturePart('u')}, {"scene_bias", PicturePart('b')}, {"aniso", PicturePart('a')},
                                   {"rcas_passes", Output::Rcas::Passes()}, {"rcas_broken", Output::Rcas::Broken()}, {"sharpness_env_ignored", sharpness_env_noted.load()},
                                   {"scene_bias_draws", c_scene_bias_draws.load()}}},

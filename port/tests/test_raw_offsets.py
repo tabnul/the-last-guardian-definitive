@@ -1,10 +1,18 @@
 """Game records are read by field name; the number of raw offsets per file may only go down (port/tools/migration/raw_offsets.py)."""
+import contextlib
+import io
+import subprocess
 import sys
+import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 
 from paths import ROOT
 
 sys.path.insert(0, str(ROOT / 'tools/migration'))
+import boundaries  # noqa: E402
+import copy_includes  # noqa: E402
 import raw_offsets  # noqa: E402
 
 
@@ -76,6 +84,34 @@ class RawOffsetTests(unittest.TestCase):
 
     def test_one_more_is_too_many(self):
         self.assertEqual(raw_offsets.too_many({'a.cpp': 2, 'b.cpp': 1, 'c.cpp': 3}, {'a.cpp': 1, 'c.cpp': 3}), {'a.cpp': (2, 1), 'b.cpp': (1, 0)})
+
+    def test_a_list_with_more_than_before_is_refused(self):
+        """What a pull request adds to a list of exceptions itself (--since)"""
+        def git(*args):
+            subprocess.run(['git', '-c', 'user.name=test', '-c', 'user.email=test@localhost', '-c', 'commit.gpgsign=false', *args],
+                           cwd=folder, check=True, capture_output=True)
+
+        crossing = 'arico/vk/a.cpp -> arico/output/b.h\n'
+        breach = '2027-01-01\tarico/vk/a.cpp\tgame address\t%d\twhy\n'
+        for script, before, same_or_less, more in (
+                (raw_offsets, 'a.cpp\t2\n', ('a.cpp\t2\n', 'a.cpp\t1\n', ''), ('a.cpp\t3\n', 'a.cpp\t2\nb.cpp\t1\n')),
+                (copy_includes, 'a.cpp\tx.h\n', ('a.cpp\tx.h\n', ''), ('a.cpp\tx.h\na.cpp\ty.h\n',)),
+                (boundaries, breach % 2 + crossing, (breach % 2 + crossing, breach % 1, crossing, ''),
+                 (breach % 3 + crossing, breach % 2 + crossing + 'arico/vk/a.cpp -> ui/c.h\n'))):
+            with self.subTest(script.__name__), tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / script.ALLOWED.name
+                path.write_text(before, encoding='utf-8')
+                git('init')
+                git('add', '.')
+                git('commit', '-m', 'before')
+                for text in same_or_less + more:
+                    path.write_text(text, encoding='utf-8')
+                    clean = {'scan': set if script is copy_includes else dict, 'ALLOWED': path}
+                    if script is boundaries:
+                        clean |= {'out_of_place': list, 'scan_crossings': lambda t=text: dict.fromkeys(boundaries.read_crossings(t), ('vk', 'output'))}
+                    with mock.patch.multiple(script, **clean), mock.patch.object(sys, 'argv', ['check', '--since', 'HEAD']), \
+                            contextlib.redirect_stdout(io.StringIO()):
+                        self.assertEqual(script.main(), text in more, (script.__name__, text))
 
     def test_no_file_has_more_than_allowed(self):
         wrong = raw_offsets.too_many(raw_offsets.scan(), raw_offsets.allowed())

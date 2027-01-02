@@ -186,7 +186,7 @@ template <class IO>
 void Fields(IO& io, Device::Dispatches::Program& v) {
     Row(io, v.hash);
     Each(io, v.buffers), Each(io, v.images), Each(io, v.samplers), Each(io, v.windows);
-    Row(io, v.group_width, v.shared_bytes, v.wide_groups, v.async, v.arrays);
+    Row(io, v.group_width, v.shared_bytes, v.async, v.arrays);
 }
 
 } // namespace Core::Trace

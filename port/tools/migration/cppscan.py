@@ -4,8 +4,10 @@ It is not a compiler: it blanks comments and strings, matches brackets and finds
 asked here (which game function is called, with how many arguments, from which function) and it needs no build.
 """
 import re
+import subprocess
 from pathlib import Path
 
+CPP = ('.cpp', '.h', '.inl', '.inc', '.c', '.hpp')  # the C++ files the checks read; boundaries.py refuses other kinds
 IMAGE_BASE = 0x1000000  # addresses in the renderer count from this image base; port/src/probe.c uses offsets from the image start
 CONTROL = {'if', 'for', 'while', 'switch', 'catch', 'return', 'sizeof', 'alignas', 'decltype', 'noexcept', 'do', 'else', 'requires'}
 _TOKEN = re.compile(
@@ -34,6 +36,14 @@ def without_comments(text, strings=True):
 
 def read(path):
     return Path(path).read_text(encoding='utf-8', errors='replace')
+
+
+def raised(path, commit, limits):
+    """{exception: (allowed now, allowed at that commit)} of a list of exceptions, for what was added or went up since.
+    limits(text) gives {exception: number} of such a list."""
+    old = subprocess.run(['git', 'show', f'{commit}:./{path.name}'], cwd=path.parent, capture_output=True, check=True).stdout.decode('utf-8')
+    before = limits(old)
+    return {key: (n, before.get(key, 0)) for key, n in limits(read(path)).items() if n > before.get(key, 0)}
 
 
 def matching(code, i):
@@ -158,4 +168,4 @@ def renderer_files(port):
 def load_renderer(port):
     """All own C/C++ files of the renderer: renderer_files without the emulator's code."""
     return [Source(p, name) for name, p in renderer_files(port)
-            if p.suffix in ('.cpp', '.h', '.inc', '.hpp', '.c') and not name.startswith(COPY)]
+            if p.suffix in CPP and not name.startswith(COPY)]

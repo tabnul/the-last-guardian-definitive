@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "arico/vk/vk_draw.h"
 
+#include "arico/diag/trims.h"
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -20,6 +22,7 @@
 #include "arico/device/shader_inputs.h"
 #include "arico/diag/native_framewalk.h"
 #include "arico/diag/native_marker.h"
+#include "arico/diag/ring_age.h"
 #include "arico/tracker/native_vkb.h"
 #include "arico/vk/native_vkb_graphics.h"
 #include "arico/vk/native_vkb_objects.h"
@@ -53,9 +56,11 @@ constexpr u64 WholeBuffer = VK_WHOLE_SIZE;
 
 enum class Refused : u32 { NoProgram, Color, Depth, NoTarget, Buffer, Image, Sampler, VertexInput, Index, Arguments, LateBuffer, DescriptorSet, Count };
 std::atomic<u64> refused[static_cast<u32>(Refused::Count)];
-std::atomic<u64> recorded{0}, recorded_rows{0}, rows_alone{0}, row_not_possible{0}, group_cut{0}, ended_views{0}, sets{0}, pools{0};
+Core::Trims::Tally recorded{0}, recorded_rows{0};
+std::atomic<u64> rows_alone{0}, row_not_possible{0}, group_cut{0}, ended_views{0}, sets{0}, pools{0};
 
-void Count(std::atomic<u64>& counter) { counter.fetch_add(1, std::memory_order_relaxed); }
+template <class C>
+void Count(C& counter) { counter.fetch_add(1, std::memory_order_relaxed); }
 Result Refuse(Refused why) {
     Count(refused[static_cast<u32>(why)]);
     return Result::Failed;
@@ -231,6 +236,14 @@ struct DrawJob final : Stream::Job {
         found = FindLate();
     }
     void Run(vk::CommandBuffer cmd) override;
+    bool Says(std::vector<Stream::Use>& out) const override {
+        if (enlarges) {
+            return false;
+        }
+        out.insert(out.end(), uses.begin(), uses.end());
+        out.insert(out.end(), targets.uses.begin(), targets.uses.end());
+        return true;
+    }
 
     /// The card binds only multiples of its own step; the shader adds the rest
     void SetBinding(u32 at, const Storage::Memory& memory, u64 bytes) {
@@ -281,6 +294,7 @@ struct DrawJob final : Stream::Job {
     Look look;
     DrawKind kind{};
     bool rows{};
+    bool enlarges{}; ///< an upscaler of ours may work in its place or in front of it, with images that are not in `uses`
     PassTargets targets;
     ShaderInputs inputs;
     Uses uses;
@@ -374,7 +388,7 @@ Stream::Pass DrawJob::OpenPass(vk::CommandBuffer cmd) {
 }
 
 bool DrawJob::Bind(vk::CommandBuffer cmd, Recorder& recorder) {
-    const Program& program = *look.program;
+    const auto& program = *look.program;
     if (rows) {
         recorder.GlobalSet(program);
         return true;
@@ -478,7 +492,7 @@ struct ListenedDraw {
 };
 
 void DrawJob::Run(vk::CommandBuffer cmd) {
-    const Program& program = *look.program;
+    const auto& program = *look.program;
     if (!(prepared ? found : FindLate())) {
         Count(refused[static_cast<u32>(Refused::LateBuffer)]);
         return;
@@ -617,7 +631,10 @@ private:
         switch (place.from) {
         case From::Slot: return place.slot.kind == SlotKind::Constant ? Constants(at, place, bound) : View(at, place, bound);
         case From::Shader: return Later(at, place.constants);
-        case From::Counters: job.buffers[at] = vk::DescriptorBufferInfo{Stream::GdsBuffer(), 0, WholeBuffer}; return true;
+        case From::Counters: // the counters are a resource like any other: a shader's writes order the later users
+            job.buffers[at] = vk::DescriptorBufferInfo{Stream::GdsBuffer(), 0, WholeBuffer};
+            job.uses.push_back(Stream::BufferUse(Stream::GdsBuffer(), 0, WholeBuffer, place.written));
+            return true;
         case From::Empty: job.buffers[at] = vk::DescriptorBufferInfo{Stream::NullBuffer(), 0, WholeBuffer}; return true;
         case From::UserWords: Copy(at, bound.user_words.data(), bound.user_words.size_bytes(), std::max<u64>(bound.user_words.size_bytes(), 16)); return true;
         case From::SharedMemory:
@@ -754,10 +771,14 @@ void NoteDraw(const Draw& draw, const Program& program, const Stream::Pass& pass
     }
 }
 
+/// With HDR: a draw of the menus, which goes into a full-size picture of ours (DrawJob::OpenPass)
+bool GoesIntoLargePicture(const Draw& draw, const Program& program) {
+    return program.color_formats[0] == vk::Format::eB10G11R11UfloatPack32 && Vk::Hdr().TakesInterfaceDraw(draw.fixed.viewports[0].width, draw.fixed.clip_disabled, false);
+}
+
 /// Draws that something must happen before or after in the command stream, or that go into other targets than the game's
 bool NeedsOwnJob(const Draw& draw, const Program& program) {
-    return !program.inputs.empty() || program.hdr_output || program.vertex.hash == Vk::SmaaVs ||
-           (program.color_formats[0] == vk::Format::eB10G11R11UfloatPack32 && Vk::Hdr().TakesInterfaceDraw(draw.fixed.viewports[0].width, draw.fixed.clip_disabled, false)) ||
+    return !program.inputs.empty() || program.hdr_output || program.vertex.hash == Vk::SmaaVs || GoesIntoLargePicture(draw, program) ||
            FrameWalk::DebuggerMode() || (Vk::AnyPassListener() && Vk::WantsDraw(program.vertex.hash, program.pixel.hash));
 }
 
@@ -787,6 +808,7 @@ bool FindForRow(const Draw& draw, const Program& program, u64 group, Uses& uses,
 
 /// Through the global set, into the thread's open batch. Several threads draw like this at once: nothing here is shared between them.
 bool AddRow(const Draw& draw, const Program& program, const PassTargets& targets) {
+    const RingAge::Reader reader{{.first = program.vertex.hash, .second = program.has_pixel ? program.pixel.hash : 0, .draw = true}};
     Uses uses;
     RowDraw row;
     u64 group = OpenGroup(targets.pass);
@@ -816,11 +838,13 @@ bool AddRow(const Draw& draw, const Program& program, const PassTargets& targets
 }
 
 Result Alone(const Draw& draw, const Program& program, const PassTargets& targets, bool rows) {
+    const RingAge::Reader reader{{.first = program.vertex.hash, .second = program.has_pixel ? program.pixel.hash : 0, .draw = true}};
     auto job = std::make_unique<DrawJob>();
     job->work = Stream::Work::Draw;
     job->look = draw.MakeLook(program);
     job->kind = draw.arguments.kind;
     job->rows = rows;
+    job->enlarges = Vk::Scene().EnlargesInDraw(program.pixel.hash) || (program.hdr_output && Vk::Hdr().Enlarges()) || GoesIntoLargePicture(draw, program);
     job->targets = targets;
     if (rows) {
         RowDraw row;

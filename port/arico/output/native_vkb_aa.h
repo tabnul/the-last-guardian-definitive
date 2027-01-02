@@ -58,12 +58,20 @@ void NoteMotionPass(std::span<const vk::Image> attachments, u32 color_count, boo
 void NoteMotionWritten();
 /// Recording thread, recording lock held, outside a pass: right before the combine dispatch. Records the AA when this frame's inputs are known.
 /// `jitter`: the sub-pixel offset this frame's scene geometry was drawn with (OnCombineQueued); `fg_camera`: its camera for DLSS frame generation
-/// (FgCamera::Take, null: none), carried to the frame's frame generation inputs (TakeFgInputs)
-void BeforeCombine(vk::CommandBuffer cmd, std::array<float, 2> jitter, bool camera_cut = false, std::shared_ptr<const FgCamera::Frame> fg_camera = nullptr);
-/// The game's render thread: BeginRecording of a frame hands its FrameData; `cut` = the engine's camera-cut flag of that frame
-/// (FrameData + 0x31ea8: 1 set by SnapshotToFrameData on a cut request or a paused step, 2 by RenderFrame; RenderScene clears its own TAA history then)
-void NoteFrameCut(bool cut);
-/// The game's render thread, at the combine's capture: this frame's cut flag (then cleared), carried to BeforeCombine
+/// (FgCamera::Take, null: none), carried to the frame's frame generation inputs (TakeFgInputs); `queued_ns`: when the game queued the combine (steady clock, 0: not known)
+void BeforeCombine(vk::CommandBuffer cmd, std::array<float, 2> jitter, bool camera_cut = false, std::shared_ptr<const FgCamera::Frame> fg_camera = nullptr,
+                   u64 queued_ns = 0);
+/// The engine's camera cut travels with its frame. The game's render thread starts each frame with BeginRecording and the frame's FrameData, then
+/// records that frame: its targets, its scene, its combine. From one such call to the next the frame is open on that thread (`frame`), and `cut_of(frame)` reads
+/// the engine's camera-cut flag of that frame (FrameData + 0x31ea8: 1 set by SnapshotToFrameData on a cut request or a paused step, 2 by RenderFrame when it made
+/// the targets again; RenderScene clears its own TAA history then). Nothing is shared: a BeginRecording of another thread cannot change the cut of this frame.
+using CutOf = bool (*)(u64 frame);
+void OpenFrame(CutOf cut_of, u64 frame);
+/// A BeginRecording without a FrameData (the engine's second call of a frame, on a job worker): it starts no frame (counted)
+void StartWithoutFrame();
+/// The thread that records the frame, at the combine's capture: the cut of the frame open on this thread, read now (the flag as the frame's own scene code reads
+/// it in this frame), or of an earlier frame of this thread that had no combine; carried to BeforeCombine in the dispatch's notes, for the AA and frame
+/// generation alike
 [[nodiscard]] bool TakeFrameCut();
 /// F1c, the game's render thread (in game order): the motion pass's depth view (the scene depth), a draw's jitter (scene geometry writing that depth, and
 /// later draws of a mesh drawn so in this frame: water over its own pre-pass), and the combine queued: returns the frame's jitter, then advances it (Halton 2, 3)

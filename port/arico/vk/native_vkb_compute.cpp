@@ -5,6 +5,7 @@
 #include "arico/vk/feature_calls.h"
 #include "arico/diag/frame_costs.h"
 #include "arico/diag/switch_reader.h"
+#include "arico/diag/trims.h"
 #include "arico/diag/native_vkb_shader_dump.h"
 #include "arico/diag/native_framewalk.h"
 #include "arico/diag/native_debug_server.h"
@@ -22,6 +23,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <filesystem>
 #include <mutex>
@@ -29,6 +31,7 @@
 #include <set>
 #include <unordered_set>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 #include <boost/container/small_vector.hpp>
 #include <nlohmann/json.hpp>
@@ -39,6 +42,7 @@
 #include "arico/device/shader_inputs.h"
 #include "arico/device/native_desc.h"
 #include "arico/tracker/native_vkb.h"
+#include "arico/tracker/particle_records.h"
 #include "arico/device/stage_rate_rules.h"
 #include "arico/device/stage_settings.h"
 #include "arico/vk/vk_convert.h"
@@ -83,8 +87,10 @@ struct Variant {
     bool async{}; ///< compiled for the async compute context
     bool ok{};
     const Core::Program::RateRules::Program* rate{}; ///< set for a feather or grass program whose module has the corrections for frame rates above 30
-    u32 grid_x{0}; ///< native replacement module (research section 13): the game's 1x1x1 dispatch runs as grid_x groups (0: as the game asks)
     std::vector<Core::Program::WriteWindow::Window> windows; ///< per buffer binding, the range one dispatch can write
+    std::vector<u32> plain;                  ///< the culling loop's module as it was translated, for FewerFeathers
+    std::array<vk::Pipeline, 2> every{};     ///< the same program for every 2nd and every 3rd item (made when first asked for)
+    std::array<bool, 2> every_tried{};
     std::unique_ptr<Core::Device::Dispatches::Program> handed; ///< the same for the draw path (ProgramOf; none until it first asks)
 };
 
@@ -95,19 +101,16 @@ bool WriteWindowsOn() {
 }
 std::atomic<u64> c_window_narrowed{0}, c_window_whole{0}, c_window_empty{0};
 
-/// Wide loops (research section 35; replaces the decompiled module of section 13, removed 2026-11-21): some game compute shaders run as one workgroup that walks a
-/// list with a loop "i = global id; i += workgroup size". Our recompiled module is patched at run time (nothing of the game ships): the step becomes the whole
-/// grid (workgroup size * groups), and the backend dispatches the game's 1x1x1 as WideGrid groups. Each item is still visited once.
-constexpr u32 WideGrid = 64;
-constexpr std::array<u64, 1> WideLoopShaders{0xa3c4525b}; ///< the culling loop (research sections 12, 30-34)
-std::atomic<u64> c_native_cull_modules{0}, c_native_cull_dispatches{0}, c_native_cull_failed{0};
+/// The program that picks which feathers and plants are drawn: one group of 64 threads walks the list ("i = global id; i += workgroup size"). It runs as the game wrote it. Split over
+/// many groups it is a little cheaper, but the picked list comes out in another order every time, and where feathers lie at the same depth the last one drawn wins: they flickered.
+constexpr u64 ListCullShader = 0xa3c4525b;
 
-/// The SPIR-V patch: exactly one loop counter `phi = OpIAdd(phi, local size x)` that starts at `workgroup id x * local size x + ...` (our recompiler's global
-/// thread id): its step becomes local size x * the grid's groups. Anything else leaves the module as it is (false).
-bool WidenGridLoop(std::vector<u32>& spv) {
-    constexpr u32 OpEntryPoint = 15, OpExecutionMode = 16, OpTypePointer = 32, OpConstant = 43, OpVariable = 59, OpLoad = 61, OpDecorate = 71,
-                  OpCompositeExtract = 81, OpIAdd = 128, OpIMul = 132, OpPhi = 245;
-    constexpr u32 DecorationBuiltIn = 11, NumWorkgroups = 24, WorkgroupId = 26;
+/// The SPIR-V patch of the setting feather_count: exactly one loop counter `phi = OpIAdd(phi, local size x)` that starts at `workgroup id x * local size x + ...` (our recompiler's
+/// global thread id): start and step become `every` times as large, so the loop visits only every second, third ... item, always the same ones. Anything else leaves the module as it is (false).
+bool VisitEvery(std::vector<u32>& spv, u32 every) {
+    constexpr u32 OpEntryPoint = 15, OpExecutionMode = 16, OpConstant = 43, OpFunction = 54, OpLoad = 61, OpDecorate = 71, OpCompositeExtract = 81, OpIAdd = 128, OpIMul = 132,
+                  OpPhi = 245;
+    constexpr u32 DecorationBuiltIn = 11, WorkgroupId = 26;
     if (spv.size() < 5 || spv[0] != 0x07230203u) {
         return false;
     }
@@ -125,24 +128,17 @@ bool WidenGridLoop(std::vector<u32>& spv) {
         i += wc;
     }
     std::unordered_map<u32, size_t> def;
-    size_t wg_decorate = ~size_t{0}, entry = ~size_t{0};
     u32 wg_var = 0, entries = 0, local_x = 0;
     for (size_t k = 0; k < ins.size(); ++k) {
         const u32* w = &spv[ins[k].at];
         const u32 op = ins[k].op, wc = ins[k].wc;
-        if (op == OpDecorate && wc >= 4 && w[2] == DecorationBuiltIn) {
-            if (w[3] == WorkgroupId) {
-                wg_var = w[1], wg_decorate = k;
-            } else if (w[3] == NumWorkgroups) {
-                return false; // already uses the grid size: not the shape this patch knows
-            }
+        if (op == OpDecorate && wc >= 4 && w[2] == DecorationBuiltIn && w[3] == WorkgroupId) {
+            wg_var = w[1];
         } else if (op == OpEntryPoint) {
-            ++entries, entry = k;
+            ++entries;
         } else if (op == OpExecutionMode && wc >= 6 && w[2] == 17) { // LocalSize
             local_x = (w[4] == 1 && w[5] == 1) ? w[3] : 0;
-        } else if (op == OpTypePointer && wc >= 4) {
-            def[w[1]] = k;
-        } else if ((op == OpConstant || op == OpVariable || op == OpLoad || op == OpIAdd || op == OpIMul || op == OpCompositeExtract || op == OpPhi) && wc >= 3) {
+        } else if ((op == OpConstant || op == OpLoad || op == OpIAdd || op == OpIMul || op == OpCompositeExtract || op == OpPhi) && wc >= 3) {
             def[w[2]] = k;
         }
     }
@@ -158,7 +154,7 @@ bool WidenGridLoop(std::vector<u32>& spv) {
         const u32* c = op_of(id);
         return is_op(c, OpConstant) && (c[0] >> 16) == 4 && c[3] == local_x;
     };
-    // the start: workgroup id x * local size x + (something): each group starts at its own items, so a wider step visits every item once
+    // the start: workgroup id x * local size x + (something): the group's own items
     const auto starts_at_group = [&](u32 id) {
         const u32* a = op_of(id);
         if (!is_op(a, OpIAdd)) {
@@ -183,19 +179,11 @@ bool WidenGridLoop(std::vector<u32>& spv) {
         }
         return false;
     };
-    const auto wg_it = def.find(wg_var);
-    if (wg_it == def.end() || ins[wg_it->second].op != OpVariable) {
-        return false;
+    size_t add_k = ~size_t{0}, start_k = ~size_t{0}, function_k = ~size_t{0};
+    u32 add_slot = 0;
+    for (size_t k = 0; k < ins.size() && function_k == ~size_t{0}; ++k) {
+        function_k = ins[k].op == OpFunction ? k : function_k;
     }
-    const size_t var_k = wg_it->second;
-    const u32 ptr_type = spv[ins[var_k].at + 1];
-    const u32* ptr = op_of(ptr_type);
-    if (!is_op(ptr, OpTypePointer) || ptr[2] != 1) { // Input
-        return false;
-    }
-    const u32 vec_type = ptr[3];
-    size_t add_k = ~size_t{0};
-    u32 add_slot = 0, step_const = 0;
     for (size_t k = 0; k < ins.size(); ++k) {
         if (ins[k].op != OpPhi || ins[k].wc != 7) { // a counter: one start value, one step value
             continue;
@@ -212,43 +200,35 @@ bool WidenGridLoop(std::vector<u32>& spv) {
                 continue;
             }
             if (!starts_at_group(start_id)) {
-                return false; // a loop by the local size that does not start at the group's items: widening it would visit items twice
+                return false; // a loop by the local size that does not start at the group's items: not the shape this patch knows
             }
             if (add_k != ~size_t{0}) {
                 return false; // two such loops: not the shape this patch knows
             }
-            add_k = def[step_id], add_slot = slot, step_const = a[slot];
+            add_k = def[step_id], add_slot = slot, start_k = def[start_id];
         }
     }
-    if (add_k == ~size_t{0}) {
+    if (add_k == ~size_t{0} || function_k == ~size_t{0} || spv[ins[start_k].at + 1] != spv[ins[add_k].at + 1]) {
         return false;
     }
     const u32 uint_type = spv[ins[add_k].at + 1];
     const u32 bound = spv[3];
-    const u32 nwg = bound, ld = bound + 1, ex = bound + 2, mul = bound + 3;
+    const u32 times = bound, stride = bound + 1, first = bound + 2;
     std::vector<u32> out(spv.begin(), spv.begin() + 5);
-    out[3] = bound + 4;
-    out.reserve(spv.size() + 24);
+    out[3] = bound + 3;
+    out.reserve(spv.size() + 16);
     for (size_t k = 0; k < ins.size(); ++k) {
         const u32* w = &spv[ins[k].at];
-        if (k == entry) {
-            out.push_back(((ins[k].wc + 1) << 16) | OpEntryPoint);
-            out.insert(out.end(), w + 1, w + ins[k].wc);
-            out.push_back(nwg); // the interface lists every input
-            continue;
+        if (k == function_k) {
+            out.insert(out.end(), {(4u << 16) | OpConstant, uint_type, times, every, (4u << 16) | OpConstant, uint_type, stride, local_x * every});
         }
-        if (k == add_k) {
-            out.insert(out.end(), {(4u << 16) | OpLoad, vec_type, ld, nwg, (5u << 16) | OpCompositeExtract, uint_type, ex, ld, 0u, (5u << 16) | OpIMul, uint_type, mul, ex, step_const});
-            const size_t at = out.size();
-            out.insert(out.end(), w, w + ins[k].wc);
-            out[at + add_slot] = mul; // the step: the whole grid
-            continue;
-        }
+        const size_t at = out.size();
         out.insert(out.end(), w, w + ins[k].wc);
-        if (k == wg_decorate) {
-            out.insert(out.end(), {(4u << 16) | OpDecorate, nwg, DecorationBuiltIn, NumWorkgroups});
-        } else if (k == var_k) {
-            out.insert(out.end(), {(4u << 16) | OpVariable, ptr_type, nwg, 1u});
+        if (k == start_k) { // the start gets a new name, its old one is the start times `every`: whoever reads it (a test before the loop too) sees the same item
+            out[at + 2] = first;
+            out.insert(out.end(), {(5u << 16) | OpIMul, uint_type, w[2], first, times});
+        } else if (k == add_k) {
+            out[at + add_slot] = stride;
         }
     }
     spv = std::move(out);
@@ -316,7 +296,7 @@ struct Made {
 };
 std::mutex made_mutex;
 
-/// The pipeline of a translated program (its module as it runs, after the wide loop patch). Each one is made once: whoever asks while another thread
+/// The pipeline of a translated program. Each one is made once: whoever asks while another thread
 /// makes it waits for that thread. Images with a dynamic mip index need the user data in `info`.
 const Made& Make(const Core::Vk::Context& context, const Core::Program::StageInfo& info, std::span<const u32> spv) {
     // our layout: the module's ABI (storage buffers, then images, then samplers; one push-descriptor set; the push data block)
@@ -434,15 +414,8 @@ void Compile(u64 ctx, u64 shader, Variant& v) {
     binding = stored.end;
     std::vector<u32> spv = std::move(stored.spv);
     v.windows = std::move(stored.windows);
-    if (std::ranges::find(WideLoopShaders, v.info->pgm_hash & 0xffffffffull) != WideLoopShaders.end()) {
-        // section 35: patched after the store (the store keeps the plain translation)
-        if (WidenGridLoop(spv)) {
-            v.grid_x = WideGrid;
-            c_native_cull_modules.fetch_add(1, std::memory_order_relaxed);
-        } else {
-            c_native_cull_failed.fetch_add(1, std::memory_order_relaxed);
-            LOG_WARNING(Render_Vulkan, "vkb wide loop: shader {:#x} does not have the loop shape, left as it is", v.info->pgm_hash);
-        }
+    if ((v.info->pgm_hash & 0xffffffffull) == ListCullShader) {
+        v.plain = spv; // the setting feather_count
     }
     Core::Vkb::ShaderDump::Keep(v.async ? Core::Vkb::ShaderDump::Stage::AsyncCompute : Core::Vkb::ShaderDump::Stage::Compute, v.info->pgm_hash, spv, params.code);
     for (const auto& image : v.info->images) {
@@ -645,7 +618,7 @@ Variant* Find(std::unique_lock<std::mutex>& lock, u64 ctx, u32 x, u32 y, u32 z, 
         }
         return out;
     }();
-    if (!skip_device.empty() && it->second->info && std::find(skip_device.begin(), skip_device.end(), it->second->info->pgm_hash) != skip_device.end()) {
+    if (!skip_device.empty() && Core::TestDelay::SkipList() && it->second->info && std::find(skip_device.begin(), skip_device.end(), it->second->info->pgm_hash) != skip_device.end()) {
         return nullptr;
     }
     if (Core::TestDelay::SkipDispatch(u64{x} * y * z, indirect, it->second->info ? it->second->info->pgm_hash : 0)) { // K3 kill experiment only (off unless set)
@@ -654,8 +627,8 @@ Variant* Find(std::unique_lock<std::mutex>& lock, u64 ctx, u32 x, u32 y, u32 z, 
     return no_record ? nullptr : it->second.get();
 }
 
-/// The same for the async compute context
-Variant* FindAsync(std::unique_lock<std::mutex>& lock, u64 jcc, u32 x, u32 y, u32 z) {
+/// The same for the async compute context. `not_built`: it is left out because its shader is not there (its counters start all the same)
+Variant* FindAsync(std::unique_lock<std::mutex>& lock, u64 jcc, u32 x, u32 y, u32 z, bool& not_built) {
     c_async_dispatches.fetch_add(1, std::memory_order_relaxed);
     static const bool no_async = Core::Diag::On("TLG_VKB_NO_ASYNC_DISPATCH", false, Core::Diag::Off::NotOne); // Test only: what overlap could hide
     if (no_async) {
@@ -688,6 +661,7 @@ Variant* FindAsync(std::unique_lock<std::mutex>& lock, u64 jcc, u32 x, u32 y, u3
     }
     if (!it->second->ok) {
         c_skip_not_compiled.fetch_add(1, std::memory_order_relaxed);
+        not_built = true;
         return nullptr;
     }
     if (Core::FrameWalk::DebuggerMode() && it->second->info) [[unlikely]] { // The shaders of the scene for the freeze
@@ -721,17 +695,16 @@ Variant* FindAsync(std::unique_lock<std::mutex>& lock, u64 jcc, u32 x, u32 y, u3
 } // namespace
 
 bool Warm(const Core::Program::StageInfo& info, std::vector<u32> spv) {
-    if (std::ranges::find(WideLoopShaders, info.pgm_hash & 0xffffffffull) != WideLoopShaders.end()) {
-        (void)WidenGridLoop(spv); // as Compile does
-    }
     return static_cast<bool>(Make(Core::Vkb::Device::Instance(), info, spv).pipeline);
 }
 
 bool Choose(u64 context, bool async, u32 x, u32 y, u32 z, bool indirect, std::vector<u32>& user_words, Choice& out) {
     user_words.clear();
     std::unique_lock lock{mutex, std::defer_lock};
-    Variant* v = async ? FindAsync(lock, context, x, y, z) : Find(lock, context, x, y, z, indirect);
+    bool not_built = false;
+    Variant* v = async ? FindAsync(lock, context, x, y, z, not_built) : Find(lock, context, x, y, z, indirect);
     if (v == nullptr) {
+        out = {.counters = not_built ? Bound::WriteViewsUsed(Bound::ComputeShader(context, async)) : 0};
         return false;
     }
     if (v->uses.empty()) {
@@ -796,7 +769,6 @@ std::unique_ptr<Core::Device::Dispatches::Program> Describe(const Variant& v) {
     p->group_width = v.group_width;
     p->rate = v.rate;
     p->shared_bytes = v.shared_bytes;
-    p->wide_groups = v.grid_x;
     p->async = v.async, p->arrays = v.multi_binding;
     return p;
 }
@@ -812,6 +784,49 @@ const Core::Device::Dispatches::Program* ProgramOf(Core::Device::ProgramId id) {
         it->second->handed = Describe(*it->second);
     }
     return it->second->handed.get(); // a variant stays for the whole run
+}
+
+namespace {
+std::atomic<u64> c_fewer_dispatches{0}, c_fewer_failed{0};
+} // namespace
+
+vk::Pipeline FewerFeathers(u64 program) {
+    const int percent = TlgSettings::Get().feather_count.load(std::memory_order_relaxed);
+    if (percent >= 100) {
+        return {};
+    }
+    const u32 every = percent >= 50 ? 2 : 3;
+    std::scoped_lock lock{mutex};
+    const auto it = variants.find(program);
+    if (it == variants.end() || !it->second->ok || it->second->plain.empty()) {
+        return {};
+    }
+    Variant& v = *it->second;
+    vk::Pipeline& made = v.every[every - 2];
+    if (!made && !std::exchange(v.every_tried[every - 2], true)) {
+        std::vector<u32> spv = v.plain;
+        if (VisitEvery(spv, every)) {
+            made = Make(*instance, *v.info, spv).pipeline; // (its layout is made of the same bindings as the program's own: they fit each other)
+        }
+        if (!made) {
+            c_fewer_failed.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+    if (made) {
+        c_fewer_dispatches.fetch_add(1, std::memory_order_relaxed);
+    }
+    return made;
+}
+
+Core::Device::ParticleConstants::Given NotedFor(const Core::Device::Dispatches::Program& program, const Core::Device::StageBindings& stage) {
+    if (!Stream::IsLanternShader(program.hash) || program.buffers.empty() || program.buffers[0].slot.kind != Core::Device::SlotKind::Constant) {
+        return {};
+    }
+    const auto* const block = Core::Device::At(stage.constants, program.buffers[0].slot.slot);
+    return block != nullptr ? Core::Device::ParticleConstants::Noted(block->buffer.value, block->memory.address) : Core::Device::ParticleConstants::Given{};
+}
+bool FrameDumpArmed() {
+    return frame_dump.armed.load(std::memory_order_relaxed);
 }
 
 std::vector<std::pair<u64, std::string>> FrameDumpViews(const Core::Device::DispatchState& state) {
@@ -885,7 +900,8 @@ void FrameDone() {
                 st.max_ns = ns, st.max_x = t.x, st.max_y = t.y, st.max_z = t.z;
             }
         }
-        std::erase_if(frame_timed, [&](const Timed& t) { return t.generation <= f.generation; });
+        // a submission begun earlier may finish later (several recorders, work sent in the order of the calls): its jobs stay until its own stamps come (64: one without stamps)
+        std::erase_if(frame_timed, [&](const Timed& t) { return t.generation == f.generation || t.generation + 64 < f.generation; });
         timed_ns += ns_total;
         timed_submit_max_ns = std::max(timed_submit_max_ns, ns_total);
         ++timed_submits;
@@ -925,7 +941,7 @@ nlohmann::json Report() {
             {"shaders", shaders},
             {"most_variants_of_one_shader", most},
             {"compiled", compiled},
-            {"native_cull", {{"on", true}, {"modules", c_native_cull_modules.load()}, {"dispatches", c_native_cull_dispatches.load()}, {"failed", c_native_cull_failed.load()}}},
+            {"feathers", {{"fewer", c_fewer_dispatches.load()}, {"fewer_failed", c_fewer_failed.load()}}},
             {"failed", c_failed.load()},
             {"failed_unsupported_input_type", c_failed_unsupported_input.load()},
             {"failed_translation", c_failed_translation.load()},

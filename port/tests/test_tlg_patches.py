@@ -135,7 +135,10 @@ def resolution_elf(expected=True, guide=None):
                                (t.HOR_PLUS_BLOCK, t.HOR_PLUS_BLOCK_EXPECTED),
                                (t.UI_SIZE, t.UI_SIZE_EXPECTED),
                                (t.GUIDE_SCALE, t.GUIDE_SCALE_EXPECTED),
+                               (t.GUIDE_CORNER_HEIGHT, t.GUIDE_CORNER_HEIGHT_EXPECTED),
                                (t.SUBTITLE_SCALE, t.SUBTITLE_SCALE_EXPECTED),
+                               (t.MENU_LAYER_SCALE, t.MENU_LAYER_SCALE_EXPECTED),
+                               (t.START_FRAME, t.START_FRAME_EXPECTED),
                                (t.GARLIC_SIZE, t.GARLIC_SIZE_EXPECTED),
                                (t.GARLIC_PRO_LEA, t.GARLIC_PRO_LEA_EXPECTED),
                                *t.GARLIC_PRO_CMOVES):
@@ -191,11 +194,16 @@ class ResolutionPatchTests(unittest.TestCase):
     def test_ultrawide_gets_hor_plus_and_a_wider_ui(self):
         writes = t.resolution_writes(resolution_elf(), (3840, 1600))
         offsets = {offset: data for offset, data, _ in writes}
-        self.assertEqual(len(writes), 6)
+        self.assertEqual(len(writes), 8)
+        # the menu layer's 16:9 area keeps its height and gets the frame's width share: x scale = y scale / aspect
+        sx, sy = struct.unpack('<2f', offsets[t.MENU_LAYER_SCALE - t.IMAGE_BASE])
+        self.assertAlmostEqual(sy, 2 / 1.08, places=5)
+        self.assertAlmostEqual(sx, 2 / 1.08 * 1600 / 3840, places=5)
         self.assertEqual(offsets[t.UI_SIZE - t.IMAGE_BASE], struct.pack('<4i', 2592, 1080, 2592, 1080))
         self.assertEqual(offsets[t.GUIDE_SCALE - t.IMAGE_BASE],
                          struct.pack('<4f', 1 / 2592, 1 / 1080, -32, 16 / 2592))
         self.assertEqual(offsets[t.SUBTITLE_SCALE - t.IMAGE_BASE], struct.pack('<2f', 1 / 2592, 1 / 1080))
+        self.assertNotIn(t.GUIDE_CORNER_HEIGHT - t.IMAGE_BASE, offsets)  # the canvas keeps 1080 lines
         block = offsets[t.HOR_PLUS_BLOCK - t.IMAGE_BASE]
         self.assertEqual(len(block), len(t.HOR_PLUS_BLOCK_EXPECTED))
         self.assertIn(struct.pack('<f', 1600 / 3840), block)
@@ -205,11 +213,19 @@ class ResolutionPatchTests(unittest.TestCase):
         self.assertEqual(len(t.resolution_writes(resolution_elf(), (1920, 1200))), 3)
         writes = t.resolution_writes(resolution_elf(), (1920, 1200), tall_ui=True)
         offsets = {offset: data for offset, data, _ in writes}
-        self.assertEqual(len(writes), 6)
+        self.assertEqual(len(writes), 9)
+        # the menu layer keeps its width and gets the frame's height share: y scale = x scale * aspect
+        sx, sy = struct.unpack('<2f', offsets[t.MENU_LAYER_SCALE - t.IMAGE_BASE])
+        self.assertAlmostEqual(sx, 2 / 1.92, places=5)
+        self.assertAlmostEqual(sy, 2 / 1.92 * 1920 / 1200, places=5)
+        self.assertNotIn(t.MENU_LAYER_SCALE - t.IMAGE_BASE,
+                         [o for o, _, _ in t.resolution_writes(resolution_elf(), (1920, 1200))])
         self.assertEqual(offsets[t.UI_SIZE - t.IMAGE_BASE], struct.pack('<4i', 1920, 1200, 1920, 1200))
         self.assertEqual(offsets[t.GUIDE_SCALE - t.IMAGE_BASE],
                          struct.pack('<4f', 1 / 1920, 1 / 1200, -32, 16 / 1920))
         self.assertEqual(offsets[t.SUBTITLE_SCALE - t.IMAGE_BASE], struct.pack('<2f', 1 / 1920, 1 / 1200))
+        # hint box corners: canvas height * this = 16 px, as wide as they are on every canvas
+        self.assertEqual(offsets[t.GUIDE_CORNER_HEIGHT - t.IMAGE_BASE], struct.pack('<f', 16 / 1200))
         # the launcher reads the applied canvas from the end of this line (TLG_UI_CANVAS)
         what = next(w for o, _, w in writes if o == t.UI_SIZE - t.IMAGE_BASE)
         self.assertTrue(what.startswith('UI: ') and ' canvas 1920x1080 -> ' in what)
@@ -239,6 +255,69 @@ class ResolutionPatchTests(unittest.TestCase):
     def test_other_bytes_are_refused(self):
         with self.assertRaises(ValueError):
             t.resolution_writes(resolution_elf(expected=False), (3440, 1440))
+
+
+class StartFrameTests(unittest.TestCase):
+    """The start screen frame keeps its 1920x1080 size in the middle of any UI canvas."""
+
+    SIZES = [(2560, 1080), (3440, 1440), (3840, 1600), (5120, 1440), (1920, 1200), (1280, 800),
+             (1920, 1080), (3840, 2160)]
+
+    @staticmethod
+    def box(shares, canvas_width, canvas_height):
+        """The nine pieces' rectangles (x, y, w, h) in canvas pixels, as the game's draw makes them."""
+        x0, w0, y0, h0, _, y1, h1, y2, _, x1, w1, x2 = shares
+        columns = [(x0, w0), (x1, w1), (x2, w0)]
+        rows = [(y0, h0), (y1, h1), (y2, h0)]
+        return [(x * canvas_width, y * canvas_height, w * canvas_width, h * canvas_height)
+                for x, w in columns for y, h in rows]
+
+    def frame(self, size, tall_ui=True):
+        writes = t.resolution_writes(resolution_elf(), size, tall_ui=tall_ui)
+        return [(data, what) for offset, data, what in writes if offset == t.START_FRAME - t.IMAGE_BASE]
+
+    def test_every_shape_keeps_the_16_9_box(self):
+        original = self.box(struct.unpack('<12f', t.START_FRAME_EXPECTED), 1920, 1080)
+        # at 16:9 the box is 712 x 150 in the middle
+        self.assertAlmostEqual(original[0][0], 604, places=2)
+        self.assertAlmostEqual(original[8][0] + original[8][2] - original[0][0], 712, places=2)
+        self.assertAlmostEqual(original[8][1] + original[8][3] - original[0][1], 150, places=2)
+        for width, height in self.SIZES:
+            frame = self.frame((width, height))
+            if width * 9 == height * 16:
+                self.assertEqual(frame, [], (width, height))
+                continue
+            (data, what), = frame
+            canvas = (round(1080 * width / height), 1080) if width * 9 > height * 16 else (1920, round(1920 * height / width))
+            self.assertTrue(what.endswith(f'in the {canvas[0]}x{canvas[1]} canvas'), what)
+            shares = struct.unpack('<12f', data)
+            # the texture coordinates stay
+            self.assertEqual(data[16:20], t.START_FRAME_EXPECTED[16:20])
+            self.assertEqual(data[32:36], t.START_FRAME_EXPECTED[32:36])
+            shift = ((canvas[0] - 1920) / 2, (canvas[1] - 1080) / 2)
+            for (x, y, w, h), (x0, y0, w0, h0) in zip(self.box(shares, *canvas), original):
+                self.assertAlmostEqual(x, x0 + shift[0], delta=0.01, msg=(width, height))
+                self.assertAlmostEqual(y, y0 + shift[1], delta=0.01, msg=(width, height))
+                self.assertAlmostEqual(w, w0, delta=0.01, msg=(width, height))
+                self.assertAlmostEqual(h, h0, delta=0.01, msg=(width, height))
+
+    def test_16_9_writes_nothing_new(self):
+        # 1920x1080 is no resolution patch at all; 3840x2160 only the mode entry, with every flag
+        self.assertIsNone(t.parse_resolution('1920x1080'))
+        for size in ((3840, 2160), (2560, 1440)):
+            for tall_ui in (False, True):
+                writes = t.resolution_writes(resolution_elf(), size, tall_ui=tall_ui, wide_hint=True)
+                self.assertEqual([o for o, _, _ in writes], [t.RESOLUTION_ENTRY - t.IMAGE_BASE])
+
+    def test_taller_only_with_the_taller_canvas(self):
+        # without tall_ui the canvas stays 1920x1080 and the renderer places it: no frame write
+        for size in ((1920, 1200), (1280, 800)):
+            self.assertEqual(self.frame(size, tall_ui=False), [])
+
+    def test_other_bytes_are_refused(self):
+        image = bytearray(t.START_FRAME - t.IMAGE_BASE + 0x40)
+        with self.assertRaises(ValueError):
+            t.start_frame_writes(plain_elf(image), 2592, 1080)
 
 
 class GuideListTests(unittest.TestCase):
